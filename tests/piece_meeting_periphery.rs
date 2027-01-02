@@ -24,7 +24,7 @@ use common::fixtures::{
 };
 use common::is_running;
 use common::piece_meeting::{
-    meet, set_up, taken_by_the_seats, turn, Met, Play, ANSWER, APPROVES, BROKEN, BUILDER,
+    meet, set_up, taken_by_the_seats, turn, Met, Play, ANSWER, APPROVES, BLAMES, BROKEN, BUILDER,
     GROUP_IS_FOR, HELD, IS_BROKEN, IS_FOR, MENDED, OTHER_POINT, OUTAGE, POINT, REVIEWERS,
     SYSTEM_BEFORE, SYSTEM_NOW,
 };
@@ -858,11 +858,10 @@ fn a_deciders_reject_brings_the_piece_back_to_a_second_meeting_until_the_bound()
 /// gives lands the piece with nothing charged.
 #[test]
 fn a_decider_that_blames_the_infrastructure_is_asked_again_and_no_reviewer_is() {
-    let blames = r#"{"verdict":"reject","cause":"infra-fault","claims_turned_down":["c-x"]}"#;
     let met = meet(Play {
         max_retries: 1,
         verdict: APPROVES,
-        first_verdict: Some(blames),
+        first_verdict: Some(BLAMES),
         claims: true,
         ..Play::default()
     });

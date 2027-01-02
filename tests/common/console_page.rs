@@ -521,7 +521,8 @@ pub fn told(root: &Path, room: &Value) -> Vec<Value> {
     (entries.iter())
         .map(|entry| {
             let mut entry = entry.clone();
-            let decides = entry["kind"] == "decision" || entry["answers"]["says"].is_string();
+            let is_one = entry["kind"] == "decision" || entry["kind"] == "ruling";
+            let decides = is_one || entry["answers"]["says"].is_string();
             let row = entry.as_object_mut().unwrap();
             assert_eq!(row.remove("decides"), Some(json!(decides)), "{row:?}");
             let at = row.remove("at").unwrap().as_u64().unwrap();

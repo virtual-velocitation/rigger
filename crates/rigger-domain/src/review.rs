@@ -5481,6 +5481,19 @@ mod tests {
             }
             EntryOf::Lost { why } => format!("{by} lost: {why}"),
             EntryOf::Asked => format!("{by} asked, no answer yet"),
+            EntryOf::Change(change) => {
+                let gates = change.gates.iter().map(|ran| match &ran.red {
+                    None => format!("{} green", ran.gate),
+                    Some(said) => format!("{} red ({said})", ran.gate),
+                });
+                let gates = gates.collect::<Vec<_>>().join(", ");
+                let more = if change.running { " [running]" } else { "" };
+                format!("{by} change {}: {gates}{more}", change.commit)
+            }
+            EntryOf::Ruling { approves, words } => {
+                let ruled = if *approves { "approves" } else { "sends back" };
+                format!("{by} {ruled}: {words}")
+            }
             EntryOf::Decision {
                 id,
                 summary,
@@ -6563,6 +6576,353 @@ mod tests {
         ev_value(ledger::TYPE_UNIT_FAILED, data)
     }
 
+    /// The mark that the gates started on the builder's change `commit` in [`room_of`]'s meeting, and the one
+    /// that they are green on it.
+    fn changed(commit: &str) -> Event {
+        status(ledger::STATUS_CHECKS_START, 1).with_meta(META_WORKTREE_SHA, commit)
+    }
+    fn all_green() -> Event {
+        status(ledger::STATUS_REVIEW_ROUND_START, 1)
+    }
+
+    /// The verdict `gate` gave under the replay key `key`, green or, where it `said` something, red.
+    fn verdict(key: &str, gate: &str, said: Option<&str>) -> Event {
+        let evidence = said.unwrap_or("all is well");
+        let data = json!({"gate": gate, "pass": said.is_none(), "evidence": evidence});
+        ev_value(TYPE_GATE_VERDICT, data).with_meta(META_REPLAY_KEY, key)
+    }
+
+    /// The verdict of `gate` as the driver ran it on the piece at the attempt of that meeting.
+    fn ran(gate: &str, said: Option<&str>) -> Event {
+        verdict(&format!("u/gate:{gate}#1"), gate, said)
+    }
+
+    /// The meeting on the piece `u` at its attempt 1, as the run that recorded `events` shows it.
+    fn met_by(events: Vec<Event>) -> MeetingShown {
+        let log = HandBuiltLog::new(crate::run::STREAM, a_run("r-1", A, events));
+        let mut meetings = PieceMeetings::default();
+        let runs = meetings.read(&log, |_, _| false).unwrap();
+        let mut held = runs.iter().flat_map(|run| &run.meetings);
+        let met = held.find(|meeting| meeting.on == on_u("r-1", 1));
+        met.expect("a turn was asked for").clone()
+    }
+
+    /// WHAT THE ROOM SHOWS OF A CHANGE THE BUILDER MADE (spec 239): where its checks began, its commit, and each
+    /// gate that ran on it once, in the order they first ran, with its last verdict and what a red one said;
+    /// that they run until the record says they are done, by what follows only then. No gate of another
+    /// attempt or piece is among them, nor one from before the meeting, at the door, on the merged tree, of an
+    /// agent's own asking, or that was skipped, and no mark of the lane's own checks is a change.
+    #[test]
+    fn a_change_is_told_with_the_gates_that_ran_on_it() {
+        let begun = || exchange(1, &[("lens:a", REMARK)]);
+        let answers = |n| exchange(n, &[(BUILDER, "it is mended")]);
+        let (fine, red) = (|gate| ran(gate, None), |gate| ran(gate, Some("no")));
+        let other = |key: &str| verdict(key, "other", Some("no"));
+        let settles = ev_value(
+            TYPE_GATE_VERDICT,
+            json!({"gate": "", "pass": true, "skipped": true, "settled": ["e-1"]}),
+        );
+        let settles = settles.with_meta(META_REPLAY_KEY, "u/gates-settled:00");
+        // (the case, what is recorded, each change told)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, &'a [&'a str]);
+        let rows: [Row; 13] = [
+            (
+                "no gate is done yet",
+                vec![begun(), vec![changed("c1")]],
+                &["4 implementer change c1:  [running]"],
+            ),
+            (
+                "one is, and another is at work",
+                vec![begun(), vec![changed("c1"), fine("ok")]],
+                &["4 implementer change c1: ok green [running]"],
+            ),
+            (
+                "one is red, and the next is at work",
+                vec![begun(), vec![changed("c1"), red("ok")]],
+                &["4 implementer change c1: ok red (no) [running]"],
+            ),
+            (
+                "all green",
+                vec![begun(), vec![changed("c1"), fine("ok"), all_green()]],
+                &["4 implementer change c1: ok green"],
+            ),
+            (
+                "no gate is declared",
+                vec![begun(), vec![changed("c1"), all_green()]],
+                &["4 implementer change c1: "],
+            ),
+            (
+                "red, and the builder is asked again",
+                vec![
+                    begun(),
+                    vec![changed("c1"), red("ok"), fine("fmt")],
+                    asked_in_the_room(&[BUILDER], 1),
+                ],
+                &["4 implementer change c1: ok red (no), fmt green"],
+            ),
+            (
+                "red, and the attempt has failed",
+                vec![
+                    begun(),
+                    vec![changed("c1"), red("ok"), failed("gate:ok", 1)],
+                ],
+                &["4 implementer change c1: ok red (no)"],
+            ),
+            (
+                "red, and then green on the next",
+                vec![
+                    begun(),
+                    vec![changed("c1"), fine("ok"), red("test")],
+                    answers(1),
+                    vec![changed("c2"), fine("ok"), fine("test"), all_green()],
+                ],
+                &[
+                    "4 implementer change c1: ok green, test red (no)",
+                    "9 implementer change c2: ok green, test green",
+                ],
+            ),
+            (
+                "the next made with nobody asked between",
+                vec![begun(), vec![changed("c1"), red("ok"), changed("c2")]],
+                &[
+                    "4 implementer change c1: ok red (no)",
+                    "6 implementer change c2:  [running]",
+                ],
+            ),
+            (
+                "an outage's red, and the rerun",
+                vec![
+                    begun(),
+                    vec![
+                        changed("c1"),
+                        red("ok"),
+                        fine("fmt"),
+                        verdict("u/gate:ok#1~retry1", "ok", None),
+                        all_green(),
+                    ],
+                ],
+                &["4 implementer change c1: ok green, fmt green"],
+            ),
+            (
+                "one that ran again once the builder was asked",
+                vec![
+                    begun(),
+                    vec![changed("c1"), red("ok")],
+                    asked_in_the_room(&[BUILDER], 1),
+                    vec![verdict("u/gate:ok#1~reverify1", "ok", Some("still no"))],
+                ],
+                &["4 implementer change c1: ok red (still no)"],
+            ),
+            (
+                "gates on other trees, and of others, beside its own",
+                vec![
+                    vec![red("early")],
+                    begun(),
+                    vec![
+                        red("before"),
+                        changed("c1"),
+                        other("u/gate:other#0"),
+                        other("u/gate:other#2"),
+                        other("v/gate:other#1"),
+                        other("u/gate-skip:other#1"),
+                        other("u/gate-verb:other@c1#0"),
+                        other("u/postmerge-gate:other#1"),
+                        other("deferred/gate:other"),
+                        fine("ok"),
+                        settles,
+                        all_green(),
+                        red("door"),
+                    ],
+                ],
+                &["6 implementer change c1: ok green"],
+            ),
+            (
+                "the marks of a lane's own checks, and of another attempt's",
+                vec![
+                    begun(),
+                    vec![
+                        ev_value(
+                            ledger::TYPE_UNIT_STATUS,
+                            json!({"id": "u", "status": ledger::STATUS_CHECKS_START}),
+                        ),
+                        fine("ok"),
+                        status(ledger::STATUS_CHECKS_START, 0),
+                        status(ledger::STATUS_DOOR_CHECKS_START, 1),
+                        fine("fmt"),
+                    ],
+                ],
+                &[],
+            ),
+        ];
+        for (case, events, told) in rows {
+            let meeting = met_by(events.concat());
+            let changes = meeting.entries.iter();
+            let changes = changes.filter(|entry| matches!(entry.of, EntryOf::Change { .. }));
+            assert_eq!(changes.map(as_a_line).collect::<Vec<_>>(), told, "{case}");
+            assert!(!meeting
+                .entries
+                .iter()
+                .any(|entry| { matches!(entry.of, EntryOf::Change { .. }) && entry.of.decides() }));
+        }
+    }
+
+    /// WHY AN ATTEMPT FAILED that a lane's mark ended, which names no cause: every gate red on its last change,
+    /// and none where that change, or no change, left one red. A failure that names its cause keeps it.
+    #[test]
+    fn a_lane_nobody_ruled_on_failed_on_the_gates_red_on_its_last_change() {
+        let unjudged = || status(ledger::STATUS_SPECULATION_UNJUDGED, 1);
+        let red = |gate| ran(gate, Some("no"));
+        // (the case, what follows the first exchange, the cause)
+        let rows: [(&str, Vec<Event>, Option<&str>); 6] = [
+            (
+                "two gates of three are red",
+                vec![
+                    changed("c1"),
+                    red("fmt"),
+                    ran("ok", None),
+                    red("test"),
+                    unjudged(),
+                ],
+                Some("gate:fmt, gate:test"),
+            ),
+            (
+                "its last change is green",
+                vec![
+                    changed("c1"),
+                    red("fmt"),
+                    changed("c2"),
+                    ran("fmt", None),
+                    all_green(),
+                    unjudged(),
+                ],
+                None,
+            ),
+            (
+                "its last change is red otherwise than the one before",
+                vec![
+                    changed("c1"),
+                    red("fmt"),
+                    changed("c2"),
+                    red("test"),
+                    unjudged(),
+                ],
+                Some("gate:test"),
+            ),
+            ("nothing was changed", vec![red("fmt"), unjudged()], None),
+            (
+                "its group's failure follows",
+                vec![
+                    changed("c1"),
+                    red("fmt"),
+                    unjudged(),
+                    failed("unanswered", 1),
+                ],
+                Some("gate:fmt"),
+            ),
+            (
+                "the failure names it",
+                vec![
+                    changed("c1"),
+                    red("fmt"),
+                    red("test"),
+                    failed("gate:fmt", 1),
+                ],
+                Some("gate:fmt"),
+            ),
+        ];
+        for (case, events, cause) in rows {
+            let meeting = met_by([exchange(1, &[("lens:a", REMARK)]), events].concat());
+            let cause = cause.map(str::to_string);
+            assert_eq!(meeting.stands, MeetingStands::Failed { cause }, "{case}");
+        }
+    }
+
+    /// WHAT THE ROOM SHOWS OF THE DECIDER (spec 239): that it was asked, where it was last, until the attempt has
+    /// ended, and what it ruled, a decision and its meeting's last word. A result that rules on nothing is not
+    /// told, and a reject that held nothing back reads as the approval it became.
+    #[test]
+    fn the_decider_reads_as_asked_and_then_as_its_ruling() {
+        let id = |retry| spawn_retry_id("u", crate::spawn::ROLE_ADJUDICATOR, 1, retry);
+        let asks = |retry| starting(&id(retry), "", &[]);
+        let (approve, reject) = (r#"{"verdict":"approve"}"#, r#"{"verdict":"reject"}"#);
+        let blames = r#"{"verdict":"reject","cause":"infra-fault"}"#;
+        let silent = SpawnResult::liveness_fault(id(0), "it went silent", "hang");
+        let of_another = spawn_id("u", crate::spawn::ROLE_ADJUDICATOR, 0);
+        // (the case, what follows the first exchange, what is told after it)
+        let rows: [(&str, Vec<Event>, &[&str]); 9] = [
+            (
+                "asked",
+                vec![asks(0)],
+                &["4 adjudicator asked, no answer yet"],
+            ),
+            (
+                "found silent",
+                vec![asks(0), silent.to_event().unwrap()],
+                &["4 adjudicator asked, no answer yet"],
+            ),
+            (
+                "it said no verdict",
+                vec![asks(0), saying(&id(0), "I cannot tell.")],
+                &["4 adjudicator asked, no answer yet"],
+            ),
+            (
+                "it blamed the infrastructure, and is asked again",
+                vec![asks(0), saying(&id(0), blames), asks(3)],
+                &["6 adjudicator asked, no answer yet"],
+            ),
+            (
+                "and then rules",
+                vec![
+                    asks(0),
+                    saying(&id(0), blames),
+                    asks(3),
+                    saying(&id(3), approve),
+                ],
+                &[
+                    r#"7 adjudicator approves: {"verdict":"approve"}"#,
+                    "7 settled",
+                ],
+            ),
+            (
+                "it sends the piece back",
+                vec![asks(0), saying(&id(0), reject), failed("reject", 1)],
+                &[
+                    r#"5 adjudicator sends back: {"verdict":"reject"}"#,
+                    "5 settled",
+                ],
+            ),
+            (
+                "a reject that held nothing back",
+                vec![asks(0), saying(&id(0), reject), status("reviewed", 1)],
+                &[
+                    r#"5 adjudicator approves: {"verdict":"reject"}"#,
+                    "5 settled",
+                ],
+            ),
+            (
+                "asked, and the attempt failed without it",
+                vec![asks(0), failed("gate:ok", 1)],
+                &["5 settled"],
+            ),
+            (
+                "another attempt's",
+                vec![starting(&of_another, "", &[]), saying(&of_another, approve)],
+                &[],
+            ),
+        ];
+        for (case, events, told) in rows {
+            let meeting = met_by([exchange(1, &[("lens:a", REMARK)]), events].concat());
+            let entries = &meeting.entries[1..];
+            let lines: Vec<String> = entries.iter().map(as_a_line).collect();
+            assert_eq!(lines, told, "{case}");
+            let decides = entries.iter().filter(|entry| entry.of.decides());
+            let rules = entries
+                .iter()
+                .filter(|entry| matches!(entry.of, EntryOf::Ruling { .. }));
+            assert!(decides.eq(rules), "{case}: the ruling alone is a decision");
+        }
+    }
+
     /// The request of the decider of [`room_of`]'s meeting and its ruling, which says `verdict`.
     fn decided(verdict: &str) -> Vec<Event> {
         let id = spawn_id("u", crate::spawn::ROLE_ADJUDICATOR, 1);
@@ -6952,9 +7312,11 @@ mod tests {
             [
                 exchange(1, &[("lens:a", REMARK), ("lens:b", NOTHING)]),
                 exchange(1, &[(BUILDER, "it stands")]),
-                vec![status(ledger::STATUS_CHECKS_START, 1)],
-                exchange(2, &[("lens:a", NOTHING)]),
-                vec![status(crate::metrics::STATUS_MEETING_SETTLED, 1)],
+                vec![changed("c1"), ran("ok", Some("no"))],
+                exchange(2, &[(BUILDER, "it is mended")]),
+                vec![changed("c2"), ran("ok", None), all_green()],
+                exchange(2, &[("lens:a", REMARK)]),
+                decided("approve"),
             ]
             .concat(),
         );
@@ -7009,7 +7371,7 @@ mod tests {
         let held: Vec<usize> = (stood.last().unwrap().iter())
             .map(|run| run.meetings[0].entries.len())
             .collect();
-        assert_eq!(held, [5, 1], "both runs are told whole");
+        assert_eq!(held, [9, 1], "both runs are told whole");
     }
 
     /// A CLONE THAT IS THERE AGAIN, whose run started before every other that stands, has its meetings read
@@ -7061,7 +7423,8 @@ mod tests {
     }
 
     /// WHAT NO MEETING OF A PIECE NEEDS IS NOT KEPT between askings: of a run's requests and results each of a
-    /// turn is, and of its results each of a decider. The last read of each kind is named, kept or not.
+    /// turn is and each of a decider, and of its gates' verdicts each that one gave on a piece's own tree. The
+    /// last read of each kind is named, kept or not.
     #[test]
     fn of_what_is_read_of_a_run_only_what_a_meeting_needs_is_kept() {
         let builds = spawn_id("u", BUILDER, 1);
@@ -7069,9 +7432,10 @@ mod tests {
             (vec![starting(&builds, "", &[])], false),
             (vec![saying(&builds, "it is built")], false),
             (exchange(1, &[("lens:a", REMARK)]), true),
-            (decided("approve")[..1].to_vec(), false),
-            (decided("approve")[1..].to_vec(), true),
+            (decided("approve"), true),
             (vec![status("reviewed", 1)], true),
+            (vec![ran("ok", None)], true),
+            (vec![verdict("u/postmerge-gate:ok#1", "ok", None)], false),
             (vec![starting(&spawn_id("v", BUILDER, 0), "", &[])], false),
         ];
         let is_kept = recorded.iter();
@@ -7088,6 +7452,6 @@ mod tests {
         let held = meetings.records.events().iter().map(|e| e.position);
         assert_eq!(held.collect::<Vec<_>>(), kept);
         let last: Vec<Position> = meetings.last().map(|(at, _)| *at).collect();
-        assert_eq!(last, [1, 9], "the start, and the last of the others");
+        assert_eq!(last, [1, 11], "the start, and the last of the others");
     }
 }

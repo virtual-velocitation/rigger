@@ -33,6 +33,10 @@ pub const BUILDER: &str = "implementer";
 /// The verdict of a decider that approves and turns down the claim [`meet`] has a reviewer make.
 pub const APPROVES: &str = r#"{"verdict":"approve","claims_turned_down":["c-x"]}"#;
 
+/// The verdict of a decider that blames the infrastructure, which rules on nothing, and turns that claim down.
+pub const BLAMES: &str =
+    r#"{"verdict":"reject","cause":"infra-fault","claims_turned_down":["c-x"]}"#;
+
 /// The status of the mark an outage of an attempt leaves, whose replay key counts the rerun it asks for.
 pub const OUTAGE: &str = "infra-retry";
 
