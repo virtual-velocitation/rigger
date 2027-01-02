@@ -1,9 +1,11 @@
 //! The figures of a run (spec 325): which run it is and how big it is, as the Run card of the console's
-//! rail shows them beside every view. `core`, like the module above it.
+//! rail shows them beside every view, and how many of its pieces await a finding audit, as the churn chip
+//! of its strip does. `core`, like the module above it.
 
 use serde::Serialize;
 
 use super::RunRead;
+use crate::blocker;
 use crate::contextgraph::TYPE_REVIEW_FINDING;
 use crate::eventstore::Event;
 use crate::ledger;
@@ -26,6 +28,8 @@ pub struct Figures {
     pub at_work: Vec<String>,
     /// How many `ReviewFinding` records it holds.
     pub findings: usize,
+    /// How many of its pieces await a finding audit ([`blocker::awaits_finding_audit`]).
+    pub awaiting_audit: usize,
 }
 
 /// The figures of the current run of `read`, over its records alone. `progress_events` and
@@ -44,6 +48,9 @@ pub fn figures(
         spawns: metrics::project(&events).spawns_requested(),
         at_work: at_work.into_iter().map(|agent| agent.id).collect(),
         findings: findings.count(),
+        awaiting_audit: (run.units.values())
+            .filter(|unit| blocker::awaits_finding_audit(unit))
+            .count(),
         spec: run.spec_path,
     })
 }

@@ -248,6 +248,7 @@ function view(name, start) {
     <button data-view="plan">Plan</button>
     <button data-view="brief">Briefing</button>
     <div class="health" id="health">
+      <span class="sig stale" id="churnChip" role="img"><i></i>churn</span>
       <span class="sig stale" id="dashChip" role="img"><i></i>dash</span>
       <span class="sig stale" id="storeChip" role="img"><i></i>store</span>
     </div>
@@ -914,8 +915,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // WHICH RUN IT IS AND HOW BIG IT IS (spec 325), beside every view, at the moment the slider is at: the
-  // core's figures as the rows of the Run card, or why there are none in their place. They wait for the
-  // run alone, since no stage of the workflow changes them.
+  // core's figures as the rows of the Run card and on the churn chip, or why there are none in their place.
+  // They wait for the run alone, since no stage of the workflow changes them.
   function sayFigures() {
     var now = runNow("figures");
     var untold = whyUntold(now, CANNOT_TELL_RUN);
@@ -926,16 +927,20 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       figureRow("agents asked for", now.spawns),
       figureRow("agents at work", now.at_work.length),
       figureRow("findings", now.findings),
-    ]);
+    ], now.awaiting_audit);
   }
 
   var CANNOT_TELL_RUN = "Cannot tell which run it is: ";
 
-  // `said` stands over the `rows` of the Run card.
-  function drawFigures(said, rows) {
+  // `said` stands over the `rows` of the Run card. The churn chip counts the pieces `awaiting` a finding
+  // audit, or, with anything said in place of the figures, says that in grey.
+  function drawFigures(said, rows, awaiting) {
     sayAt("runNone", said);
     var card = document.getElementById("runCard");
     card.replaceChildren.apply(card, rows.flat());
+    if (said) return sayChip("churn", "stale", "churn", said);
+    var words = "Pieces awaiting a finding audit: " + awaiting + ".";
+    sayChip("churn", awaiting ? "warn" : "good", "churn " + awaiting + " awaiting audit", words);
   }
 
   // A row of that card: its name and what it says, with `whole`, where given, under the pointer.
@@ -945,7 +950,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return [textEl("dt", "", name), value];
   }
 
-  // What the rail says of the run at the moment the slider is at.
+  // What the rail and the churn chip say of the run at the moment the slider is at.
   function sayRunNow() {
     sayNext();
     sayFigures();
@@ -1010,6 +1015,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // What the word of each chip of the strip means.
   var CHIP_MEANS = {
+    churn: "Churn is pieces that keep failing, each left for an operator to audit the findings against it.",
     dash: "The dash is the dashboard, which sends this page what changes.",
     store: "The store is where the record of the project's runs is kept, which the dashboard reads.",
   };
@@ -1031,10 +1037,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return STORE.opening ?? STORE.stream ?? STORE.liveness;
   }
 
+  // What a chip says before there is anything to tell.
+  var NOT_YET = "Not known yet: the page is loading.";
+
   // The strip's dots for the page and the record, which tell the present at every position. The store is
   // told by the last word of each read of it before all else, and of a page that is not updated is not known.
   function sayDots() {
-    var isLoading = ["stale", "Not known yet: the page is loading."];
+    var isLoading = ["stale", NOT_YET];
     var dash = isLoading;
     var store = isLoading;
     if (NEEDS.stopped || (STREAM.failed && !STREAM.isOpen)) {
@@ -2573,6 +2582,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     wireViews();
     if (!COPY) {
       sayDots();
+      sayChip("churn", "stale", "churn", NOT_YET);
       askWorkflow();
     }
     var opened = parseHash();
