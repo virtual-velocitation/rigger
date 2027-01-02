@@ -21,12 +21,11 @@ use crate::console_page::{
 };
 
 use crate::common::cli::{ready_to_merge, seed_on_the_run, temp_store_project};
-use crate::common::served::http_probe;
 use crate::common::fixtures::{ev, ev_value, requested_spawn};
+use crate::common::served::http_probe;
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::ledger::{
-    short_run_id, HandOver, ReleaseReady, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED,
+    short_run_id, HandOver, ReleaseReady, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
 };
 use rigger::matters::{About, Kind, Matter, MERGED_IN_ALTERED_FORM};
 use rigger::run::list::Archive;
@@ -642,7 +641,7 @@ fn frame(matters: &[Matter]) -> Value {
 /// though the dash answers no handoff; WHEN neither holds, or another run is open, THEN no such block
 /// stands and the headline says no such thing, and of another run the state is not asked for. Both are
 /// asked for again as a record arrives or the matters change, and a state that cannot be read says so in
-/// the block's place.
+/// the block's place. A run that starts has nothing of the run before's matter handed over as its own.
 #[test]
 fn the_current_runs_brief_says_how_to_hand_the_work_over() {
     let release = ReleaseReady {
@@ -701,6 +700,12 @@ fn the_current_runs_brief_says_how_to_hand_the_work_over() {
         await tell({none}); await tell({merge}); same([handedOver(), askedState.length], [NEITHER, 0], "nor as matters change");
         location.hash = "#/brief/{RUN}"; await settle(); same(askedState.length, 1, "the current run by its address");
         await answer(true, BRIEF); is({merging}, "handed over there too");
+
+        el("openBack").click(); await settle(); await state(true, STATE); await answer(true, BRIEF);
+        is({merging}, "and back above the lists");
+        source.on.event({{ data: JSON.stringify({{ type: "RunStarted", position: 7, data: {{ run: "r/2" }} }}) }}); await settle();
+        await state(true, {{}}); await answer(true, BRIEF);
+        same(handedOver(), NEITHER, "the run before's matter hands nothing of the new run over");
         "##,
         brief = whole_brief_of(done(), "", Archive::Read),
         released = json!(released),
