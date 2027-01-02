@@ -2155,7 +2155,8 @@ fn a_meeting_in_which_nobody_answered_is_listed_while_its_run_stands_and_opens_b
 /// recorded, its meeting reads as left by a dash up all along as by one started since, before a reset and after
 /// it, with the seat that never answered; and one nobody answered in is not listed and opens by its address. Once
 /// the clone is there again its meetings read as they did; and where a reset moved its records meanwhile, the
-/// meeting somebody spoke in is listed still and opens whole, by either dash, and so it does as its run goes on.
+/// meeting somebody spoke in is listed still and each opens whole by its address, by either dash, and so it does as
+/// its run goes on. Once the clone is gone again both dashes tell what was recorded while it was back.
 #[test]
 fn the_meetings_of_a_clone_that_is_gone_read_as_left_until_it_is_there_again() {
     let (dir, ..) = a_run_under_way();
@@ -2209,7 +2210,9 @@ fn the_meetings_of_a_clone_that_is_gone_read_as_left_until_it_is_there_again() {
         let line = lines.as_array().into_iter().flatten().next();
         let stands = line.map(|line| json!([line["attempt"], line["stands"]]));
         assert_eq!(stands, Some(json!([0, "open"])), "{case}: in the list");
-        assert_eq!(rooms[0]["meeting"], stood[0]["meeting"], "{case}: opened");
+        for (room, stood) in rooms.iter().zip(&stood) {
+            assert_eq!(room["meeting"], stood["meeting"], "{case}: opened");
+        }
     }
 
     record(root, ours, [says(&sdet, NOTHING), fails(0)]);
@@ -2224,37 +2227,69 @@ fn the_meetings_of_a_clone_that_is_gone_read_as_left_until_it_is_there_again() {
         assert_eq!(stands, [&json!(0), &json!("failed")], "{case}: gone on");
         assert_eq!(told(root, &rooms[0]), heard, "{case}: gone on, opened");
     }
+
+    let other = turn("lens:sdet", 1, 1);
+    record(root, ours, [asks(&other), says(&other, REMARK)]);
+    let back = answers();
+    assert_eq!(
+        fresh()[1]["meeting"],
+        back[1]["meeting"],
+        "while it is back"
+    );
+    goes();
+    let rooms = answers();
+    let entries = rooms[1]["meeting"]["entries"].as_array().unwrap().iter();
+    let seats = entries.map(|entry| json!([entry["by"], entry["kind"]]));
+    let seats: Vec<Value> = seats.collect();
+    let both = [
+        json!(["lens:arch", "never_answered"]),
+        json!(["lens:sdet", "turn"]),
+    ];
+    assert_eq!(seats, both, "gone again");
+    assert_eq!(fresh(), rooms, "gone again, by a dash started since");
 }
 
-/// THE RUN OF A CLONE THAT IS THERE AGAIN, whose agents' starts a reset moved while it was gone, says why its meeting
-/// cannot be read where the archive they are in is damaged, and is listed still.
+/// A MEETING OF A CLONE THAT IS THERE AGAIN, whose agents' starts a reset moved while it was gone, opens by its
+/// address from a dash started since, whether a seat was heard in it, and it is listed, or nobody was, and only the
+/// archive speaks of it; and says why it cannot be read where the archive is damaged.
 #[test]
-fn a_meeting_of_a_clone_that_is_there_again_says_why_it_cannot_be_read_where_the_archive_is_damaged(
-) {
-    let (dir, ..) = a_run_under_way();
-    let root = dir.path();
-    let another = tempfile::tempdir().unwrap();
-    let theirs = another.path().join("theirs");
-    std::fs::create_dir(&theirs).unwrap();
-    let (clone, name) = clone_at(&theirs);
-    let ours = ["r-theirs", &*clone, &this_host(), &*name];
-    let id = turn("lens:arch", 0, 1);
-    record(root, ours, [starts("r-theirs", ANOTHER)]);
-    record(root, ours, [asks(&id), says(&id, REMARK)]);
-    record(root, OF_B, [starts("run-b", SPEC)]);
-    std::fs::remove_dir(&theirs).unwrap();
-    after_a_reset(root, Vec::new);
-    std::fs::create_dir(&theirs).unwrap();
-    drop(move_the_archive_aside(root));
-    let kind = EpisodeArchive::NotADatabase;
-    let why = kind.words(&kind.stands_beside(root));
+fn a_meeting_of_a_clone_that_is_there_again_opens_by_its_address_or_says_why_it_cannot_be_read() {
+    for is_heard in [true, false] {
+        let (dir, ..) = a_run_under_way();
+        let root = dir.path();
+        let another = tempfile::tempdir().unwrap();
+        let theirs = another.path().join("theirs");
+        std::fs::create_dir(&theirs).unwrap();
+        let (clone, name) = clone_at(&theirs);
+        let ours = ["r-theirs", &*clone, &this_host(), &*name];
+        let id = turn("lens:arch", 0, 1);
+        record(root, ours, [starts("r-theirs", ANOTHER), asks(&id)]);
+        record(root, ours, is_heard.then(|| says(&id, REMARK)));
+        record(root, OF_B, [starts("run-b", SPEC)]);
+        let fresh = || {
+            let state = tempfile::tempdir().unwrap();
+            let (_dash, served) = dash_over(root, state.path());
+            json_at(&served, &asked_for("r-theirs", 0))
+        };
+        let stood = fresh();
+        assert_eq!(stood["meeting"]["stands"], "open", "premise: it is told");
+        std::fs::remove_dir(&theirs).unwrap();
+        after_a_reset(root, Vec::new);
+        std::fs::create_dir(&theirs).unwrap();
 
-    let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
-    let room = json_at(&served, &asked_for("r-theirs", 0));
-    assert_eq!(listed(&room), [json!(["r-theirs", ["solo", 0, "open"]])]);
-    let unread = json!({"run": "r-theirs", "piece": "solo", "attempt": 0, "why": why});
-    assert_eq!([&room["meeting"], &room["unread"]], [&Value::Null, &unread]);
+        let line = is_heard.then(|| json!(["r-theirs", ["solo", 0, "open"]]));
+        let room = fresh();
+        assert_eq!(listed(&room), Vec::from_iter(line.clone()));
+        assert_eq!(room["meeting"], stood["meeting"], "heard: {is_heard}");
+
+        drop(move_the_archive_aside(root));
+        let kind = EpisodeArchive::NotADatabase;
+        let why = kind.words(&kind.stands_beside(root));
+        let room = fresh();
+        assert_eq!(listed(&room), Vec::from_iter(line));
+        let unread = json!({"run": "r-theirs", "piece": "solo", "attempt": 0, "why": why});
+        assert_eq!([&room["meeting"], &room["unread"]], [&Value::Null, &unread]);
+    }
 }
 
 /// A record on which three runs of one clone followed each other, the first two with a meeting on `solo` in which
