@@ -1336,9 +1336,16 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       el.className = "mark mark-" + m.kind + (m.tall ? " tall" : "");
       el.style.left = alongTrack(m.position) * 100 + "%";
       el.style.background = "var(" + (MARK_COLOR_VAR[m.color] || "--accent") + ")";
-      el.title = m.tooltip;
+      el.title = markWords(m);
       rail.appendChild(el);
     });
+  }
+
+  // What a mark says: its piece, its round, what came of it and when.
+  function markWords(mark) {
+    var round = mark.attempt ? " r" + mark.attempt : "";
+    var when = mark.at ? " \u00b7 " + clockText(mark.at, true) : "";
+    return mark.unit + round + " " + (mark.verdict || "integrated") + when;
   }
 
   function renderTrack() {

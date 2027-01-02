@@ -375,7 +375,8 @@ const PLAN_CRITIQUE_UNIT: &str = "plan-critique";
 
 /// One mark on the scrubber's track (spec 94 c3 Design, "6.9 The scrubber, replay and
 /// the palette": "its marks are verdicts (red reject, green approve), integrations
-/// (accent, taller) and the plan approval, each with a tooltip"). `kind` is
+/// (accent, taller) and the plan approval, each with a tooltip"), as values the page writes the
+/// words of. `kind` is
 /// `"verdict"` (a per-unit review round's adjudicator disposition), `"integration"`
 /// (a unit landed), or `"plan"` (the SAME adjudicator-disposition shape as
 /// `"verdict"`, but for [`PLAN_CRITIQUE_UNIT`] - the plan-critique's own round, kept
@@ -387,7 +388,13 @@ pub struct ScrubMark {
     pub kind: &'static str,
     pub color: &'static str,
     pub tall: bool,
-    pub tooltip: String,
+    pub unit: String,
+    /// `"approve"` or `"reject"`, and none for a landing.
+    pub verdict: Option<String>,
+    /// The attempt a verdict was given on, numbered as the Theater numbers it, from 1, and none for a landing.
+    pub attempt: Option<u32>,
+    /// When the event was recorded, in Unix seconds, and 0 where that is not known.
+    pub at: u64,
 }
 
 /// One wall-clock hour boundary the run's recorded events crossed (Design, "6.9": "its
@@ -425,28 +432,23 @@ fn verdict_mark(e: &Event) -> Option<ScrubMark> {
     }
     let verdict = res.adjudication()?.verdict?;
     let unit = spawn::unit_of(&res.id).unwrap_or("").to_string();
+    let is_plan = unit == PLAN_CRITIQUE_UNIT;
     let color = match verdict.as_str() {
+        "approve" | "reject" if is_plan => "review",
         "approve" => "green",
         "reject" => "red",
         _ => return None,
     };
-    if unit == PLAN_CRITIQUE_UNIT {
-        Some(ScrubMark {
-            position: e.position,
-            kind: "plan",
-            color: "review",
-            tall: false,
-            tooltip: format!("plan critique: {verdict}"),
-        })
-    } else {
-        Some(ScrubMark {
-            position: e.position,
-            kind: "verdict",
-            color,
-            tall: false,
-            tooltip: format!("{unit}: {verdict}"),
-        })
-    }
+    Some(ScrubMark {
+        position: e.position,
+        kind: if is_plan { "plan" } else { "verdict" },
+        color,
+        tall: false,
+        unit,
+        verdict: Some(verdict),
+        attempt: Some(spawn::attempt_of(&res.id) + 1),
+        at: unix_seconds(e.recorded_at),
+    })
 }
 
 /// A `UnitIntegrated` event's mark, or `None` for every other event / a malformed one
@@ -455,7 +457,7 @@ fn integration_mark(e: &Event) -> Option<ScrubMark> {
     if e.type_ != ledger::TYPE_UNIT_INTEGRATED {
         return None;
     }
-    let id = serde_json::from_slice::<serde_json::Value>(&e.data)
+    let unit = serde_json::from_slice::<serde_json::Value>(&e.data)
         .ok()?
         .get("id")?
         .as_str()?
@@ -465,7 +467,10 @@ fn integration_mark(e: &Event) -> Option<ScrubMark> {
         kind: "integration",
         color: "accent",
         tall: true,
-        tooltip: format!("{id}: integrated"),
+        unit,
+        verdict: None,
+        attempt: None,
+        at: unix_seconds(e.recorded_at),
     })
 }
 
@@ -1287,67 +1292,53 @@ mod tests {
         assert_eq!(folded(&events), folded(&events));
     }
 
-    /// SCRUB_TRACK, integration marks (spec 94 c3 Design, "6.9"): a `UnitIntegrated` event
-    /// is an "accent, taller" mark naming the landed unit - mutation-discriminating (dropping
-    /// the `tall`/`color` literals, or the id, changes this assertion).
+    /// SCRUB_TRACK, the marks: what each event is marked as. A verdict is red or green, or for the plan its own colour, and says its attempt, numbered from 1, which a respawn shares with its
+    /// original; a landing is the accent's, taller, and says none. Each says when it was recorded.
     #[test]
-    fn scrub_track_marks_an_integration_accent_and_tall() {
-        let mut e0 = ev(
+    fn scrub_track_marks_verdicts_landings_and_the_plans_rounds() {
+        let judged = |id: &str, verdict: &str| {
+            adjudicator_result(id, &format!(r#"{{"verdict":"{verdict}"}}"#), 0)
+        };
+        let landed = ev(
             ledger::TYPE_UNIT_INTEGRATED,
             r#"{"id":"u1","commit":"abc"}"#,
         );
-        e0.position = 5;
-        let track = scrub_track(&[e0]);
-        assert_eq!(track.marks.len(), 1, "{:?}", track.marks);
-        let m = &track.marks[0];
-        assert_eq!(m.position, 5);
-        assert_eq!(m.kind, "integration");
-        assert_eq!(m.color, "accent");
-        assert!(m.tall, "an integration mark is taller than a verdict");
-        assert_eq!(m.tooltip, "u1: integrated");
-    }
-
-    /// SCRUB_TRACK, verdict marks: a per-unit adjudicator APPROVE is green, a REJECT is red -
-    /// the exact "verdicts (red reject, green approve)" wording, read from the SAME
-    /// `Adjudication::verdict` a review-quality/finding-expiry consumer already reads (never a
-    /// second, re-derived approve/reject classification).
-    #[test]
-    fn scrub_track_marks_unit_verdicts_red_and_green() {
-        let events = vec![
-            adjudicator_result(
-                "u1/adjudicator#0",
-                r#"{"verdict":"reject","cause":"genuine-defect"}"#,
-                3,
+        let mark = |kind, color, unit: &str, verdict: Option<&str>, attempt| ScrubMark {
+            position: 5,
+            kind,
+            color,
+            tall: kind == "integration",
+            unit: unit.to_string(),
+            verdict: verdict.map(str::to_string),
+            attempt,
+            at: 4000,
+        };
+        let plan = PLAN_CRITIQUE_UNIT;
+        let rows = [
+            (
+                judged("u1/adjudicator#0", "reject"),
+                mark("verdict", "red", "u1", Some("reject"), Some(1)),
             ),
-            adjudicator_result("u1/adjudicator#1", r#"{"verdict":"approve"}"#, 9),
+            (
+                judged("u1/adjudicator#1~retry2", "approve"),
+                mark("verdict", "green", "u1", Some("approve"), Some(2)),
+            ),
+            (
+                judged("plan-critique/adjudicator#0", "reject"),
+                mark("plan", "review", plan, Some("reject"), Some(1)),
+            ),
+            (
+                judged("plan-critique/adjudicator#1", "approve"),
+                mark("plan", "review", plan, Some("approve"), Some(2)),
+            ),
+            (landed, mark("integration", "accent", "u1", None, None)),
         ];
-        let track = scrub_track(&events);
-        assert_eq!(track.marks.len(), 2, "{:?}", track.marks);
-        assert_eq!(track.marks[0].position, 3);
-        assert_eq!(track.marks[0].kind, "verdict");
-        assert_eq!(track.marks[0].color, "red");
-        assert!(!track.marks[0].tall);
-        assert_eq!(track.marks[0].tooltip, "u1: reject");
-        assert_eq!(track.marks[1].position, 9);
-        assert_eq!(track.marks[1].kind, "verdict");
-        assert_eq!(track.marks[1].color, "green");
-        assert_eq!(track.marks[1].tooltip, "u1: approve");
-    }
-
-    /// SCRUB_TRACK, the plan approval: an adjudicator result for the `plan-critique` unit is
-    /// its OWN mark kind (`"plan"`), distinct from an ordinary per-unit `"verdict"` mark even
-    /// though it rides the identical event shape - proven by mixing one of each in one stream.
-    #[test]
-    fn scrub_track_marks_the_plan_critique_approval_distinctly() {
-        let events = vec![
-            adjudicator_result("plan-critique/adjudicator#0", r#"{"verdict":"approve"}"#, 1),
-            adjudicator_result("u1/adjudicator#0", r#"{"verdict":"approve"}"#, 4),
-        ];
-        let track = scrub_track(&events);
-        assert_eq!(track.marks.len(), 2, "{:?}", track.marks);
-        assert_eq!(track.marks[0].kind, "plan");
-        assert_eq!(track.marks[0].tooltip, "plan critique: approve");
-        assert_eq!(track.marks[1].kind, "verdict");
+        for (mut event, expected) in rows {
+            event.position = 5;
+            event.recorded_at =
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4000);
+            assert_eq!(scrub_track(&[event]).marks, [expected]);
+        }
     }
 
     /// SCRUB_TRACK never marks a non-adjudicator result even when its output is
