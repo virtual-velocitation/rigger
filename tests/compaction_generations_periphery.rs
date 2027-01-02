@@ -132,9 +132,10 @@ use common::fixtures::{under_a_seedings_lock, with_graph_locked, with_graph_lock
 use common::fixtures::{HELD_PAST_THE_BUSY_TIMEOUT, HELD_WITHIN_THE_BUSY_TIMEOUT};
 use common::git::commit_definitions;
 use common::git::temp_git_project_with_commit;
-use rigger::contextgraph::sqlite::{
-    PruneStats, RebuildSink, Rebuilt, CATCH_UP_HORIZON, FOLD_BATCH, PROJECTION_VERSION,
-};
+use rigger::contextgraph::sqlite::catch_up::CATCH_UP_HORIZON;
+use rigger::contextgraph::sqlite::log_position::FOLD_BATCH;
+use rigger::contextgraph::sqlite::rebuild::{RebuildSink, Rebuilt};
+use rigger::contextgraph::sqlite::{PruneStats, PROJECTION_VERSION};
 use rigger::contextgraph::Fold;
 use rigger::contextgraph::{
     TYPE_CODE_ENTITY_EXTRACTED, TYPE_DOC_CONCEPT_EXTRACTED, TYPE_DOC_LINK_EXTRACTED,
@@ -433,7 +434,7 @@ fn source_over<'a>(
 ) -> impl FnMut(u64, &mut RebuildSink) -> Result<(), rigger::contextgraph::Error> + 'a {
     move |after, sink| {
         afters.borrow_mut().push(after);
-        rigger::contextgraph::sqlite::stream_past(log, after, batch, sink)
+        rigger::contextgraph::sqlite::rebuild::stream_past(log, after, batch, sink)
     }
 }
 
@@ -465,7 +466,7 @@ fn live_selection_of<'a>(
 /// and what it did ([`rebuild_through`] an open under the test project, owing no cause).
 fn rebuild(
     db: &Path,
-    source: &mut rigger::contextgraph::sqlite::RebuildSource,
+    source: &mut rigger::contextgraph::sqlite::rebuild::RebuildSource,
 ) -> Result<Option<Rebuilt>, rigger::contextgraph::Error> {
     use rigger::contextgraph::sqlite::Projector;
     let graph = Projector::open(db.to_str().unwrap(), PROJECT).unwrap();
@@ -478,7 +479,7 @@ fn rebuild(
 fn rebuild_the_store_s(
     root: &Path,
     owed: bool,
-    source: &mut rigger::contextgraph::sqlite::RebuildSource,
+    source: &mut rigger::contextgraph::sqlite::rebuild::RebuildSource,
 ) -> Result<Option<Rebuilt>, rigger::contextgraph::Error> {
     let db = rigger_file(root, "graph.db");
     rebuild_through(&common::cli::open_graph(root), &db, owed, source)
@@ -490,7 +491,7 @@ fn rebuild_through(
     graph: &rigger::contextgraph::sqlite::Projector,
     db: &Path,
     owed: bool,
-    source: &mut rigger::contextgraph::sqlite::RebuildSource,
+    source: &mut rigger::contextgraph::sqlite::rebuild::RebuildSource,
 ) -> Result<Option<Rebuilt>, rigger::contextgraph::Error> {
     use rigger::contextgraph::sqlite::Projector;
     graph.rebuild(
@@ -506,7 +507,8 @@ fn rebuild_through(
 /// what a fresh fold of the log reaches, reporting each batch it folds, and it happens once - a
 /// paid rebuild never reads the log again.
 fn a_pre_rule_graph_db_is_rebuilt_from_the_log_once(ledgers: &str) {
-    use rigger::contextgraph::sqlite::{Projector, RebuildProgress};
+    use rigger::contextgraph::sqlite::rebuild::RebuildProgress;
+    use rigger::contextgraph::sqlite::Projector;
     use rigger::contextgraph::RecordFold;
     let dir = tempfile::tempdir().unwrap();
     let (backend, _) = store_with(
@@ -599,7 +601,9 @@ fn a_pre_rule_graph_db_is_rebuilt_from_the_log_once(ledgers: &str) {
 #[test]
 fn a_log_with_no_live_selection_is_read_for_positions_alone_and_rebuilt_reading_each_event_once() {
     use common::fixtures::{CountedRead, ReadCountingStore};
-    use rigger::contextgraph::sqlite::{stream_positions, stream_source, Projector};
+    use rigger::contextgraph::sqlite::catch_up::stream_positions;
+    use rigger::contextgraph::sqlite::rebuild::stream_source;
+    use rigger::contextgraph::sqlite::Projector;
     let dir = tempfile::tempdir().unwrap();
     let (backend, _) = store_with(
         dir.path(),
@@ -1232,7 +1236,12 @@ impl ReleaseEraStore {
         let mut reads = 0;
         rebuild_the_store_s(self.root(), true, &mut |after, sink: &mut RebuildSink| {
             reads += 1;
-            rigger::contextgraph::sqlite::stream_past(&log, after, log.len().max(1), sink)?;
+            rigger::contextgraph::sqlite::rebuild::stream_past(
+                &log,
+                after,
+                log.len().max(1),
+                sink,
+            )?;
             if reads == read {
                 return source_interrupted();
             }
@@ -2610,7 +2619,7 @@ fn opens_racing_the_rebuild_neither_wait_nor_undo_it() {
         .map_err(|e| e.0);
     assert_eq!(
         second,
-        Err(rigger::contextgraph::sqlite::REBUILD_IN_PROGRESS.to_string()),
+        Err(rigger::contextgraph::sqlite::rebuild::REBUILD_IN_PROGRESS.to_string()),
         "a second rebuild racing this one is refused at its lock, never interleaved in its shadow"
     );
 
@@ -2790,7 +2799,7 @@ fn an_mcp_session_refuses_the_fold_dependent_tools_until_setup_pays_the_rebuild_
 /// with the head handed beside each.
 fn streamed_past(log: &[Event], after: u64, batch: usize) -> Vec<(Vec<u64>, u64)> {
     let mut handed = Vec::new();
-    rigger::contextgraph::sqlite::stream_past(log, after, batch, &mut |events, head| {
+    rigger::contextgraph::sqlite::rebuild::stream_past(log, after, batch, &mut |events, head| {
         handed.push((crate::common::fixtures::positions_of(events), head));
         Ok(())
     })
@@ -2834,7 +2843,7 @@ fn stream_past_hands_only_what_lies_past_the_position_in_batches_with_the_head()
         Vec::<(Vec<u64>, u64)>::new(),
         "an empty log hands nothing"
     );
-    let failed = rigger::contextgraph::sqlite::stream_past(&log, 0, 2, &mut |_, _| {
+    let failed = rigger::contextgraph::sqlite::rebuild::stream_past(&log, 0, 2, &mut |_, _| {
         Err(rigger::contextgraph::Error("sink refused".to_string()))
     });
     assert_eq!(
@@ -4391,7 +4400,8 @@ fn validate_alone_says_what_graph_db_passed_over_and_no_read_only_surface_writes
 #[test]
 fn passed_over_counts_each_class_a_rebuild_wrote_by_cause_and_no_other_class() {
     use common::fixtures::poisoned_decision_at;
-    use rigger::contextgraph::sqlite::{PassedOver, Projector};
+    use rigger::contextgraph::sqlite::log_position::PassedOver;
+    use rigger::contextgraph::sqlite::Projector;
     let (_dir, graph_db) = common::fixtures::temp_graph_db();
     common::fixtures::rebuild_from_the_log(Path::new(&graph_db), &[poisoned_decision_at(1)], 10);
     let counted = || {
@@ -5580,7 +5590,7 @@ fn reset_runs_removes_a_stale_pruned_copy_unless_a_rebuild_holds_graph_db_lock()
             true,
             vec![format!(
                 "reset --runs: kept graph.db.pruned: {}",
-                rigger::contextgraph::sqlite::REBUILD_IN_PROGRESS
+                rigger::contextgraph::sqlite::rebuild::REBUILD_IN_PROGRESS
             )],
             Some(b"the copy a live swap is using".to_vec()),
             true,

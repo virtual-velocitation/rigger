@@ -4,9 +4,10 @@
 //! seeding holding the file's write lock while a test acts, and events older than the catch-up
 //! horizon - shared by the root suites and the graph crate's inline tests.
 
-use rigger::contextgraph::sqlite::{
-    causes_once_seeded, PositionSource, Projector, Seeding, StampLookup, CATCH_UP_HORIZON,
+use rigger::contextgraph::sqlite::catch_up::{
+    causes_once_seeded, PositionSource, Seeding, StampLookup, CATCH_UP_HORIZON,
 };
+use rigger::contextgraph::sqlite::Projector;
 use rigger::eventstore::Event;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
