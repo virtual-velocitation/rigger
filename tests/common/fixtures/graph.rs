@@ -6,9 +6,18 @@ use rigger::contextgraph::query::{card, path_leaf, split_id};
 use rigger::contextgraph::{
     CallEdge, CallGraph, ContextGraph, Direction, Edge, Graph, Node, CODE_KIND_MODULE,
     KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_FILE,
-    KIND_FINDING, KIND_LESSON, KIND_UNIT, REL_ABOUT, REL_CALLS, REL_CONTAINS, REL_GOVERNS,
-    REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_EXTRACTED, TIER_INFERRED,
+    KIND_FINDING, KIND_LESSON, REL_ABOUT, REL_CALLS, REL_CONTAINS, REL_GOVERNS, REL_IN_COMMUNITY,
+    REL_REALIZES, REL_REFERENCES, TIER_EXTRACTED, TIER_INFERRED,
 };
+
+/// The node kind of a unit: run machinery, which no fold projects.
+pub const KIND_UNIT: &str = "unit";
+/// The edges of run machinery, which no fold projects.
+pub const REL_DECIDED: &str = "DECIDED";
+pub const REL_TOUCHES: &str = "TOUCHES";
+pub const REL_GATED_BY: &str = "GATED_BY";
+pub const REL_BLOCKS: &str = "BLOCKS";
+pub const REL_ASSIGNED_TO: &str = "ASSIGNED_TO";
 
 /// A `kind` node with no attributes.
 pub fn plain(id: &str, kind: &str) -> Node {

@@ -19,10 +19,11 @@ use crate::common;
 use std::collections::HashMap;
 
 use crate::common::fixtures::RecordsRead;
+use crate::common::fixtures::KIND_UNIT;
 use common::fixtures::ev_at;
 use rigger::conductor::META_SPAWN;
 use rigger::contextgraph::sqlite::Projector;
-use rigger::contextgraph::{Graph, KIND_UNIT};
+use rigger::contextgraph::Graph;
 use rigger::dash::{graph_seeds, repoint_seed, route, unit_seeds};
 use rigger::eventstore::Event;
 

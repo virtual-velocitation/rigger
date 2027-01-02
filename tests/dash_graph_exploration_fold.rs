@@ -25,9 +25,10 @@
 //! on BOTH the default and the `--no-default-features` lane (neither is feature-gated), so this guards
 //! the fold boundary in both lanes.
 
+use crate::common::fixtures::KIND_UNIT;
 use rigger::contextgraph::{
     KIND_AGENT, KIND_CODE_ENTITY, KIND_DECISION, KIND_DESIGN_DOC, KIND_FILE, KIND_FINDING,
-    KIND_RATIONALE, KIND_UNIT,
+    KIND_RATIONALE,
 };
 use rigger::dash::{cluster_key, CLUSTER_ROOT};
 

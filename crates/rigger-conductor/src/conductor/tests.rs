@@ -14081,7 +14081,9 @@ fn agent_decision_folds_content_but_no_agent_attribution() {
         "the decision's GOVERNS edge to the code it concerns is folded"
     );
     assert!(
-        !g.edges.iter().any(|e| e.rel == contextgraph::REL_DECIDED),
+        !g.edges
+            .iter()
+            .any(|e| e.rel == crate::test_support::REL_DECIDED),
         "de-noise (spec 43): no REL_DECIDED agent-attribution edge is folded"
     );
     assert!(
@@ -35395,7 +35397,9 @@ fn live_run_folds_no_gate_machinery() {
         .subgraph(&["touched.rs".to_string(), "ok".to_string()], 2)
         .unwrap();
     assert!(
-        !g.edges.iter().any(|e| e.rel == contextgraph::REL_GATED_BY),
+        !g.edges
+            .iter()
+            .any(|e| e.rel == crate::test_support::REL_GATED_BY),
         "de-noise (spec 43): the live run folds NO GATED_BY gate-machinery edge"
     );
     assert!(

@@ -6553,9 +6553,8 @@ mod tests {
     use super::*;
     use crate::contextgraph::{
         Edge, Node, KIND_AGENT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DESIGN_DOC,
-        KIND_FILE, KIND_RATIONALE, KIND_UNIT, REL_CALLS, REL_DECIDED, REL_GOVERNS,
-        REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED,
-        TIER_INFERRED,
+        KIND_FILE, KIND_RATIONALE, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES,
+        REL_REFERENCES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
     };
     use crate::eventstore::Event;
     use crate::spawn::SpawnEvent;
@@ -6564,6 +6563,7 @@ mod tests {
     use crate::test_support::positioned;
     use crate::test_support::serve_reply;
     use crate::test_support::star_graph;
+    use crate::test_support::{KIND_UNIT, REL_DECIDED};
     use rigger_domain::community::{grain, DEFAULT_RESOLUTION};
     use rigger_os::whole_line::writes_of;
 

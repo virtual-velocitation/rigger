@@ -27,6 +27,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
+use crate::common::fixtures::{KIND_UNIT, REL_DECIDED};
 use common::fixtures::chain_graph;
 use common::fixtures::edge;
 use common::fixtures::star_graph;
@@ -37,8 +38,8 @@ use common::served::fetch_served;
 use common::served::served_json;
 use rigger::contextgraph::query::path_leaf;
 use rigger::contextgraph::{
-    Edge, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, KIND_UNIT, REL_DECIDED,
-    REL_IN_COMMUNITY, REL_REFERENCES, TIER_EXTRACTED, TIER_INFERRED,
+    Edge, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, REL_IN_COMMUNITY,
+    REL_REFERENCES, TIER_EXTRACTED, TIER_INFERRED,
 };
 use rigger::dash::{self, DashInputs};
 use serde_json::json;

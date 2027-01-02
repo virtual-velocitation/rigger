@@ -27,7 +27,6 @@ pub const KIND_DECISION: &str = "decision";
 pub const KIND_ARTIFACT: &str = "artifact";
 pub const KIND_AGENT: &str = "agent";
 pub const KIND_GATE: &str = "gate";
-pub const KIND_UNIT: &str = "unit";
 pub const KIND_LESSON: &str = "lesson";
 /// A workflow STAGE node (spec 92 criterion 2, THE WHOLE PRODUCT IS COVERED): one entry of the
 /// project's own `.rigger/workflow.yml` `stages:` map (`plan`, `implement`, `checkin`, ...) - the
@@ -35,8 +34,7 @@ pub const KIND_LESSON: &str = "lesson";
 /// `stage` node is definitional, read from the workflow file by the code graph
 /// ([`crate::code_graph`]) exactly like a `design-doc`, never from a run's
 /// `UnitStarted`/`UnitIntegrated`). Its id is `stage:<name>`, matching the Design text's own
-/// `stage:implement` example. Distinct from [`KIND_UNIT`] (a de-noised run-instance kind no fold
-/// projects any more) and reuses [`KIND_GATE`] / [`KIND_AGENT`] for the sibling `gate:<name>` /
+/// `stage:implement` example. It reuses [`KIND_GATE`] / [`KIND_AGENT`] for the sibling `gate:<name>` /
 /// `agent:<name>` definition nodes the same file gives.
 pub const KIND_STAGE: &str = "stage";
 /// A review finding a lens / adversary raised about a unit's files. It is the
@@ -194,14 +192,9 @@ pub const KIND_COMMUNITY: &str = "community";
 pub const KIND_CONCEPT: &str = "concept";
 
 // Edge relationships.
-pub const REL_DECIDED: &str = "DECIDED";
 pub const REL_SUPERSEDES: &str = "SUPERSEDES";
-pub const REL_TOUCHES: &str = "TOUCHES";
 pub const REL_GOVERNS: &str = "GOVERNS";
-pub const REL_GATED_BY: &str = "GATED_BY";
 pub const REL_ABOUT: &str = "ABOUT";
-pub const REL_BLOCKS: &str = "BLOCKS";
-pub const REL_ASSIGNED_TO: &str = "ASSIGNED_TO";
 /// The acting reviewer raised this finding (a DECIDED-style provenance link from
 /// the `by` agent to the finding node).
 pub const REL_RAISED: &str = "RAISED";

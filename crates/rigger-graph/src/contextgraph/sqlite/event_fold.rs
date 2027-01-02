@@ -502,17 +502,16 @@ mod tests {
     };
     use super::super::Projector;
     use super::*;
-    use std::time::UNIX_EPOCH;
-    // Machinery kinds/rels the fold no longer projects (spec 43 de-noise): imported here because
-    // only these tests - which PROVE the machinery is gone - still name them. REL_RAISED stays in
-    // the module-level import (invalidate_finding_edges still references it).
     use crate::contextgraph::{
-        KIND_AGENT, KIND_GATE, KIND_UNIT, META_ACTOR, REL_ASSIGNED_TO, REL_BLOCKS, REL_DECIDED,
-        REL_GATED_BY, REL_TOUCHES, TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT, TYPE_UNIT_STARTED,
+        KIND_AGENT, KIND_GATE, META_ACTOR, TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT, TYPE_UNIT_STARTED,
     };
     use crate::test_support::{
         apply_decision, apply_governs_at, apply_json, edge_tier, RecordsRead,
     };
+    use crate::test_support::{
+        KIND_UNIT, REL_ASSIGNED_TO, REL_BLOCKS, REL_DECIDED, REL_GATED_BY, REL_TOUCHES,
+    };
+    use std::time::UNIX_EPOCH;
 
     #[test]
     fn supersession_invalidates_the_old_governing_edge() {
