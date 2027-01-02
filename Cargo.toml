@@ -39,6 +39,8 @@ disallowed_types = "deny"
 # SOLID: one home and one shape for a type.
 large_enum_variant = "deny"
 module_inception = "deny"
+# A file names what it uses from another: a consumer depends on that alone.
+wildcard_imports = "deny"
 # DRY: the same logic or bound is not written twice.
 duplicated_attributes = "deny"
 if_same_then_else = "deny"

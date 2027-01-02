@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    conductor, handed_stamp, instruction_layer_root, over_the_run_store_at, progress,
+    refresh_registry_entry, relaunch, require_store_dir, runscope, session_run_id, session_spawn,
+    untold_messages_in_time, IfMoved, Namespaced, Path, PathBuf, Res, Site, Store,
+    GREP_GUARD_MESSAGE, RIGGER_DIR,
+};
 use rigger::conductor::TreeDuty;
 use rigger::gate::is_variable_name;
 use rigger::prompt_surface::{
@@ -1476,6 +1481,7 @@ fn stop_hook_reason(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Event, EventStore, ExpectedRevision, Stamp};
     use super::*;
     use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
 

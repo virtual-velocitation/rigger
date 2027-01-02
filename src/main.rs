@@ -7,7 +7,13 @@
 
 mod cli;
 
-use cli::*;
+use cli::{
+    check_point, cmd_canary, cmd_critique, cmd_dash, cmd_docs, cmd_emit, cmd_gate, cmd_graph,
+    cmd_grep_guard, cmd_ground, cmd_guard_write, cmd_hold, cmd_hook, cmd_init, cmd_instructions,
+    cmd_listen, cmd_mcp, cmd_owed, cmd_peers, cmd_playbooks, cmd_prime, cmd_progress, cmd_release,
+    cmd_replay, cmd_reset, cmd_result, cmd_resume_unit, cmd_run, cmd_say, cmd_setup, cmd_stats,
+    cmd_status, cmd_validate, cmd_version, cmd_watch, relaunch_a_dead_driver, CheckPoint, Site,
+};
 
 // Spec 74, criterion 2: the SAME derivation seam `build.rs` embeds at compile time
 // (`build/gitsemver.rs`, already `#[path]`-included into `build.rs` and the two
