@@ -262,20 +262,18 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
 /// Start the clone's progress store afresh: what it holds is of work on the local record. A clone on a
 /// machine renamed since is known by the host its newest record names ([`known_host`]), so one record,
 /// of no run, keeps that. Which messages the clone was given is on its record (spec 245); where a rigger
-/// from before that marked them in the file instead, where they say the clone stands is first entered, as
-/// the clone's own, on `there`, the record it moved to ([`message_store::start_behind_marks`]).
+/// from before that marked them in the file instead ([`say::marked_here`]), where they say the clone stands
+/// is first entered, as the clone's own, on `there`, the record it moved to
+/// ([`message_store::start_behind_marks`]).
 fn start_progress_afresh(from: &LocalRecord, there: &dyn EventStore) -> Res {
     let loc = &from.loc;
     let (path, host) = clone_at(&loc.owner());
     let renamed = known_host(loc, &path).is_some_and(|known| known != host);
     let clone = clone_stamp(loc);
     let file = loc.file("progress.db");
-    if Path::new(&file).exists() {
-        let progress = open_progress_backend(loc)?;
-        let marked = message_store::marked_given(&Namespaced::new(&progress, &from.project))?;
-        let there = Namespaced::new(there, &from.project).stamped(Some(clone.clone()));
-        message_store::start_behind_marks(&there, &owned(clone.clone_id()), marked)?;
-    }
+    let there = Namespaced::new(there, &from.project).stamped(Some(clone.clone()));
+    let marked = say::marked_here(loc)?;
+    message_store::start_behind_marks(&there, &owned(clone.clone_id()), marked)?;
     // The log of writes goes before the file it is of, which would else be read with a new one's.
     for part in ["-wal", "-shm", ""].map(|side| format!("{file}{side}")) {
         match std::fs::remove_file(&part) {

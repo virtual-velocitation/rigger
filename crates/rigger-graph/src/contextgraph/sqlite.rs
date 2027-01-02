@@ -2955,6 +2955,11 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
     let at = to_nanos(e.valid_from);
     match e.type_.as_str() {
         TYPE_DECISION_MADE => {
+            // A receipt of what an orchestrator's reader was given (spec 245) is the loop's own record
+            // of itself, and no decision to look up: it folds to nothing.
+            if rigger_domain::telling::receipt_of(e).is_some() {
+                return Ok(());
+            }
             let d: super::DecisionMade = serde_json::from_slice(&e.data).map_err(be)?;
             ensure_node(
                 tx,

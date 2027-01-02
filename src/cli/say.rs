@@ -340,8 +340,8 @@ fn reader_at(loc: &StoreLocation, session: &TypedInSession) -> Reader {
 
 /// The messages the clone at `loc` is marked as given in its own progress store, as a rigger from before
 /// the receipts left them ([`message_store::marked_given`]): none where that store does not stand, which
-/// is not made here.
-fn marked_here(loc: &StoreLocation) -> Result<Vec<String>, rigger::eventstore::Error> {
+/// is not made here. The one read of those marks, for a look and for a move alike.
+pub(super) fn marked_here(loc: &StoreLocation) -> Result<Vec<String>, rigger::eventstore::Error> {
     if !Path::new(&loc.file("progress.db")).exists() {
         return Ok(Vec::new());
     }
@@ -433,9 +433,9 @@ impl Bell {
         }
     }
 
-    /// The messages for this clone it has not told of. The clone's record is found anew each time, and
-    /// on another record, or for another session, it goes on from where that reader stands there and what
-    /// it told of itself.
+    /// The messages for this clone it has not told its reader of. The clone's record is found anew each
+    /// time: on another record it goes on from where its reader stands there and from what it told of
+    /// itself, and for another session from where that one stands alone.
     pub(super) fn look(&mut self) -> Looked {
         let Some((loc, selection)) = store_to_report(IfMoved::Leave)? else {
             return Ok(Vec::new());
@@ -458,8 +458,9 @@ impl Bell {
     }
 
     /// What it hears at the clone's record `loc` and `selection` say, less what its reader was handed by
-    /// now where `ungiven`. Its place on a record it did not read before replaces the one it had only
-    /// once it is read.
+    /// now where `ungiven`. Its place on a record it did not read before, or for a reader it did not read
+    /// for, replaces the one it had only once it is read; what it told of goes with it to another record
+    /// of the same reader, and not to another reader, who is told of what waits for it.
     fn hear_at(
         &mut self,
         loc: &StoreLocation,
@@ -480,7 +481,12 @@ impl Bell {
         store.over(loc, selection, |store| {
             if read_before.as_ref() != Some(&reads) {
                 let mut from = Heard::of(store, &reads.1, &marked)?;
-                from.told.extend(heard.told.drain());
+                if read_before
+                    .as_ref()
+                    .is_some_and(|(_, reader)| *reader == reads.1)
+                {
+                    from.told.extend(heard.told.drain());
+                }
                 (*read_before, *heard) = (Some(reads.clone()), from);
             }
             Ok(match ungiven {

@@ -1257,8 +1257,9 @@ enters a receipt of no message that says so; a hand-over that passes that reader
 same append. So two sessions open at once are each given every message, a session that starts later is
 given what the ones before it left unread, and a terminal, which starts each look at the clone's furthest
 reader, prints nothing a session was given. A session that looks from two clones passes over, in the one,
-what it was given in the other. A receipt lists among no decisions (`telling::is_listed`) and does not
-make its clone one that has recorded (`messages::note`). Where the record names no furthest reader of a
+what it was given in the other; the watch and the push leave out what a look would, by the one rule
+(`message_store::Heard`). A receipt lists among no decisions (`telling::is_listed`), folds to no node of the
+graph, so its lookup ranks none, and does not make its clone one that has recorded (`messages::note`). Where the record names no furthest reader of a
 clone, its first look starts after the newest message its own `progress.db` marks as given, as a rigger
 from before the receipts left it (`message_store::marked_given`); nothing writes those marks any more, and
 `rigger reset --onto`, which begins that file afresh, first enters that start on the server

@@ -646,6 +646,8 @@ pub fn start_behind_marks(
 pub struct Heard {
     /// The last message read, `None` before the first.
     last: Option<Place>,
+    /// How far its reader was, for each clone it had looked from, as this one began.
+    began: Vec<ReadIn>,
     /// The messages it told of already, on whichever record: a place is one record's own, so where the
     /// clone changed its record their ids alone say so.
     pub told: HashSet<String>,
@@ -656,23 +658,25 @@ impl Heard {
     /// a session new to the clone, and for the clone itself, the clone's furthest reader's. Nothing is
     /// entered, so a session is still handed each message it hears.
     pub fn of(store: &dyn EventStore, reader: &Reader, marked: Marked) -> Result<Self, Error> {
-        let last = Standing::of(store, reader, marked)?.from;
+        let stands = Standing::of(store, reader, marked)?;
         Ok(Heard {
-            last,
+            began: stands.read().to_vec(),
+            last: stands.from,
             told: HashSet::new(),
         })
     }
 
-    /// THE MESSAGES SENT SINCE that are for `reader`'s clone ([`Message::is_for`]), in the order sent, and
-    /// past which this one now is.
+    /// THE MESSAGES SENT SINCE that `reader` was not given as this one began, by the rule a look has
+    /// ([`unread`]): each for its clone that it was not given in another clone by then. In the order sent,
+    /// and this one is past them now.
     pub fn hear(&mut self, store: &dyn EventStore, reader: &Reader) -> Result<Vec<Message>, Error> {
         let read = self.read_on(store)?;
-        let arrived = self.arrived(&read, reader);
-        Ok(arrived.into_iter().map(|(_, sent)| sent).collect())
+        Ok(self.arrived(&read, reader))
     }
 
-    /// [`Self::hear`], without what `reader` was handed by now: each message no further than where it
-    /// stands ([`Standing`]), which is read only where a message arrived.
+    /// [`Self::hear`], without what `reader` was handed by now, here or in another clone: what a look made
+    /// now would not hand it ([`unread`], past where it [stands](Standing)), which is read only where a
+    /// message arrived.
     pub fn hear_ungiven(
         &mut self,
         store: &dyn EventStore,
@@ -681,16 +685,14 @@ impl Heard {
     ) -> Result<Vec<Message>, Error> {
         let read = self.read_on(store)?;
         let mut arrived = self.arrived(&read, reader);
-        if !arrived.is_empty() {
-            // Where it cannot be read each counts as not handed: this look is not made again, and a
-            // notice too many loses nothing.
-            let stands = Standing::of(store, reader, marked).ok();
-            let stands = stands.and_then(|stands| stands.from);
-            if let Some(handed) = index_in(&read, stands.as_ref()) {
-                arrived.retain(|(at, _)| *at > handed);
-            }
+        // Where it cannot be read each counts as not handed: this look is not made again, and a notice
+        // too many loses nothing.
+        if let (false, Ok(stands)) = (arrived.is_empty(), Standing::of(store, reader, marked)) {
+            let past = index_in(&read, stands.from.as_ref()).map_or(0, |handed| handed + 1);
+            let ungiven = unread(&read[past..], reader, stands.read());
+            arrived.retain(|sent| ungiven.iter().any(|(_, left)| left.id == sent.id));
         }
-        Ok(arrived.into_iter().map(|(_, sent)| sent).collect())
+        Ok(arrived)
     }
 
     /// The messages sent since the last one read, in the order sent; it is past them all now.
@@ -700,12 +702,12 @@ impl Heard {
         Ok(read)
     }
 
-    /// Those of the messages `read` that are for `reader`'s clone and that this one did not tell of,
-    /// each with its place among them, in the order sent.
-    fn arrived(&mut self, read: &[Event], reader: &Reader) -> Vec<(usize, Message)> {
-        (read.iter().enumerate())
-            .filter_map(|(at, event)| Some((at, message(event)?)))
-            .filter(|(_, sent)| sent.is_for(&reader.clone) && self.told.insert(sent.id.clone()))
+    /// Those of the messages `read` that `reader` was not given as this one began ([`unread`]) and that
+    /// this one did not tell of, in the order sent.
+    fn arrived(&mut self, read: &[Event], reader: &Reader) -> Vec<Message> {
+        let sent = unread(read, reader, &self.began).into_iter();
+        let sent = sent.map(|(_, sent)| sent);
+        sent.filter(|sent| self.told.insert(sent.id.clone()))
             .collect()
     }
 }
