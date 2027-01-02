@@ -2736,9 +2736,9 @@ pub(super) fn account_block(accounts: &[accounts::PieceAccount]) -> String {
 
 /// What `account` says was asked and not done, on one line, or [`REVIEW_ACCOUNT_ALL_DONE`].
 pub(super) fn not_done(account: &accounts::PieceAccount) -> String {
-    match normalize_ws(&account.not_done) {
-        said if said.is_empty() => REVIEW_ACCOUNT_ALL_DONE.to_string(),
-        said => said,
+    match account.leaves_undone() {
+        true => normalize_ws(&account.not_done),
+        false => REVIEW_ACCOUNT_ALL_DONE.to_string(),
     }
 }
 

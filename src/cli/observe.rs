@@ -648,8 +648,8 @@ fn piece_account_lines(events: &[Event], state: &ledger::RunState) -> Vec<String
         return vec!["what each piece changed: not recorded".to_string()];
     };
     let of_each = pieces.iter().flat_map(|piece| {
-        let not_done = normalize_ws(&piece.not_done);
-        let not_done = (!not_done.is_empty()).then(|| format!("      not done: {not_done}"));
+        let not_done = (piece.leaves_undone())
+            .then(|| format!("      not done: {}", normalize_ws(&piece.not_done)));
         let landed = state.landed(&piece.unit);
         let stands = if landed { "" } else { " (not landed)" };
         let said = format!("  {}{stands}: {}", piece.unit, normalize_ws(&piece.summary));

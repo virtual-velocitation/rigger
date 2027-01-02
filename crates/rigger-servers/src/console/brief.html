@@ -694,7 +694,7 @@ view("brief", function (page) {
       "li",
       "account",
       [page.fact(account.unit), ": ", said(account.summary)].concat(
-        account.not_done ? [" Not done: ", said(account.not_done)] : []
+        account.not_done.trim() ? [" Not done: ", said(account.not_done)] : []
       )
     );
   }

@@ -89,6 +89,13 @@ pub struct PieceAccount {
     pub parts: Vec<PartAnswer>,
 }
 
+impl PieceAccount {
+    /// Whether it says that something asked was not done: blank words say nothing.
+    pub fn leaves_undone(&self) -> bool {
+        !self.not_done.trim().is_empty()
+    }
+}
+
 /// A run's closing account: the run, what it did as a whole and why, and what it set out to do, what
 /// of it is done and what was changed or dropped, each in words, its check-in's answers about the
 /// files that left changed itself, and what it says parts of the project are for.

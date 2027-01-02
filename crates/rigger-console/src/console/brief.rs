@@ -308,7 +308,7 @@ fn came(
             commit: landing.branch_commit().chars().take(7).collect(),
             at: unix_seconds(event.valid_from),
             rejects: failed.iter().filter(rejected).count(),
-            left_undone: account.is_some_and(|of| !of.not_done.trim().is_empty()),
+            left_undone: account.is_some_and(PieceAccount::leaves_undone),
         });
     }
     Ok((landed, failed))
