@@ -102,8 +102,9 @@ pub enum Recorded {
     Finding {
         at: u64,
         id: String,
-        /// As it was written, with a line after a colon or without.
-        file: Option<String>,
+        /// Every location it names, as written: each entry of its `about`, then its `file` where that is not
+        /// among them.
+        locations: Vec<String>,
         words: String,
     },
     /// One the brief tells too ([`is_a_decision`]).
@@ -128,6 +129,8 @@ pub struct Outcome {
 #[derive(Deserialize)]
 struct Finding {
     id: String,
+    #[serde(default)]
+    about: Vec<String>,
     #[serde(default)]
     file: Option<String>,
     #[serde(default)]
@@ -164,10 +167,13 @@ pub fn about_agent(
             }
             TYPE_REVIEW_FINDING if is_its => {
                 let finding: Finding = serde_json::from_slice(&event.data)?;
+                let mut locations = finding.about;
+                let file = finding.file.filter(|file| !file.is_empty());
+                locations.extend(file.filter(|file| !locations.contains(file)));
                 records.push(Recorded::Finding {
                     at,
                     id: finding.id,
-                    file: finding.file,
+                    locations,
                     words: finding.summary,
                 });
             }

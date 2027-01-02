@@ -306,9 +306,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                it continued a session, whether it is a later turn
                                                whose records are on the agent its session was
                                                launched as, each finding and decision it recorded,
-                                               in order, and, of one not at work, its result, how
-                                               long it ran, its tokens and its turns; of one at
-                                               work, what the list above holds of it
+                                               in order, a finding with every location it names,
+                                               and, of one not at work, its result, how long it
+                                               ran, its tokens and its turns; of one at work, what
+                                               the list above holds of it
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing shows its lists
