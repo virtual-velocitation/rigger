@@ -4,9 +4,8 @@
 //! the open obligations and its seat lines among them, and `rigger owed`'s fixed lines: what it
 //! prints with nothing owed, which prime's count prints too, and its age bound line. The
 //! renderers in `src/cli` format from these through `fill` wherever a const carries a `{slot}`.
-//! [`all_groups`] is the one enumeration of every crate's registry groups. The registry types
-//! and `fill` are `rigger_domain::prompt_surface`'s. The consts and this crate's own groups are
-//! pure and compile in every lane; the outer crates' groups carry the lib's store predicate.
+//! The registry types and `fill` are `rigger_domain::prompt_surface`'s. The consts and this
+//! crate's groups are pure and compile in every lane.
 
 use rigger_domain::prompt_surface::Group;
 
@@ -194,54 +193,4 @@ pub fn prompt_groups() -> &'static [Group] {
         ],
         "observe::cmd_owed" => [NOTHING_OWED, OWED_BOUND, OWED_NO_BOUND, OWED_BOUND_UNREADABLE],
     ]
-}
-
-/// Every crate's registry groups, the one enumeration: the domain's, the conductor's, the
-/// driver's, the dash's, then this crate's, each list in its own order. The outer crates' lists
-/// carry the lib's store predicate, so the `core` lane holds the domain's and this crate's alone.
-pub fn all_groups() -> Vec<&'static Group> {
-    [
-        rigger_domain::prompt_surface::prompt_groups(),
-        #[cfg(any(feature = "store", not(feature = "core")))]
-        rigger_conductor::prompt_surface::prompt_groups(),
-        #[cfg(any(feature = "store", not(feature = "core")))]
-        rigger_agent_host::prompt_surface::prompt_groups(),
-        #[cfg(any(feature = "store", not(feature = "core")))]
-        rigger_servers::prompt_surface::prompt_groups(),
-        prompt_groups(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-mod tests {
-    use super::*;
-
-    /// `all_groups()` holds every crate's `prompt_groups()`, each group once, in the order
-    /// domain, conductor, driver, dash, then this crate's.
-    #[test]
-    fn all_groups_holds_every_crate_s_groups_in_crate_order() {
-        let crate_lists = [
-            rigger_domain::prompt_surface::prompt_groups(),
-            rigger_conductor::prompt_surface::prompt_groups(),
-            rigger_agent_host::prompt_surface::prompt_groups(),
-            rigger_servers::prompt_surface::prompt_groups(),
-            prompt_groups(),
-        ];
-        let expected: Vec<(&str, &str, &str)> = crate_lists
-            .iter()
-            .flat_map(|groups| groups.iter())
-            .map(|g| (g.surface, g.name, g.text))
-            .collect();
-        let held: Vec<(&str, &str, &str)> = all_groups()
-            .iter()
-            .map(|g| (g.surface, g.name, g.text))
-            .collect();
-        assert_eq!(
-            held, expected,
-            "all_groups() is the five crates' groups in crate order"
-        );
-    }
 }

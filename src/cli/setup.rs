@@ -2697,6 +2697,7 @@ and bundled units count as Rule 7 defects. The fix is the cause rule's: a re-pla
 mod tests {
     use super::super::{acquire_step_lock, relaunch, STEP_BUSY_TOKEN};
     use super::*;
+    use crate::test_support::all_groups;
     use crate::test_support::git_init_quiet;
     use crate::test_support::language_marker_hits;
     use crate::test_support::read_text;
@@ -5716,13 +5717,13 @@ mod tests {
     }
 
     /// Every agent text rigger ships, labelled: the committed personas and scaffold seeds, every
-    /// prompt-surface registry group `rigger::prompt_surface::all_groups()` returns (labelled
+    /// prompt-surface registry group [`all_groups`] returns (labelled
     /// `REGISTRY <surface>::<name>`, the reviewer discipline and its build-cache sentence on each
     /// review-tier surface among them), the fan-out helpers, the built-in instruction entries, the
     /// seat's built-in text (labelled `SEAT_BUILTIN <name>`) and the model guidance.
     fn every_shipped_agent_text() -> Vec<(String, String)> {
         let mut all = every_shipped_persona();
-        all.extend(rigger::prompt_surface::all_groups().into_iter().map(|g| {
+        all.extend(all_groups().into_iter().map(|g| {
             (
                 format!("REGISTRY {}::{}", g.surface, g.name),
                 g.text.to_string(),
@@ -5912,7 +5913,7 @@ mod tests {
         \"summary\":\"<one line>\",\"governs\":[\"<file>\"],\"supersedes\":\"<prior-id-or-empty>\"}\n\
         This writes it to the shared event log live, so other agents see it immediately.";
 
-    /// Spec 121's NO REGISTERED TEXT PRESCRIBES: no group `rigger::prompt_surface::all_groups()`
+    /// Spec 121's NO REGISTERED TEXT PRESCRIBES: no group [`all_groups`]
     /// returns spells a phrase of the cadence and method list or a marker of the MARKERS rule.
     /// The two checks first run over held texts, so each is shown to flag what it must: the
     /// pre-move `EMIT_PROTOCOL` by its cadence clause alone, a capitalised phrase by the
@@ -5957,7 +5958,7 @@ mod tests {
              MARKERS rule the toolchain word, and neither the contract sentence"
         );
 
-        let registry: Vec<(String, &str)> = rigger::prompt_surface::all_groups()
+        let registry: Vec<(String, &str)> = all_groups()
             .into_iter()
             .map(|g| (format!("{}::{}", g.surface, g.name), g.text))
             .collect();
