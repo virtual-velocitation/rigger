@@ -1024,11 +1024,7 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
                     "result": outcome(Some(30), "<b>built</b>\n\nall of it", "", [Some(4321), Some(7)]),
                 }),
             ),
-            json!([
-                ["state", "done"],
-                ["ran", "ran 30s"],
-                ["tokens", "4k tok"]
-            ]),
+            json!([["state", "done"], ["ran", "ran 30s"], ["tokens", "4k tok"]]),
             json!([]),
             json!([
                 [

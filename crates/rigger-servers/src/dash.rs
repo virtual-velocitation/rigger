@@ -8278,8 +8278,15 @@ mod tests {
         };
         let ours = Stamp::of_clone("/work/a", "host", None);
         let none = BTreeMap::new();
-        let (_, message) =
-            messages::sent(&said, &ours, Some(&sender), None, &BTreeMap::new(), &none);
+        let (_, message) = messages::sent(
+            "1",
+            &said,
+            &ours,
+            Some(&sender),
+            None,
+            &BTreeMap::new(),
+            &none,
+        );
         let told = json!({"id": "told-s-1", "summary": "told",
             "told": {"session": "s", "records": [{"id": "d-9", "position": 1}]}});
         let account = json!({"id": "account-a", "summary": "It is drawn.",
