@@ -524,8 +524,9 @@ view("room", function (page) {
     var answered = entry.answers && page.answerWords(entry.answers);
     switch (entry.kind) {
       case "turn":
-      case "ruling":
         return [entry.words];
+      case "ruling":
+        return [entry.words].filter(Boolean);
       case "change":
         return entry.gates.map(function (ran) {
           return ran.gate + (ran.red === null ? " passed" : " failed\n" + ran.red);

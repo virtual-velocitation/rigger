@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-use serde_json::{Map, Value};
 
 use super::next::{self, Next, Place, State, Tally};
 use super::theater::{DeclaredStage, Piece};
@@ -28,7 +27,7 @@ use crate::metrics;
 use crate::obligations::Decision;
 use crate::progress;
 use crate::questions;
-use crate::reply::first_sentence;
+use crate::reply::{first_sentence, words_of};
 use crate::run::accounts::{self, Checked, PieceAccount, RunAccount};
 use crate::run::{graph_node_id, landing, TYPE_RUN_STARTED};
 use crate::spawn::{
@@ -374,9 +373,7 @@ fn reasons(unit: &Unit, contradiction: Option<&String>) -> (String, usize) {
         true => contradiction.map_or("", String::as_str),
         false => reason,
     };
-    let is_words = |line: &&str| serde_json::from_str::<Map<String, Value>>(line).is_err();
-    let words: Vec<&str> = said.lines().filter(is_words).collect();
-    (first_sentence(&words.join("\n")), 0)
+    (first_sentence(&words_of(said)), 0)
 }
 
 /// Whether `event` is a decision taken in its run: a `DecisionMade` listed among what was decided
