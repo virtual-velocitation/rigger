@@ -4,8 +4,9 @@
 //! binary's dash is asked for them, and the served page's own script is run under node over its answers, as
 //! `console_room_periphery` runs it for a spec's: for the order a meeting is told in, the attempts and the
 //! runs told apart, the number each attempt reads as, each change with the checks that ran on it, the decider
-//! and its ruling, why a meeting failed, what an open room shows of what is recorded meanwhile and of an earlier
-//! moment, what moves a run up the list, what an address opens, and what is told once another record stands in
+//! and its ruling, what a seat decided, asked and told, each leading to the turn that made it, the orchestrators'
+//! messages to the piece, why a meeting failed, what an open room shows of what is recorded meanwhile and of an
+//! earlier moment, what moves a run up the list, what an address opens, and what is told once another record stands in
 //! the place of the one read.
 
 use crate::common;
@@ -14,30 +15,39 @@ use crate::console_page::{
 };
 
 use common::cli::{
-    clone_at, copy_record, init_event_log, read_run_events, run_payloads, run_rigger_ok, say_with,
-    seed_on_the_run, seed_turn, temp_project, this_host, SeatTurn, ORCHESTRATOR,
+    clone_at, copy_record, emit_decision, handed, init_event_log, read_run_events, run_payloads,
+    run_rigger_ok, say_with, seed_on_the_run, seed_turn, temp_project, this_host, SeatTurn,
+    ORCHESTRATOR,
 };
-use common::fixtures::{ev_value, stamped, NOTHING, OF_B, REJECT_FEATURE, REMARK};
+use common::fixtures::{
+    a_harm, answering, asking_about, claiming, ev_value, not_knowing, piece_account, stamped,
+    NOTHING, OF_B, REJECT_FEATURE, REMARK,
+};
 use common::piece_meeting::{
     meet, set_up, turn, Met, Play, ANSWER, APPROVES, BLAMES, BROKEN, BUILDER, HELD, IS_BROKEN,
     MENDED, POINT, REVIEWERS,
 };
-use common::repo::{hold_critique_turn, hold_critique_turns};
+use common::repo::{critique_stub_records, hold_critique_turn, hold_critique_turns};
 use common::served::http_probe;
 
 use rigger::conductor::{strip_failure_marker, META_WORKTREE_SHA};
-use rigger::contextgraph::TYPE_GATE_VERDICT;
+use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
 use rigger::eventstore::{Event, META_REPLAY_KEY};
 use rigger::ledger::{
     STATUS_ANSWERED, STATUS_CHECKS_START, STATUS_REVIEW_ROUND_START, STATUS_SPECULATION_UNJUDGED,
     TYPE_UNIT_FAILED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
+use rigger::messages::{self, Act, Named, Passed, Saying};
+use rigger::metrics::TYPE_BLAST_RADIUS_COMPUTED;
+use rigger::run::live::Piece;
+use rigger::run::stamp::Stamp;
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{
-    attempt_of, spawn_role, spawn_turn_id, turn_of, SpawnEvent, SpawnResult, TYPE_SPAWN_REQUESTED,
-    TYPE_SPAWN_RESULT,
+    attempt_of, spawn_role, spawn_turn_id, turn_of, SpawnEvent, SpawnResult, META_SPAWN,
+    TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -759,6 +769,472 @@ fn a_decider_asked_reads_as_asked_and_then_as_its_one_ruling() {
         words = json!(APPROVES),
     ));
     drive_page("#/room", "UTC", true, &drive, "the decider's ruling");
+}
+
+/// The decision `id` of `seat`, made in the turn `made_in` names by its kind, or in none of its.
+fn decided(seat: &str, id: &str, made_in: Option<&str>) -> Value {
+    let decision = json!({"by": seat, "kind": "decision", "id": id, "summary": IT_IS_SO,
+        "request": null, "answers": null, "closes": false, "open": []});
+    led(decision, seat, made_in)
+}
+
+/// The question `id` that `seat` raised, as [`asking_about`] words it about [`SPEC`].
+fn questioned(seat: &str, id: &str, made_in: Option<&str>) -> Value {
+    let data = asking_about(id, SPEC);
+    let of = &data["question"];
+    let question = json!({"by": seat, "kind": "question", "id": id, "summary": data["summary"],
+        "quote": of["quote"], "choices": of["choices"], "recommends": of["recommends"]});
+    led(question, seat, made_in)
+}
+
+/// The account of `solo` that `seat` told again.
+fn accounted(seat: &str, made_in: Option<&str>) -> Value {
+    let account = json!({"by": seat, "kind": "account", "id": "account-solo", "summary": BEHAVES});
+    led(account, seat, made_in)
+}
+
+/// The answer `id` of `by` to the question `q-1`.
+fn answered(by: &str, id: &str, says: Option<&str>) -> Value {
+    json!({"by": by, "kind": "answer", "id": id, "answers": {"question": "q-1", "says": says}, "open": []})
+}
+
+/// `entry`, which leads to the turn of `seat` that reads as `made_in`, and to itself with none.
+fn led(mut entry: Value, seat: &str, made_in: Option<&str>) -> Value {
+    if let Some(kind) = made_in {
+        entry["made_in"] = json!([seat, kind]);
+    }
+    entry
+}
+
+/// What a decision here says, and what an account does.
+const IT_IS_SO: &str = "The bound <i>is</i> seven.";
+const BEHAVES: &str = "The system behaves as before.";
+
+/// WHAT A SEAT DECIDES AND ASKS LEADS TO THE TURN THAT MADE IT, in a run of the built `rigger`: a reviewer does both in the
+/// second turn of a session kept open since its first, which every record of that session names. Read while that
+/// turn has no words yet, both lead to its request, and the answer given meanwhile at a terminal is there; once
+/// its words are recorded, all lead to those, and never to the first turn. The account its builder told again leads to the
+/// builder's turn. The page's list of decisions holds the decision and the answer, neither the question nor the
+/// account, and its line for the decision opens the second turn, as the decision itself does.
+#[test]
+fn what_a_seat_decides_and_asks_in_a_later_turn_of_its_session_leads_to_that_turn() {
+    let mut met = set_up(Play {
+        max_retries: 1,
+        says: &[("lens:arch", &[POINT, NOTHING]), (BUILDER, &[ANSWER])],
+        leaves: &[(BUILDER, 0, "change.rs", MENDED)],
+        ..Play::default()
+    });
+    let root = met.project.path().to_path_buf();
+    let emits = |data: Value| format!("\"$RIGGER_TEST_BIN\" emit DecisionMade '{data}' >&2; ");
+    let held =
+        r#"echo $$ > "$here/held-decided"; while [ -e "$here/hold-decided" ]; do sleep 0.05; done"#;
+    let records = [
+        emits(json!({"id": "d-1", "summary": IT_IS_SO})),
+        emits(asking_about("q-1", SPEC)),
+        held.to_string(),
+    ];
+    critique_stub_records(met.seats.path(), "lens:arch", 1, &records.concat());
+    let hold = hold_critique_turns(met.seats.path(), Some("decided"));
+    let others = ["lens:sdet", "adversary"].map(|seat| turn(seat, 0, 2));
+    let call = met.drive_until(&hold, &others);
+    emit_decision(&root, &answering("a-1", "q-1", "go on"));
+    let begun = room_of(&root, None);
+    hold.release();
+    let (out, err, _) = call.ended();
+    met.ended(out, &err);
+    assert!(met.landed(), "{}", met.output);
+
+    let of_the_seat = |event: &&Event| {
+        let id = event.decode::<Value>().unwrap()["id"].clone();
+        event.type_ == TYPE_DECISION_MADE && (id == "d-1" || id == "q-1")
+    };
+    let events = read_run_events(&root);
+    let stamps = events.iter().filter(of_the_seat);
+    let stamps: Vec<&str> = stamps.map(|event| &*event.meta[META_SPAWN]).collect();
+    let first = turn("lens:arch", 0, 1);
+    assert_eq!(stamps, [&*first, &*first], "its session's first turn");
+
+    let orchestrator = clone_at(&root).1;
+    let recorded = |made_in| {
+        vec![
+            decided("lens:arch", "d-1", Some(made_in)),
+            questioned("lens:arch", "q-1", Some(made_in)),
+            answered(&orchestrator, "a-1", Some("go on")),
+        ]
+    };
+    let is_a_record = |entry: &Value| {
+        ["decision", "question", "answer", "account"].contains(&entry["kind"].as_str().unwrap())
+    };
+    let room = room_of(&root, None);
+    for (case, room, made_in) in [("no words yet", &begun, "asked"), ("heard", &room, "turn")] {
+        let mut told = told(&root, room);
+        told.retain(is_a_record);
+        let mut expected = vec![accounted(BUILDER, Some("turn"))];
+        expected.extend(recorded(made_in));
+        assert_eq!(told, expected, "{case}");
+    }
+    let entries = room["meeting"]["entries"].as_array().unwrap();
+    let arch = entries
+        .iter()
+        .filter(|e| e["by"] == "lens:arch" && e["kind"] == "turn");
+    let arch: Vec<u64> = arch.map(|entry| entry["at"].as_u64().unwrap()).collect();
+    let made = entries
+        .iter()
+        .position(|entry| entry["id"] == "d-1")
+        .unwrap();
+    assert_eq!(entries[made]["made_in"], arch[1], "the second of its turns");
+
+    let run = the_run(&root).1;
+    let drive = over_the_room(&format!(
+        r##"
+        const ROOM = {room}, TURN = "#/room/piece/{run}/solo/0/{second}";
+        const last = async function(){{ askedRoom[askedRoom.length - 1](true, ROOM); await settle(); }};
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        const marked = function(){{ return list("roomTranscript").findIndex(function(li){{ return li.getAttribute("aria-current") === "true"; }}); }};
+        await last();
+        const entries = ROOM.meeting.entries, made = {made};
+        const second = entries.findIndex(function(entry){{ return entry.at === {second}; }});
+        same(list("roomDecisions").map(function(li){{ return texts(li).some(function(said){{ return said === {it_is_so}; }}); }}),
+          [true, false], "the decision and the answer, and no question or account");
+        same(drawn()[made].includes({it_is_so}), true, "its words as text");
+        links(list("roomDecisions")[0])[0].click(); await settle(); await last();
+        same([location.hash, marked()], [TURN, second], "its line leads to the turn");
+        location.hash = "#/room/piece/{run}/solo/0"; await settle(); await last();
+        const own = links(list("roomTranscript")[made]);
+        own[own.length - 1].click(); await settle(); await last();
+        same([location.hash, marked()], [TURN, second], "and so does the decision");
+        const account = entries.findIndex(function(entry){{ return entry.kind === "account"; }});
+        const is = drawn().map(function(texts){{ return texts[1]; }});
+        same(is[account] === is[made] || is[account].includes("account-solo") || !/account/.test(is[account]), false, "an account is named as that");
+        "##,
+        second = arch[1],
+        it_is_so = json!(IT_IS_SO),
+    ));
+    drive_page(
+        "#/room",
+        "UTC",
+        true,
+        &drive,
+        "a decision leads to its turn",
+    );
+}
+
+/// WHERE EACH RECORD OF A SEAT LEADS as the record grows, by a dash up all along, and as it stood at each earlier
+/// moment: to the turn its seat had under way then, by its request until the words or the loss of that session
+/// stand, whichever turn its session began with; to itself where its seat had none under way; and the decider's to
+/// its request, the one it was last asked by, and to its ruling from then on, beside which it is listed. An
+/// answer that settles nothing is told, and not listed. What is told of no meeting of this attempt is not:
+/// another attempt's, another run's, the builder's while it built, what a session was told and a claim; nor is
+/// what is recorded once the meeting has ended.
+#[test]
+fn each_record_of_a_seat_leads_to_the_turn_that_was_under_way_as_it_was_made() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let arch = |n| turn("lens:arch", 0, n);
+    let builds = |n| turn(BUILDER, 0, n);
+    let judges = ["#0", "#0~retry1"].map(|nth| format!("solo/{DECIDER}{nth}"));
+    let by =
+        |spawn: &str, data: Value| ev_value(TYPE_DECISION_MADE, data).with_meta(META_SPAWN, spawn);
+    let decides = |spawn: &str, id: &str| by(spawn, json!({"id": id, "summary": IT_IS_SO}));
+    let at_a_terminal = |data: Value| ev_value(TYPE_DECISION_MADE, data);
+    record(root, OF_B, [starts("run-b", ANOTHER)]);
+    record(root, ours, [decides("solo/implementer#0", "d-0")]);
+    record(root, ours, [asks(&arch(1)), says(&arch(1), HELD)]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+
+    let (reviewer, judge) = ("lens:arch", DECIDER);
+    let held = || said(reviewer, "for_the_decider", HELD);
+    let lost = || json!({"by": reviewer, "kind": "lost", "why": "it ended"});
+    let first = |made_in| decided(reviewer, "d-1", made_in);
+    let second = |made_in| decided(reviewer, "d-2", made_in);
+    let told_again = || accounted(BUILDER, Some("turn"));
+    let replied = || said(BUILDER, "answer", ANSWER);
+    let asks_of = || questioned(reviewer, "q-1", None);
+    let unknown = || answered(&name, "a-1", None);
+    let settles = || answered(&name, "a-2", Some("go on"));
+    // What stands once the builder has replied, and after the answers.
+    let upto = move || vec![held(), first(Some("lost")), lost(), second(None)];
+    let of_the_judge = |made_in| decided(judge, "d-3", made_in);
+    let before = || {
+        let more = [told_again(), replied(), asks_of(), unknown(), settles()];
+        upto().into_iter().chain(more).collect::<Vec<_>>()
+    };
+    let with = |more: Vec<Value>| before().into_iter().chain(more).collect::<Vec<_>>();
+    let ruled_on = || {
+        let judged = [of_the_judge(Some("ruling")), ruled(true, APPROVES), ended()];
+        with(judged.to_vec())
+    };
+    // (the case, what is recorded and whose, all that is told then)
+    type Step<'a> = (&'a str, Event, Vec<Value>);
+    let steps: [Step; 23] = [
+        ("asked again", asks(&arch(2)), vec![held(), asked(reviewer)]),
+        (
+            "it decides, and its session began as its first turn",
+            decides(&arch(1), "d-1"),
+            vec![held(), asked(reviewer), first(Some("asked"))],
+        ),
+        (
+            "another attempt's seat does",
+            decides(&turn(reviewer, 1, 1), "d-x"),
+            vec![held(), asked(reviewer), first(Some("asked"))],
+        ),
+        (
+            "its session is lost",
+            loses(&arch(2)),
+            vec![held(), first(Some("lost")), lost()],
+        ),
+        ("it decides with no turn", decides(&arch(2), "d-2"), upto()),
+        (
+            "the builder is asked",
+            asks(&builds(1)),
+            [upto(), vec![asked(BUILDER)]].concat(),
+        ),
+        (
+            "it tells its account again",
+            by(&builds(1), piece_account("solo", BEHAVES, "")),
+            [
+                upto(),
+                vec![asked(BUILDER), accounted(BUILDER, Some("asked"))],
+            ]
+            .concat(),
+        ),
+        (
+            "it answers",
+            says(&builds(1), ANSWER),
+            [upto(), vec![told_again(), replied()]].concat(),
+        ),
+        (
+            "the reviewer asks",
+            by(&arch(2), asking_about("q-1", SPEC)),
+            [upto(), vec![told_again(), replied(), asks_of()]].concat(),
+        ),
+        (
+            "nobody knows",
+            at_a_terminal(not_knowing("a-1", "q-1")),
+            [upto(), vec![told_again(), replied(), asks_of(), unknown()]].concat(),
+        ),
+        (
+            "it is answered",
+            at_a_terminal(answering("a-2", "q-1", "go on")),
+            before(),
+        ),
+        (
+            "another question is",
+            at_a_terminal(answering("a-3", "q-9", "go on")),
+            before(),
+        ),
+        (
+            "a decision at a terminal",
+            at_a_terminal(json!({"id": "d-8", "summary": IT_IS_SO, "governs": [SPEC]})),
+            before(),
+        ),
+        (
+            "a claim",
+            by(&arch(2), claiming("c-1", "q-1", a_harm())),
+            before(),
+        ),
+        (
+            "what its session was told",
+            by(
+                &arch(2),
+                json!({"id": "t-1", "summary": IT_IS_SO, "told":
+                    {"session": "s", "records": [{"id": "d-8", "position": 1}]}}),
+            ),
+            before(),
+        ),
+        (
+            "the decider is asked",
+            asks(&judges[0]),
+            with(vec![asked(judge)]),
+        ),
+        (
+            "it decides",
+            decides(&judges[0], "d-3"),
+            with(vec![asked(judge), of_the_judge(Some("asked"))]),
+        ),
+        (
+            "it blames the outage",
+            says(&judges[0], BLAMES),
+            with(vec![asked(judge), of_the_judge(Some("asked"))]),
+        ),
+        (
+            "it is asked again",
+            asks(&judges[1]),
+            with(vec![of_the_judge(Some("asked")), asked(judge)]),
+        ),
+        ("it rules", says(&judges[1], APPROVES), ruled_on()),
+        (
+            "it decides once it is over",
+            decides(&judges[1], "d-4"),
+            ruled_on(),
+        ),
+        ("and so does a seat", decides(&arch(1), "d-5"), ruled_on()),
+        (
+            "an answer after it",
+            at_a_terminal(answering("a-4", "q-1", "wait")),
+            ruled_on(),
+        ),
+    ];
+    let url = asked_for("r-1", 0);
+    let mut stood = Vec::new();
+    for (case, recorded, holds) in steps {
+        if case == "another attempt's seat does" {
+            record(root, OF_B, [decides(&arch(2), "d-y")]);
+        }
+        record(root, ours, [recorded]);
+        let room = json_at(&served, &url);
+        assert_eq!(told(root, &room), holds, "{case}");
+        let at = read_run_events(root).last().unwrap().position;
+        stood.push((case, at, room));
+    }
+    for (case, at, room) in &stood {
+        let then = json_at(&served, &format!("{url}&at={at}"));
+        assert_eq!(then, *room, "{case}: as it stood then");
+    }
+
+    let nth = |case: &str| stood.iter().find(|(of, ..)| *of == case).unwrap();
+    let place = |room: &Value, kind: &str| {
+        let entries = room["meeting"]["entries"].as_array().unwrap().iter();
+        let mut of_it = entries.filter(|e| e["by"] == DECIDER && e["kind"] == kind);
+        of_it.next_back().unwrap()["at"].as_u64().unwrap()
+    };
+    let (waits, over) = (&nth("it is asked again").2, &nth("it rules").2);
+    let (request, ruling) = (place(waits, "asked"), place(over, "ruling"));
+    let drive = over_the_room(&format!(
+        r##"
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        const last = async function(answer){{ askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
+        const ids = function(){{ return list("roomDecisions").map(function(li){{
+          return ["d-1", "d-2", "a-1", "a-2", "q-1", "d-3", "account"].filter(function(id){{ return texts(li)[0].includes(id); }})[0] || "other"; }}); }};
+        const leadsTo = async function(at, answer){{
+          links(list("roomDecisions")[3])[0].click(); await settle();
+          same(location.hash, "#/room/piece/r-1/solo/0/" + at, "where the decider's decision leads"); await last(answer);
+          same(saidBy(["roomSaid"]), [null], "a message of the meeting"); }};
+        await last({waits});
+        same(ids(), ["d-1", "d-2", "other", "d-3"], "what was decided");
+        await leadsTo({request}, {waits});
+        location.hash = "#/room/piece/r-1/solo/0"; await settle(); await last({over});
+        same(ids(), ["d-1", "d-2", "other", "d-3", "other"], "and the ruling beside it");
+        await leadsTo({ruling}, {over});
+        "##
+    ));
+    let address = "#/room/piece/r-1/solo/0";
+    drive_page(address, "UTC", true, &drive, "what the decider decided");
+}
+
+/// THE ORCHESTRATORS' MESSAGES TO A PIECE, sent by the built `rigger say` in mid meeting: one labelled with a file
+/// the piece's criterion names is drawn with the answer to it, whatever that is about, and the page says of none
+/// that the seats were not given it. Not drawn: one sent before the first turn was asked for, one after the end,
+/// one on a file the piece only might touch or another names, and, with that label, an agent's, rigger's own and the
+/// owner's word. None moves where the meeting was last spoken in.
+#[test]
+fn an_orchestrators_message_on_a_file_the_piece_names_is_drawn_with_the_answer_to_it() {
+    let (dir, clone, name) = a_run_under_way();
+    let (root, host) = (dir.path(), this_host());
+    let ours = ["r-1", &*clone, &*host, &*name];
+    let begun = |piece: &str, file: &str| {
+        let started = json!({"id": piece, "spec_criterion": "it works"});
+        let radius = json!({"id": piece, "precise": [file], "safe": ["wide.rs"]});
+        [
+            ev_value(TYPE_UNIT_STARTED, started),
+            ev_value(TYPE_BLAST_RADIUS_COMPUTED, radius),
+        ]
+    };
+    record(root, ours, begun("solo", "src/solo.rs"));
+    record(root, ours, begun("other", "src/other.rs"));
+    let says_of = |who: &str, flags: &[&str], labels: &[&str], text: &str| {
+        say_with(root, &[(ORCHESTRATOR, who)], flags, labels, text)
+    };
+    const ITS_OWN: &[&str] = &["file:src/solo.rs"];
+    let early = says_of("docs", &["--ask"], ITS_OWN, "before the first turn");
+    let arch = turn("lens:arch", 0, 1);
+    record(root, ours, [asks(&arch), says(&arch, HELD)]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let last = json_at(&served, ROOM)["meetings"][0]["last"].clone();
+
+    let ask = says_of("docs", &["--ask"], ITS_OWN, "does it <b>hide</b>?");
+    says_of("docs", &[], &["file:src/other.rs"], "on another's file");
+    says_of("docs", &[], &["file:wide.rs"], "on one it might touch");
+    says_of("docs", &[], &["run:r-1"], "on its run");
+    says_of("docs", &[], &[], "on nothing");
+    says_of("docs", &["--answers", &early], &[], "to one not drawn");
+    let reply = says_of("engine", &["--answers", &ask], &["tag:x"], "it does");
+    let agent = handed(ours, &arch);
+    say_with(root, &agent, &[], ITS_OWN, "an agent's");
+    let piece = |unit: &str| Piece {
+        run: "r-1".to_string(),
+        unit: unit.to_string(),
+        orchestrator: "docs".to_string(),
+    };
+    let passed = Passed {
+        line: "row-1".to_string(),
+        at: UNIX_EPOCH,
+    };
+    for (act, text) in [
+        (Act::Meets([piece("solo"), piece("u2")]), "rigger's own"),
+        (Act::Passes(passed), "the owner's word"),
+    ] {
+        let saying = Saying {
+            text: text.to_string(),
+            about: ITS_OWN.iter().map(|label| label.parse().unwrap()).collect(),
+            act,
+        };
+        let by = Stamp::of_clone(&clone, &host, Some("docs".to_string()));
+        let (_, event) = messages::sent(&saying, &by, None, None, &Named::new(), &BTreeMap::new());
+        record(root, ours, [event]);
+    }
+    let room = json_at(&served, ROOM);
+    assert_eq!(
+        room["meetings"][0]["last"], last,
+        "no message is its last word"
+    );
+    let message = |by: &str, id: &str, text: &str, reply_to: Value| json!({"by": by, "kind": "message", "id": id, "text": text, "reply_to": reply_to});
+    let drawn = [
+        said("lens:arch", "for_the_decider", HELD),
+        message("docs", &ask, "does it <b>hide</b>?", Value::Null),
+        message("engine", &reply, "it does", json!(ask)),
+    ];
+    assert_eq!(told(root, &room), drawn);
+    record(root, ours, [status("meeting-settled", 0)]);
+    says_of("docs", &[], ITS_OWN, "after the end");
+    let over = json_at(&served, ROOM);
+    let whole: Vec<Value> = drawn.into_iter().chain([ended()]).collect();
+    assert_eq!(told(root, &over), whole);
+    assert_eq!(over, room_of(root, None), "a dash started now");
+
+    seed_turn(
+        root,
+        SeatTurn {
+            spec: ANOTHER,
+            hash: "0123456789abcdef",
+            seats: &["critic"],
+            seat: "critic",
+            attempt: 0,
+        },
+        REMARK,
+    );
+    let on_a_spec = says_of("docs", &[], &["spec:10"], "does it <b>hide</b>?");
+    let asked = format!("{ROOM}?spec={}", escaped(ANOTHER));
+    let of_the_spec = json_at(&served, &asked);
+    let entries = of_the_spec["meeting"]["entries"].as_array().unwrap();
+    assert_eq!(entries[1]["id"], on_a_spec);
+    let drive = over_the_room(&format!(
+        r##"
+        askedRoom[1](true, {of_the_spec}); await settle();
+        const inASpecs = drawn()[1];
+        location.hash = "#/room/piece/r-1/solo/0"; await settle();
+        askedRoom[askedRoom.length - 1](true, {over}); await settle();
+        const inAPieces = drawn()[1];
+        same([inAPieces[0], inAPieces.includes("does it <b>hide</b>?")], ["docs", true], "who, and the words as text");
+        same([inASpecs.length, inAPieces.length], [5, 4], "only a spec's meeting says that the seats were not given it");
+        same(list("roomDecisions").length, 0, "a message decides nothing");
+        "##
+    ));
+    let address = format!("#/room/meeting/{ANOTHER}");
+    drive_page(&address, "UTC", true, &drive, "the messages to a piece");
 }
 
 /// WHY A LANE FAILED THAT ENDED WITH NOBODY RULING is said of its meeting: the gates red on its last change, and

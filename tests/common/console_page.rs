@@ -506,7 +506,8 @@ pub fn room_of(root: &Path, spec: Option<&str>) -> Value {
 
 /// The messages and marks of the meeting `room` holds, each without its place and its time, which are
 /// first held to be those of the record at that place in the log of `root`, in the log's order. Each word
-/// a decision leads to stands as its seat and what that seat's turn, at the place named, says. Each is held
+/// a decision leads to stands as its seat and what that seat's turn, at the place named, says, and the turn a
+/// seat's record was made in as whose the entry at the place named is and what it is. Each is held
 /// to say that it decides something where it is a decision or an answer that says something, and no other.
 pub fn told(root: &Path, room: &Value) -> Vec<Value> {
     let log = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
@@ -534,6 +535,10 @@ pub fn told(root: &Path, room: &Value) -> Vec<Value> {
                 let turn = turns.find(|turn| turn["at"] == word["at"]).unwrap();
                 assert_eq!(turn["by"], word["seat"], "whose words are led to");
                 *word = json!([word["seat"], turn["words"]]);
+            }
+            if let Some(turn) = row.get_mut("made_in") {
+                let led_to = entries.iter().find(|e| e["at"] == *turn).unwrap();
+                *turn = json!([led_to["by"], led_to["kind"]]);
             }
             entry
         })
