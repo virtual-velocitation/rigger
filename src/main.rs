@@ -403,7 +403,8 @@ session whose host runs no `rigger hook tell` gets it,\n                        
 as by the `rigger_messages` tool of `rigger mcp`.\n                              \
 --json prints each message whole. In the session of an\n                              \
 agent at work, print instead what that agent was not\n                              \
-given yet: each message about its piece's files, whole,\n                              \
+given yet: each message about its piece's files, whole\n                              \
+but for rigger's own, which is one line,\n                              \
 each decision about them by an agent of another piece,\n                              \
 and what the operator recorded for its run's spec, all\n                              \
 since its session began\n  \

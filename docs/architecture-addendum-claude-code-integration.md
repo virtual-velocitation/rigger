@@ -165,9 +165,11 @@ runs each once.
   decision then, which the launch's open `SpawnLaunched` records. What was told is itself a `DecisionMade` of the spawn, `told-<session>-<position>`,
   naming the session and each record, appended before the words are handed over; the hook waits on
   no graph, which takes the entry in with the next record of the run that is folded. The words are
-  added beside the call (`additionalContext`); past the 10,000 characters the host shows whole,
-  the hook refuses that one call with the words as its reason, which the host shows whole at any
-  length, and the session makes the call again. A call with nothing to tell, a subagent's call and
+  added beside the call (`additionalContext`), and no call is refused to give them. Claude Code shows
+  10,000 UTF-16 units of such a text whole (`hooks::ADDED_CONTEXT_CAP`), so that is the page the hook asks
+  for: the oldest unread records that fit in it whole, behind a count of those that stay unread, which the
+  next calls bring. A record longer than a page waits, with those behind it, for `rigger say --read`, and
+  each call says so. Only what was handed over is entered as told. A call with nothing to tell, a subagent's call and
   any error leave the call as it was. `rigger setup` installs the same hook in the checkout's
   `.claude/settings.json`: in the operator's own session, which names no spawn, it gives what the
   orchestrators of the project's other clones and agents of its runs sent it with `rigger say`, the

@@ -5,7 +5,8 @@
 //! to that session once; and what a new session is sent of the decisions that governed the spec as it was
 //! launched (spec 314, [`at_launch`]). This module holds the one fold of what a session is still to be told
 //! ([`due`], for a [`Hearer`]), the words it is told ([`words`]) and the same for a program ([`view`]), the
-//! entry on the run's log that says it was told,
+//! entry on the run's log that says what it was told, where a call hands over a page of what is due
+//! ([`messages::hand_over`], spec 245) that page alone,
 //! and which answers a look left out ([`entry`]), the one test of whether a record is such an entry
 //! ([`is_a_telling`]) and the one rule of what is listed among what peers decided ([`is_listed`]). Where a
 //! session began is [`crate::progress::at_work`]'s to say, what its agent listens to

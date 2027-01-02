@@ -6,8 +6,8 @@ use rigger::prompt_surface::{
     GUARD_WRITE_ROOT_EMPTY, GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE,
     GUARD_WRITE_STDERR_PREFIX, GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED,
 };
-use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::messages::Handed;
+use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::telling::{Due, Hearer};
 
 /// A `rigger grep-guard` decision: pass the tool call through untouched, or block it with the

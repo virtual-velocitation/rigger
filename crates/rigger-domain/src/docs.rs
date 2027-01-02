@@ -438,7 +438,11 @@ fn discipline_body(ctx: &DocsContext) -> String {
          earlier one on, name that one by its time, `rigger say --owner <time>`, HH:MM or HH:MM:SS on \
          your machine's clock. Where his line answers a question about a spec, add `--answers` and the \
          question's id (below). It takes no words of yours and refuses a line passed on already, and on \
-         a host that does not record who typed a line it is refused. A session whose host does not run that hook asks \
+         a host that does not record who typed a line it is refused. Where more is unread than the host shows beside one call, a call \
+         gives the oldest that fit and says first how many are still unread: the next calls bring them, \
+         but for one too long for any call and those behind it, and `rigger say --read` gives them all \
+         now. No call is refused for it. \
+         A session whose host does not run that hook asks \
          with `rigger say --read`, or `rigger say --read --json`, which prints what that session was \
          not given yet and marks it given; at a terminal whose host names no session it prints what \
          no reader of the clone was given. What each reader was given is a receipt on the project's \
@@ -469,7 +473,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
          other, its own run's included. It asks and answers nothing by one, since an agent raises a \
          question, and passes on no word of the owner's. One at work is given, at its next tool call, \
          each message sent since its session began whose `file:` label is a file its own piece's \
-         criteria name, yours and rigger's own included, whole and once, and no other; and each \
+         criteria name, yours and rigger's own included, once and whole but for rigger's own, which is \
+         one line, and no other; and each \
          decision that governs such a file, recorded since by an agent, of its run or of any other, \
          that does not work on that piece. So to tell the \
          agents at work on a file something, say it with `--about file:<path>`, and to change what \

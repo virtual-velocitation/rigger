@@ -1158,7 +1158,8 @@ on the hearer's own piece (`Hearer::heeds`): a decision is what `rigger peers` l
 (`telling::is_listed`, the one rule both read), a piece is one of its run, and a decision of another run is
 given whatever has become of that run since: no run's liveness is read before a tool call.
 What the operator or rigger itself records is no agent's, so none is given twice.
-`telling::words` gives messages and decisions last, whole and in the order recorded, under a lead-in of their
+`telling::words` gives messages and decisions last, whole and in the order recorded, but for rigger's own notice
+that two runs meet, which is one line, under a lead-in of their
 own (`TELLING_MESSAGES`) that says they bind the agent to nothing. `rigger say --read` and the `rigger_messages` tool in the agent's session take
 what is due through the same `run_store::tell`, so whichever of the three gives a record, the others do not. An
 agent of a run started from no spec is told of no ruling and given the rest all the same: `AskedDriver`
@@ -1212,7 +1213,8 @@ back. `messages::words`, what a session is told however it
 is handed its messages, gives the owner's words first, whole, under a lead-in of their own
 (`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
 says none of them is his word, so a peer that spells the mark in a message of its own is not taken for
-him. `messages::line`, which a watch not asked for notices prints, keeps the mark and cuts his words as it cuts any; it puts a
+him. `messages::line`, which a watch not asked for notices prints, keeps the mark and cuts his words as it cuts any, and a message's labels to the whole ones within the same length
+and how many more there are; it puts a
 sender's name and its clone's path on the one line too, so neither can lay out a part that reads as his.
 
 rigger itself sends one kind of message, a record marked its own: that started pieces of one live run
@@ -1236,7 +1238,11 @@ still find what the two share.
 
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what its reader was not given
-yet (`message_store::take`), and `rigger watch` prints each as it arrives, or with `--notices` its
+yet (`message_store::take`). How much of it one call hands over is one rule for that reader and for an agent at
+work (`messages::hand_over`): all of it, or, where the caller names the length of a page, the oldest that fit in
+it whole, behind how many stay unread. The length is the host's own and lives with its code in the agent-host
+crate; the hook alone passes one, and a host with none is given everything at once. What is not handed over is
+entered nowhere, so it stays unread, an answer to a question included. And `rigger watch` prints each as it arrives, or with `--notices` its
 `messages::notice`, which names its id, labels and sender and holds none of its words. Where the host of an
 orchestrator's session takes a push, `rigger mcp` sends the same notice into the session, which wakes it
 while it is idle. What that needs of a host is the interface `messages::HostPush`: what the server declares to

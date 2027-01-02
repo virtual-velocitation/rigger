@@ -2218,6 +2218,28 @@ mod tests {
         assert_eq!(look(session("b", "s"), None), "three");
     }
 
+    /// A READER HANDED A PAGE BEHIND THE CLONE'S FURTHEST (spec 245) is not named the furthest: a terminal, and a
+    /// session new to the clone, are given nothing that the one ahead of it was.
+    #[test]
+    fn a_page_that_ends_behind_the_furthest_reader_names_nobody_else() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        let (store, reader) = (of(&backend, "b"), session("b", "s"));
+        assert_eq!(handed(&backend, &reader), [""; 0], "its first look");
+        for text in ["one", "two", "three"] {
+            say(&of(&backend, "a"), &at_length(text)).unwrap();
+        }
+        assert_eq!(handed(&backend, &session("b", "ahead")).len(), 3);
+        let first = &messages(&store).unwrap()[..1];
+        let page = Some(units(&with_unread(2, &words(first))));
+        assert_eq!(openings(&page_of(&store, &reader, page).given), ["one"]);
+        for new in [terminal("b"), session("b", "new")] {
+            assert_eq!(handed(&backend, &new), [""; 0], "{new:?}");
+        }
+    }
+
     /// A MESSAGE LONGER THAN A PAGE (spec 245) is not handed over, nor is one behind it: those before it come, and
     /// then each look says how many stay unread and that the next is too long, hands over nothing and enters
     /// nothing, but for where a session new to the clone starts. With no page they all come, and then nothing.

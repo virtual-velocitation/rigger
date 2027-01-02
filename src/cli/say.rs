@@ -5,7 +5,8 @@
 //! posts what the agent at work there has to say, and reads what that agent is to be told (spec 225, [`whose_session`]). What is here is a clone's side
 //! of it: which record it reads, and who reads, the session its host names or the clone itself where the host
 //! names none (spec 245, [`reader_at`]). A session of a host that runs
-//! `rigger hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
+//! `rigger hook tell` is given the messages by it, a page a call ([`untold_messages_in_time`]), one of any other
+//! host, and one that would have all that is unread now, by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
 //! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints its
 //! reader's, or a notice of each, and `rigger mcp` pushes a notice of each to a session whose host takes one,

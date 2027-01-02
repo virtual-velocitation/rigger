@@ -332,7 +332,8 @@ pub const TELL_HOOK_TIMEOUT_SECS: u32 = 60;
 
 /// How long a text a `PreToolUse` hook may add beside a call's result (`additionalContext`) and have
 /// the session read it whole, in UTF-16 code units. Measured on Claude Code 2.1.358: one unit more
-/// and the host saves the text to a file and shows the session a preview.
+/// and the host saves the text to a file and shows the session a preview. It is the page `rigger hook tell`
+/// hands a session of what is unread (spec 245).
 pub const ADDED_CONTEXT_CAP: usize = 10_000;
 
 /// The session host version that added the hook `args` field, the exec form every hook
@@ -350,7 +351,8 @@ pub const MIN_HOST_VERSION: HostVersion = HostVersion {
 /// Merge the hooks bound to one spawn into `existing` settings JSON, preserving every other
 /// setting: under `PreToolUse` the write guard, `guard-write` rooted at `roots` in order, and, for
 /// every tool, `hook tell`, which tells the agent at work what the operator recorded and what others
-/// said and decided about its piece's files since its session began, with [`TELL_HOOK_TIMEOUT_SECS`]; under
+/// said and decided about its piece's files since its session began, a page a call, with
+/// [`TELL_HOOK_TIMEOUT_SECS`]; under
 /// `StopFailure` one entry per [`AgentFailure::CATEGORIES`], `hook stop-failure` recording that
 /// category for `spawn`; and, for a spawn the conductor takes something from the tree at `dir`
 /// of once its session ends (its `duty`), under `Stop` the `hook stop` asking whether the tree is

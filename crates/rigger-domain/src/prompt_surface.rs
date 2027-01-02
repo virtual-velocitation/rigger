@@ -1059,7 +1059,8 @@ pub const TELLING_DECISION: &str = "The operator's decision {id}, which governs 
 /// FRAMING: the lead-in to what others said and decided that an agent at work is told (spec 225), a
 /// [`TOLD_ROW`] for each message and a [`TELLING_AGENTS_DECISION`] for each decision after
 /// it. It says whose words they are, that they are given apart from what [`TELLING`] tells and rule nothing,
-/// to the end, since a message is told with its line breaks and may spell any other lead-in of rigger's.
+/// to the end, since a message is told with its line breaks and may spell any other lead-in of rigger's; and
+/// that rigger's own notice alone is told cut, and how it is read whole (spec 245).
 pub const TELLING_MESSAGES: &str = "From rigger: what follows was put on the project's record since your \
      session began, about files that the criteria of your piece name: each message about one, sent by an \
      orchestrator, by an agent of a run or by rigger itself, and each decision about one, recorded by an \
@@ -1093,7 +1094,8 @@ pub const MESSAGES: &str = "Messages from other orchestrators of this project an
 /// FRAMING: what a session is told first where its host shows no more of what is unread beside one call (spec
 /// 245), ahead of whichever lead-in comes first, since a sender can write a copy of it: how many records
 /// stay unread behind those told, in `{count}`, and how to have them all now.
-pub const UNREAD_LEFT: &str = "From rigger: still unread after what follows: {count}. Your next calls \
+pub const UNREAD_LEFT: &str =
+    "From rigger: still unread after what follows: {count}. Your next calls \
      bring them, oldest first; `rigger say --read` gives them all now.";
 
 /// FRAMING: all a session is told where its oldest unread record is longer than its host shows beside a call
