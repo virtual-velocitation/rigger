@@ -3,6 +3,7 @@
 Spec 322 replaces this spec's deferred gate, heartbeat, idle and release-ready entries and its
 resume command. Spec 323 replaced its Next: the rail's Next block draws what `console::next` answers.
 Left here: the Run section, buttons and remedies, the manual review entry and the tone colours.
+Spec 325 builds the Run section, so it is no longer left here.
 
 ## Goal
 

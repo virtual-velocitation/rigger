@@ -67,8 +67,8 @@ lacks, stand between that record and the four questions a person asks while a ru
   | * Rigger Mission Control   [project v]   run 0f85a1f5 . spec 90 - hermetic ...  [Theme] [^K] |
   +---------------------------------------------------------------------------------------+
   | Fleet  Theater  Agents  Conference room  Messages  Knowledge  Plan  Briefing              |
-  |                                              o heartbeats 2 live   o frontier step#12      |
-  |                                                    budget 1,284k tok  o no churn o dash o store|
+  |                         o heartbeats 2 of 2   o frontier 5m ago   o churn 0 awaiting audit |
+  |                                                        o dash   o store   budget 1284k tok |
   +---------------------------------------------------------------------+-----------------+
   |                                                                     | NEXT            |
   |                              the view                               |  1 Adjudicator  |
@@ -953,14 +953,45 @@ listed as handed back waits on, plus each open question that is the owner's to a
 is about, with the pieces of the run that wait on it or that none does, plus release-ready and stale heartbeats; each item carries the
 exact command chips (copyable) and, for the two actions the console may perform, a guarded button. When the list
 is empty it says so:
-"Nothing needs a human right now. Walk away - you will be tapped." **Run** is the key-value
-block (spec, base, steps, agents, decisions, findings, the latest decision).
+"Nothing needs a human right now. Walk away - you will be tapped." **Run** is the Run card, the
+rail's last section.
 
-The **health strip** shows five signals as coloured dots: heartbeats (working spawns, amber
-when any is past the run's liveness bound), frontier (the current step number, amber when the
-last `StepTaken` is older than the bound), churn (amber when any open unit has three or more
-rejects), dash (the stream connection), store (the server's last successful read), plus the
-budget chip (the run's recorded tokens).
+The **Run card** says which run it is and how big it is, at the moment the slider is at. Its rows,
+in this order: `spec`, the spec's short name, with its whole path under the pointer; `base`, the one
+on the run's start record, never the server's own; `agents asked for` and `agents at work`, the
+Briefing's two figures, none at work in a done run; `decisions`, how many the run took, whoever made
+them, by the Briefing's rule for what is a decision, which leaves out messages, receipts and
+accounts; and `findings`. Under the rows, `Latest decision <id>` and its clock time name the newest
+of them, where there is one.
+
+The **health strip**, at the right end of the tab row, shows five signals as coloured dots and a
+pill, in this order:
+
+- `heartbeats <N> of <M>`: M the agents at work, N those of them that no "No sign of life" matter
+  names. Red exactly while such a matter stands, else grey with no number while the run is held,
+  else green. Green says only that no agent at work is reported without a sign of life.
+- `frontier <age> ago`: the time since the newest record that says the run moved, by the same list of
+  signs the matters go by. Amber exactly while a "Nothing moving" matter stands, else green.
+- `churn <N> awaiting audit`: the pieces that await a finding audit. Amber at one or more.
+- `dash`: green while the page is being updated, amber once it has stopped: the stream is not open,
+  or no frame has come by the time a second heartbeat is due, by the period the server tells.
+- `store`: red with the reason while the latest word of any read of the record is that it failed
+  (`/liveness`, the stream's read of the run or the page's opening read); else grey while the page
+  is not being updated, or, with the reason, where `/liveness` could not be asked; else green.
+- `budget <tokens> tok`: the tokens the run's agents reported, as the sum, as "at least" the sum with
+  how many of the ended agents reported, or as no tokens recorded. It has no state, and says under
+  the pointer that no cap is set.
+
+Every chip says its state and what its word means under the pointer and to assistive technology.
+The card, churn, the pill and the frontier's age are read at the slider's position. At an earlier
+one the frontier's age is that of the position's record, in grey, and heartbeats is grey and says
+it is not recorded for a past moment; `dash` and `store` tell the present at every position. Grey
+means not known or not told for the moment shown, and the chip says which: heartbeats and the frontier
+are grey also before the matters arrive; while the page has stopped updating or `store` is red,
+heartbeats is grey and the frontier's age stands still. With no run, or before the run started, the card says so in place
+of its rows and the chips of the run are grey with no number. Card and strip print figures the core
+answers; the page works out only the frontier's age and which agents at work a matter names. A saved
+copy shows neither the rail nor the strip.
 
 The **statusline** is one line: unit focus, review round, units landed of the units the run
 owes (its recorded DAG's units and every unit it started), health word, step age, live or
@@ -1127,8 +1158,8 @@ new dependencies, read-only over existing projections. For the console it become
 ### 10. Constraints walk
 
 - **Empty store, no run** - every view shows its empty sentence ("no run recorded; start one
-  with `rigger run <spec>`"), the scrubber is disabled, the health strip shows store and dash
-  only.
+  with `rigger run <spec>`"), the scrubber is disabled, the chips of the run in the health
+  strip are grey and say so, beside `dash` and `store`.
 - **A spawn whose session file is not found** - the ingester records that the source found no
   session for the id and where it looked; the transcript shows the prompt, progress lines,
   gates and result, with that record as its first turn, and the needs-you list carries the
