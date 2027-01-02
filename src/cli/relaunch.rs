@@ -758,7 +758,7 @@ fn why_it_stays(dir: &Path, run: &ledger::RunState, claimed_at: SystemTime) -> S
 /// record to relaunch; else a start by hand, once a hold of another cause is released. Nothing does in
 /// a run that stopped on a defect in its spec: a start naming that spec begins a new run
 /// ([`runscope::adopted_run`]), once the run's branch and the main checkout hold the amended text
-/// alike ([`spec_difference`]).
+/// alike ([`spec_difference`](super::spec_difference)).
 pub(crate) fn what_sets_going(dir: &Path, run: &ledger::RunState) -> String {
     if !holds_a_record(dir) || stopped_on_a_defect(run) {
         return what_sets_going_by_hand(run);

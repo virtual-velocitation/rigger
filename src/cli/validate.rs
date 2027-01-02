@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 /// Whether the tracked `.rigger/project.id` is present (and non-blank) for the project at
 /// `root`, resolved relative to the git top-level (else `root`) - the same anchoring
-/// [`project_identity_at`] uses. `false` means identity falls back to the volatile basename,
+/// [`project_identity_at`](super::project_identity_at) uses. `false` means identity falls back to the volatile basename,
 /// which `rigger validate` surfaces as a rename-orphans-history hazard. An error when git refuses
 /// inside a repository ([`git_repo_at`]).
 fn has_tracked_project_id(root: &Path) -> Result<bool, String> {
@@ -66,7 +66,7 @@ fn print_session_host_version(host: &rigger::claude_auth::SessionHost) {
 /// The `rigger validate` model-drift advisory (spec 13b, unit 1): a stderr warning naming
 /// each tier whose resolved model id re-pointed since the previous run and recommending the
 /// drift-gated canary, or `None` when nothing drifted. Pure over the [`metrics::ModelDrift`]
-/// so it is asserted without touching the filesystem (like [`format_stats`]); the caller
+/// so it is asserted without touching the filesystem (like [`format_stats`](super::format_stats)); the caller
 /// prints it without changing the exit status, exactly like the other validate advisories.
 fn model_drift_advisory(drift: &metrics::ModelDrift) -> Option<String> {
     if !drift.changed() {
@@ -142,7 +142,7 @@ fn order_signature_advisories(signatures: &[watch::OrderSignature]) -> Vec<Strin
 
 /// Read [`watch::OrderSignature`]s (spec 71) from the embedded `events.db` at `path`,
 /// namespaced by `project`, scanning the FULL log in position order (mirrors
-/// [`cmd_prime`]'s full-log read - the store defends its own order for every stream, not one
+/// [`cmd_prime`](super::prime::cmd_prime)'s full-log read - the store defends its own order for every stream, not one
 /// distinguished stream, so there is no narrower slice to scan). Returns an empty vec when
 /// there is no store yet, like [`read_model_drift`]. Detection itself
 /// ([`watch::order_signatures`]) is the SAME shared algorithm `rigger watch`'s own store-
@@ -462,7 +462,7 @@ fn validate_advisories(root: &Path, grep_guard: bool) -> Result<Vec<String>, Str
 }
 
 /// The LOG BLOAT advisory line, rendered from an already-read count of derived events
-/// ([`Store::count_derived`]) - pure formatting, separate from the gathering in
+/// ([`Store::count_derived`](rigger::eventstore::sqlite::Store::count_derived)) - pure formatting, separate from the gathering in
 /// [`bloat_advisory_for`]. `None` for a count of none; any other names what the log still holds
 /// and `rigger reset --derived` - the one reading of a count, [`derived_events_held`], which the
 /// reset menu's line asks too.
@@ -476,12 +476,12 @@ fn bloat_advisory(counted: usize) -> Option<String> {
 }
 
 /// Gather the LOG BLOAT advisory's input (spec 107): open the sqlite event log at `path` and
-/// count the derived events `project`'s run stream holds ([`Store::count_derived`]), the read
+/// count the derived events `project`'s run stream holds ([`Store::count_derived`](rigger::eventstore::sqlite::Store::count_derived)), the read
 /// the reset menu prints and the delete acts on, so the advisory never names a count `rigger
 /// reset --derived` would not delete. `None`, never an error, on every reason there is nothing
 /// to count: a server-backed project (the delete does not run there - see
-/// [`cmd_reset`]), or a project with no `events.db` file YET - checked BEFORE opening anything,
-/// because [`open_sqlite_store`] (like [`Store::open`] under it) creates a missing file, and a
+/// [`cmd_reset`](super::hygiene::cmd_reset)), or a project with no `events.db` file YET - checked BEFORE opening anything,
+/// because [`open_sqlite_store`] (like [`Store::open`](rigger::eventstore::sqlite::Store::open) under it) creates a missing file, and a
 /// read-only advisory must never have that side effect. Any read error after that point (a
 /// malformed store, a lock) is likewise swallowed, exactly like the model-drift and
 /// order-signature advisories above.
@@ -820,7 +820,7 @@ fn leaked_process_advisories(scratch_root: &Path) -> Vec<String> {
 /// The CURRENT run's unit liveness, read from the run store the SAME way the couriers do
 /// (walk UP to the owning store, scope by its identity). No store (a project that never
 /// ran) means no live units, so every scratch worktree but one on an item branch
-/// ([`item_checked_out`]), and every `rigger/u/*` branch, reads as residue.
+/// ([`item_checked_out`](super::item_checked_out)), and every `rigger/u/*` branch, reads as residue.
 ///
 /// This reads the DURABLE real run stream, so it resolves WHICH backend through the one
 /// authority ([`store_selection`]) exactly as every other real-run-stream read does
@@ -958,7 +958,7 @@ const DOCS_USAGE_EXIT_CODE: i32 = 2;
 
 /// `rigger docs` renders the operating discipline from the code the binary runs on into
 /// its committed outputs - every registry skill plus every handbook page in
-/// [`HANDBOOK_PAGES`] - so the discipline stays in lock-step with behavior instead of
+/// [`HANDBOOK_PAGES`](super::HANDBOOK_PAGES) - so the discipline stays in lock-step with behavior instead of
 /// drifting from it. Re-run it after changing a source fact or a template and commit the
 /// result; `rigger validate` (spec 20, unit 2; spec 68, criterion 1; spec 66, criterion 2)
 /// fails loudly if a committed copy drifts from a fresh render.
@@ -1016,7 +1016,7 @@ fn check_docs(root: &Path) -> Res {
 /// Every rendered output that EXISTS under `root`, as its root-relative path and whether its
 /// bytes DRIFTED from a fresh render (`true`) or match it byte for byte (`false`), in
 /// [`rendered_docs`] order (registry order, then
-/// [`HANDBOOK_PAGES`] order). An ABSENT (or unreadable) output is skipped - these are
+/// [`HANDBOOK_PAGES`](super::HANDBOOK_PAGES) order). An ABSENT (or unreadable) output is skipped - these are
 /// rigger's OWN committed docs, and an operator project never carries them, so their
 /// absence is not drift (nothing installed, nothing to drift). Byte comparison (not
 /// `read_to_string`): a committed file corrupted to non-UTF-8 is genuinely drifted, and
@@ -1036,7 +1036,7 @@ fn docs_freshness(root: &Path) -> Vec<(String, bool)> {
 
 /// The committed discipline outputs under `root` that have DRIFTED from a fresh render of
 /// the current code-derived context (spec 20, unit 2; spec 68, criterion 1: the docs-drift
-/// gate covers EVERY registry entry; spec 66, criterion 2: AND every [`HANDBOOK_PAGES`]
+/// gate covers EVERY registry entry; spec 66, criterion 2: AND every [`HANDBOOK_PAGES`](super::HANDBOOK_PAGES)
 /// entry): the [`docs_freshness`] verdicts that drifted, joined to `root`, in its order.
 fn docs_drift(root: &Path) -> Vec<std::path::PathBuf> {
     docs_freshness(root)

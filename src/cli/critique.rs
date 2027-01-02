@@ -476,7 +476,7 @@ struct SeatHost<'a> {
     project: &'a dyn EventStore,
     /// What each session is handed, so its bound `rigger mcp --spawn` server resolves the store the
     /// critique is recorded to ([`StoreSelection::handed_env`]) and stamps what it records there
-    /// with this clone and its orchestrator, and no run ([`Stamp::handed_env`]).
+    /// with this clone and its orchestrator, and no run ([`Stamp::handed_env`](rigger::run::stamp::Stamp::handed_env)).
     handed_env: Vec<(String, String)>,
     /// The project scratch root; empty in a project with no git repository.
     scratch_root: &'a str,
@@ -702,7 +702,7 @@ impl SeatHost<'_> {
     /// stays open until the meeting ends, where the host can keep one open ([`AgentDriver::converse`]),
     /// but for the critic's, which ends where it reads a changed text cold in a new one. The meeting
     /// ends when the text is settled or closed, or when the wait for its author ends
-    /// ([`SpecMeeting::step`]). What each session left under the scratch root is then reaped
+    /// ([`room::Meeting::step`]). What each session left under the scratch root is then reaped
     /// ([`reap_spawn`]).
     fn meet(
         &self,

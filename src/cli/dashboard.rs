@@ -624,7 +624,7 @@ fn dash_reap_idle_window() -> std::time::Duration {
 /// The scratch root a REGISTERED project at `root` would resolve for ITSELF (spec 62 criterion
 /// 5 round 2: cross-project agent liveness) - that project's OWN `.rigger/workflow.yml`
 /// configured workdir, read through the LIGHTWEIGHT [`config_store::read_scratch_workdir`] probe
-/// (never the full [`config::load`], which would additionally require a loadable agent fleet
+/// (never the full [`config_store::load`], which would additionally require a loadable agent fleet
 /// and a passing [`config_store::Validate::validate`] just to learn one string field - a foreign
 /// project this singleton never launched has no business failing this scan over its own
 /// unrelated config shape), applied through the SAME read-only resolver every other
@@ -1072,7 +1072,7 @@ fn dash_read_messages(
     Ok(page.into())
 }
 
-/// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`
+/// The project's memory (spec 304), read as [`cmd_peers`](super::observe::cmd_peers) reads it in the folder of the clone `clone`
 /// names, so each record is marked as `rigger peers` marks it there: over the log at `events_db` under
 /// `identity`. An absent log is an empty memory, and no file is created ([`with_project_store`]).
 fn dash_read_memory(

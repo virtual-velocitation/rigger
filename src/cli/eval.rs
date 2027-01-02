@@ -52,7 +52,7 @@ struct CanaryArgs {
 
 /// Parse `rigger canary`'s flags: `--corpus <dir>`, `--if-model-changed`, `--jobs <n>`, and
 /// `--model <tier>=<id>` (spec 61). Unknown flags are rejected, mirroring
-/// [`parse_run_args`]'s discipline.
+/// [`parse_run_args`](super::parse_run_args)'s discipline.
 fn parse_canary_args(args: &[String]) -> Result<CanaryArgs, Box<dyn std::error::Error>> {
     let mut corpus_dir = "canaries".to_string();
     let mut if_model_changed = false;

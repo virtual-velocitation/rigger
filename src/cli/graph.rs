@@ -155,7 +155,7 @@ fn print_tests_hidden(hidden: usize) {
 const AROUND_GOVERNANCE_CAP: usize = 10;
 
 /// Print a `rigger graph --around` subgraph CODE FIRST (spec 92, u92c6). Before this fix
-/// [`cmd_graph`] printed every node and edge [`Projector::subgraph`] returned in one
+/// [`cmd_graph`] printed every node and edge of the neighborhood in one
 /// undifferentiated, unbounded list - a decision or finding node is indistinguishable in shape
 /// from a code entity, and a file governed by dozens of rounds' worth of decisions buried its
 /// own structure under them (the u88c1 evidence this criterion fixes).
@@ -852,7 +852,7 @@ fn report_options(verb: &str, args: &[String]) -> Result<(f64, Tests), Box<dyn s
 
 /// `rigger ground "<query>" [<k>]` - run the project's configured grounder (the
 /// same one the `run` path builds from `defaults.grounder` via
-/// [`select_grounder`]) over the repo and print up to `k` (default 8) relevant
+/// [`select_grounder`](super::select_grounder)) over the repo and print up to `k` (default 8) relevant
 /// entities, one per line as `file:line: <text> (degree N)`. This is the CLI surface a
 /// native-workflow agent (which has Bash, not the MCP grounding tool) uses to ground.
 ///
