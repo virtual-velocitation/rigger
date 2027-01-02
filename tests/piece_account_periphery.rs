@@ -19,9 +19,10 @@
 use crate::common;
 use common::cli::{
     answer_given, append_whole_events, courier_project, emit_answers, emit_answers_and_parts,
-    fake_claude_env, init_event_log, install_fake_claude, loaded_config, project_of_agents,
-    read_run_events, run_on_arms, run_rigger_envs, run_rigger_ok, run_until_refused, squash,
-    started_run, told_silent, with_run_store, writers_ask, LiveCall, NO_SPEC_ITEM,
+    fake_claude_env, init_event_log, install_fake_claude, loaded_config, plan_given,
+    project_of_agents, read_run_events, run_on_arms, run_rigger_envs, run_rigger_ok,
+    run_until_refused, squash, started_run, told_silent, with_run_store, writers_ask, LiveCall,
+    NO_SPEC_ITEM,
 };
 use common::fixtures::{
     bare_deps, ev_value, git_ok_with_identity, git_out, lacked, payloads_of_type, piece_account,
@@ -46,8 +47,8 @@ use rigger::run_store::start_fresh;
 use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
 use rigger::wave::unit_slug;
 use rigger_conductor::prompt_surface::{
-    FILE_ANSWERED_BEFORE, FILE_ON_RECORD, MISSED_ACCOUNT, MISSED_ANSWERS, REVIEW_ACCOUNT_ALL_DONE,
-    REVIEW_ANSWER, REVIEW_PART, RUN_PLAN, RUN_PLAN_ACCOUNT, RUN_PLAN_PIECE, RUN_PLAN_REVISED,
+    FILE_ANSWERED_BEFORE, FILE_ON_RECORD, MISSED_ACCOUNT, MISSED_ANSWERS, REVIEW_ANSWER,
+    REVIEW_PART,
 };
 use rigger_domain::prompt_surface::{
     fill, ACCOUNT_NOT_IT, ACCOUNT_REFUSED_UNSEEN, ACCOUNT_UNSEEN, PART_NOT_RECORDED, PART_PENDING,
@@ -1374,44 +1375,14 @@ stages:
     let (out, err, ok) = driver.ended();
     assert!(ok, "the run lands: {out}\n{err}");
 
-    let as_before = ("summary", "The system behaves as before.");
-    let account = fill(
-        RUN_PLAN_ACCOUNT,
-        &[as_before, ("not_done", REVIEW_ACCOUNT_ALL_DONE)],
-    );
-    let piece = |unit: &str, serves: &str| {
-        let slots = [
-            ("unit", unit),
-            ("stands", "landed"),
-            ("serves", serves),
-            ("account", &*account),
-        ];
-        fill(RUN_PLAN_PIECE, &slots)
-    };
-    let over_his = |unit, part, owners, words| {
-        let slots = [
-            ("unit", unit),
-            ("part", part),
-            ("owners", owners),
-            ("words", words),
-        ];
-        fill(RUN_PLAN_REVISED, &slots)
-    };
+    let twice_over_his: &[_] = &[["twice.rs", "His twice.rs.", "It counts twice."]];
+    let system_over_his: &[_] = &[[PART_SYSTEM, "It is for farmers.", "It is for shepherds."]];
     let pieces = [
-        piece("rewrites", ""),
-        over_his("rewrites", "twice.rs", "His twice.rs.", "It counts twice."),
-        piece(&last, criterion),
-        piece("writes", ""),
-        over_his(
-            "writes",
-            PART_SYSTEM,
-            "It is for farmers.",
-            "It is for shepherds.",
-        ),
+        ("rewrites", "", twice_over_his),
+        (&*last, criterion, &[]),
+        ("writes", "", system_over_his),
     ];
-    let criteria = format!("- {criterion}\n");
-    let slots = [("criteria", &*criteria), ("pieces", &pieces.concat())];
-    let plan = fill(RUN_PLAN, &slots);
+    let plan = plan_given(criterion, &pieces);
     for who in ["closer", "lens", "judge"] {
         let told = recorded_task(&bin.join(who));
         assert!(told.contains(&plan), "{who}: {plan}\nin\n{told}");

@@ -10,18 +10,19 @@
 //! And so for the owner's correction of any of these (spec 249): GIVEN what `rigger correct` recorded of it,
 //! WHEN it is asked for, THEN it has his words, with the account that would stand without them beside them; and
 //! WHEN a writer says something of it, THEN that is taken only where it names what now exists for that writer,
-//! and the account it writes over his words replaces them once it is on the main line.
+//! and the account it writes over his words replaces them once it is on the main line; and WHEN the run that wrote it
+//! closes, THEN its check-in is told of it.
 
 use crate::common;
 use common::cli::{
-    append_whole_events, clone_beside, emit_answers, handed, init_event_log, landed_as,
-    project_of_agents, project_on_main, read_run_events, rigger_command, run_on_arms, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, squash, two_clones, work_on, writers_ask,
-    NO_SPEC_ITEM,
+    answer_given, append_whole_events, clone_beside, closers_ask, emit_answers,
+    emit_answers_and_parts, handed, init_event_log, landed_as, plan_given, project_of_agents,
+    project_on_main, read_run_events, rigger_command, run_on_arms, run_rigger, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, squash, two_clones, work_on, writers_ask, NO_SPEC_ITEM,
 };
 use common::fixtures::{
-    ev_value, git_answer, git_ok_with_identity, git_out, lacked, linked_worktree, piece_account,
-    recorded_task, stamped, write_file,
+    closing_account, ev_value, git_answer, git_ok_with_identity, git_out, lacked, linked_worktree,
+    piece_account, recorded_task, stamped, write_file,
 };
 use common::mcp::McpSession;
 
@@ -35,8 +36,10 @@ use rigger::run::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use rigger::spawn::{
     attempt_of, unit_of, SpawnRequest, META_SPAWN, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
+use rigger::wave::unit_slug;
 use rigger_conductor::prompt_surface::{
-    FILE_ON_RECORD, PARTS_KNOWN, REVIEW_ANSWER, REVIEW_PART, REVIEW_PARTS, REVIEW_PARTS_NONE,
+    FILE_ON_RECORD, PARTS_KNOWN, REVIEW_ANSWER, REVIEW_ANSWERS, REVIEW_PART, REVIEW_PARTS,
+    REVIEW_PARTS_NONE,
 };
 use rigger_domain::prompt_surface::{
     fill, ACCOUNT_NOT_IT, ACCOUNT_REFUSED_ACCEPTING, ACCOUNT_REFUSED_CORRECTION,
@@ -4163,6 +4166,128 @@ fn a_part_is_answered_for_by_what_exists_of_it_for_the_writer_now() {
             (None, None) => [(); 3].map(|()| json!("none")),
         };
         assert_eq!(told_of_parts(&taken, "over"), over, "{since}");
+    }
+}
+
+/// GIVEN a run whose first piece wrote over the owner's corrections of a file and of the group that is in, and whose
+/// second renamed that file and confirmed what the first wrote, WHEN its check-in writes over his correction of
+/// another file, THEN the check-in and its reviewers are given beside the first piece that it wrote over his words
+/// on the file, by the name that has now, and on the group, with his and with its own; and the reviewers are given
+/// his words on the other file beside what the check-in wrote of that.
+#[test]
+fn a_check_in_is_given_what_its_run_wrote_over_his_words_on_a_file_renamed_since_and_on_a_group() {
+    let workflow = r#"defaults:
+  grounder: symbols
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  writes:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+  implement:
+    needs: [writes]
+    agent: worker
+    strategy: fan-out
+    gates: [ok]
+    on_pass: merge
+  checkin:
+    needs: [implement]
+    agent: closer
+    gates: [ok]
+    on_pass: merge
+    review: { lenses: [lens], adjudicator: judge }
+"#;
+    let agents = [
+        ("worker", "Do the unit."),
+        ("closer", "Close the run."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
+    ];
+    let project = project_of_agents(&agents, workflow);
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    init_event_log(root);
+    holds(root, &rates_and_mail(), &[]);
+    let criterion = "the rates are called prices";
+    let spec = format!("# Spec\n\n## Done when\n\n- [ ] {criterion}\n");
+    std::fs::write(root.join("spec.md"), spec).unwrap();
+    let renames = unit_slug(1, criterion);
+
+    let (rates, mail) = ("src/rates.rs", "src/mail.rs");
+    let of_rates = owner_says(root, rates, "His rates.");
+    let of_group = owner_says(root, &group_of(root, rates), "His group.");
+    let of_mail = owner_says(root, mail, "His mail.");
+    let over = |mut entry: Value, of: &Event| {
+        entry["correction"] = json!(id_of(of));
+        json!([entry])
+    };
+    let anew = |path: &str, words: &str| json!({"path": path, "account": words});
+    let mut closes = closing_account("RUN", "Done.");
+    closes["account"]["files"] = over(anew(mail, "The mail anew."), &of_mail);
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    case "$RIGGER_SPAWN" in
+    writes/*) echo "// more" >> {rates}; {writes} ;;
+    *) git mv {rates} src/prices.rs; {renames} ;;
+    esac
+    ;;
+  *"Close the run."*)
+    own_account=1
+    printf '%s\n' "$first" > "$here/closer"
+    run=$(account_asked "$first" run run)
+    echo "// more" >> {mail}
+    "$RIGGER_TEST_BIN" emit DecisionMade '{closes}' >&2
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    printf '%s\n' "$first" > "$here/judge"
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#,
+        writes = emit_answers_and_parts(
+            "writes",
+            &over(anew(rates, "The rates anew."), &of_rates),
+            &over(part_is_for("group", rates, "The group anew."), &of_group),
+        ),
+        renames = emit_answers(&renames, &json!([{"path": "src/prices.rs", "holds": true}])),
+        closes = closes.to_string().replace("RUN", r#"'"$run"'"#),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+    assert!(ok, "the run lands: {out}\n{err}");
+
+    let of_group = part_with("group", rates);
+    let over_his: &[_] = &[
+        ["src/prices.rs", "His rates.", "The rates anew."],
+        [&of_group, "His group.", "The group anew."],
+    ];
+    let pieces = [(&*renames, criterion, &[][..]), ("writes", "", over_his)];
+    let plan = plan_given(criterion, &pieces);
+    let events = read_run_events(root);
+    let start = events.iter().find(|event| event.type_ == TYPE_RUN_STARTED);
+    let run = data(start.unwrap())["run"].as_str().unwrap().to_string();
+    let his: String = correction(PART_STANDS, "His mail.", &of_mail, &[])
+        .iter()
+        .map(|line| format!("  {line}\n"))
+        .collect();
+    let answers = answer_given(mail, "The mail anew.") + &his;
+    let answers = fill(
+        REVIEW_ANSWERS,
+        &[("unit", "checkin"), ("answers", &answers)],
+    );
+    for (who, then) in [
+        ("closer", &closers_ask(&run)),
+        ("lens", &answers),
+        ("judge", &answers),
+    ] {
+        let told = recorded_task(&fake.path().join("bin").join(who));
+        let given = plan.clone() + then;
+        assert!(told.contains(&given), "{who}: {given}\nin\n{told}");
     }
 }
 
