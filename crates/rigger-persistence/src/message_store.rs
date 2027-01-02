@@ -724,7 +724,8 @@ mod tests {
         a_question, answering, append_decisions, raising, CountedRead, ReadCountingStore,
     };
     use rigger_domain::labels::{Kind, Label, Listens};
-    use rigger_domain::messages::{Passed, Sought, Spoken, Standing};
+    use rigger_domain::messages::{words, Passed, Sought, Spoken, Standing};
+    use rigger_domain::prompt_surface::{fill, UNREAD_LEFT, UNREAD_TOO_LONG};
     use rigger_domain::run::live::{LiveRun, Meeting};
     use rigger_domain::run::stamp::{
         clone_of, made_by_rigger, owned, riggers_own, Stamp, META_ORCHESTRATOR, META_RIGGERS_OWN,
@@ -1652,7 +1653,33 @@ mod tests {
     fn handed(store: &dyn EventStore, reader: &Reader) -> Vec<String> {
         let (path, _) = &reader.clone;
         let name = path.rsplit('/').next().unwrap();
-        texts(take(&of(store, name), reader, &unmarked).unwrap())
+        texts(page_of(&of(store, name), reader, None).given)
+    }
+
+    /// What one look hands `reader` on `store`, a page of `page` units long.
+    fn page_of(store: &dyn EventStore, reader: &Reader, page: Option<usize>) -> Handed<Message> {
+        take(store, reader, &unmarked, page).unwrap()
+    }
+
+    /// How long `text` is as a host measures a page.
+    fn units(text: &str) -> usize {
+        text.encode_utf16().count()
+    }
+
+    /// A text that opens with `word` and takes a line longer than the words that count what stays unread.
+    fn at_length(word: &str) -> String {
+        format!("{word} {}", "x".repeat(300))
+    }
+
+    /// The word each of `messages` opens with.
+    fn openings(messages: &[Message]) -> Vec<&str> {
+        let words = messages.iter().map(|sent| sent.text.split(' ').next());
+        words.map(Option::unwrap_or_default).collect()
+    }
+
+    /// What a look says first where `count` stay unread behind `words`.
+    fn with_unread(count: usize, words: &str) -> String {
+        fill(UNREAD_LEFT, &[("count", &count.to_string())]) + "\n\n" + words
     }
 
     /// Every record of the project on `store`.
@@ -1948,7 +1975,11 @@ mod tests {
             .map(|text| say(&of(&backend, "a"), text).unwrap())
             .collect();
         let look = |id: &str, marks: &dyn Fn() -> Result<Vec<String>, Error>| {
-            texts(take(&of(&backend, "b"), &session("b", id), marks).unwrap())
+            texts(
+                take(&of(&backend, "b"), &session("b", id), marks, None)
+                    .unwrap()
+                    .given,
+            )
         };
         // Named out of order, with one that is another record's.
         let marks = || {
@@ -1968,7 +1999,7 @@ mod tests {
         records(&other, "b");
         say(&of(&other, "a"), "one").unwrap();
         let elsewhere = || Ok(vec!["message-elsewhere".to_string()]);
-        let given = take(&of(&other, "b"), &terminal("b"), &elsewhere).unwrap();
+        let given = take(&of(&other, "b"), &terminal("b"), &elsewhere, None).unwrap();
         assert_eq!(texts(given), ["one"]);
     }
 
@@ -2073,6 +2104,194 @@ mod tests {
                 .filter(|receipt| receipt.read[0].at.is_some())
                 .collect();
             assert_eq!(naming.len(), 1, "behind read {at}");
+        }
+    }
+
+    /// A PAGE OF WHAT IS UNREAD (spec 245): all of it where it comes to the page exactly, with no count; at one
+    /// unit more the oldest that fit, behind how many stay unread, and those alone are entered as given; then
+    /// the rest, one sent since in its turn, and then nothing. With no page all of it comes at once.
+    #[test]
+    fn a_look_hands_over_a_page_and_the_next_looks_the_rest_in_order() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        let store = of(&backend, "b");
+        for (from, text) in [
+            ("a", "one"),
+            ("a", "two"),
+            ("b", "mine"),
+            ("a", "three"),
+            ("a", "four"),
+        ] {
+            say(&of(&backend, from), &at_length(text)).unwrap();
+        }
+        let at_once = page_of(&store, &session("b", "no page"), None);
+        let all = at_once.given;
+        assert_eq!(at_once.words, words(&all));
+        assert_eq!(openings(&all), ["one", "two", "three", "four"]);
+        // The furthest of the clone is past them all, and a session at work in it read none yet.
+        let start = || telling::ReadIn {
+            clone: clone("b"),
+            started: None,
+            at: None,
+        };
+        for id in ["exact", "one over", "by two"] {
+            let receipt = telling::receipt(&session("b", id).group(), id, &[], vec![start()]);
+            let entered = store.append(STREAM, ExpectedRevision::Any, &[receipt]);
+            entered.unwrap();
+        }
+        let page = units(&at_once.words);
+        let exact = page_of(&store, &session("b", "exact"), Some(page));
+        assert_eq!((exact.given, exact.words), (all.clone(), words(&all)));
+
+        let reader = session("b", "one over");
+        let first = page_of(&store, &reader, Some(page - 1));
+        assert_eq!(first.words, with_unread(1, &words(&all[..3])));
+        assert_eq!(first.given, all[..3]);
+        let entry = in_group(&backend, &reader.group()).pop().unwrap();
+        let told: serde_json::Value = entry.decode().unwrap();
+        let given = all[..3].iter().zip(["one", "two", "three"]);
+        let given = given
+            .map(|(sent, text)| json!({"id": sent.id, "position": place_of(&backend, &at_length(text)).0}));
+        assert_eq!(
+            told["told"]["records"],
+            given.collect::<serde_json::Value>()
+        );
+        say(&of(&backend, "a"), &at_length("five")).unwrap();
+        let second = page_of(&store, &reader, Some(page - 1));
+        assert_eq!(second.words, words(&second.given));
+        assert_eq!(openings(&second.given), ["four", "five"]);
+        let third = page_of(&store, &reader, Some(page - 1));
+        assert_eq!((third.given, third.words), (vec![], String::new()));
+
+        // A page of two, its reader's place then past its own clone's message that stood behind them.
+        let reader = session("b", "by two");
+        let of_two = units(&with_unread(3, &words(&all[..2])));
+        let first = page_of(&store, &reader, Some(of_two));
+        assert_eq!(first.words, with_unread(3, &words(&all[..2])));
+        let stands = receipts(&backend, &reader).pop().unwrap().read;
+        let at = Some(place_of(&backend, &at_length("mine")));
+        assert_eq!(stands, [telling::ReadIn { at, ..start() }]);
+        let rest = page_of(&store, &reader, None).given;
+        assert_eq!(openings(&rest), ["three", "four", "five"]);
+    }
+
+    /// WHO IS THE CLONE'S FURTHEST READER AFTER A PAGE (spec 245): one handed a page is where the page ends, so a
+    /// terminal, and a session new to the clone, go on from there; and where another reader is past that, or
+    /// at it, from where that one is.
+    #[test]
+    fn a_page_takes_its_reader_as_far_as_it_hands_over_and_no_further() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        let store = of(&backend, "b");
+        for text in ["one", "two", "three"] {
+            say(&of(&backend, "a"), &at_length(text)).unwrap();
+        }
+        let sent = messages(&store).unwrap();
+        let look = |reader: Reader, page: Option<usize>| {
+            let given = page_of(&store, &reader, page).given;
+            openings(&given).join(" ")
+        };
+        let of_one = Some(units(&with_unread(1, &words(&sent[..1]))));
+        assert_eq!(look(session("b", "s"), of_one), "one");
+        assert_eq!(look(session("b", "t"), of_one), "two", "behind the first");
+        assert_eq!(look(session("b", "s"), of_one), "two", "its own");
+        let furthest = in_group(&backend, &readers_group(("/work/b", "host")));
+        let furthest = furthest.iter().filter_map(telling::receipt_of);
+        let named: Vec<String> = furthest.map(|reader| reader.session).collect();
+        assert_eq!(named, ["s", "t"], "s is level with t, and passes nobody");
+        assert_eq!(look(terminal("b"), None), "three");
+        assert_eq!(look(session("b", "new"), None), "");
+        assert_eq!(look(session("b", "s"), None), "three");
+    }
+
+    /// A MESSAGE LONGER THAN A PAGE (spec 245) is not handed over, nor is one behind it: those before it come, and
+    /// then each look says how many stay unread and that the next is too long, hands over nothing and enters
+    /// nothing, but for where a session new to the clone starts. With no page they all come, and then nothing.
+    #[test]
+    fn a_message_longer_than_a_page_waits_with_those_behind_it_for_a_look_with_none() {
+        let backend = memory();
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        let (store, sender) = (of(&backend, "b"), of(&backend, "a"));
+        say(&sender, "before").unwrap();
+        let passed = Passed {
+            line: "l-1".to_string(),
+            at: SystemTime::UNIX_EPOCH,
+            answers: None,
+        };
+        let long = "y\n".repeat(5_000);
+        say_to(&sender, &long, BTreeSet::new(), Act::Passes(passed)).unwrap();
+        say(&sender, "behind").unwrap();
+        let (reader, page) = (session("b", "s"), Some(10_000));
+        let too_long = fill(UNREAD_TOO_LONG, &[("count", "2")]);
+        let first = page_of(&store, &reader, page);
+        assert_eq!(first.words, with_unread(2, &words(&first.given)));
+        assert_eq!(texts(first.given), ["before"]);
+        let entered = log(&backend).len();
+        for look in 0..2 {
+            let waits = page_of(&store, &reader, page);
+            assert_eq!((waits.given, &waits.words), (vec![], &too_long), "{look}");
+        }
+        assert_eq!(log(&backend).len(), entered, "nothing is entered");
+        let new = session("b", "new");
+        let waits = page_of(&store, &new, page);
+        assert_eq!((waits.given, &waits.words), (vec![], &too_long));
+        assert_eq!(receipts(&backend, &new).len(), 1, "where it starts");
+
+        for reader in [&reader, &new] {
+            let rest = page_of(&store, reader, None);
+            assert_eq!(rest.words, words(&rest.given));
+            assert_eq!(texts(rest.given), [&*long, "behind"]);
+            let nothing = page_of(&store, reader, page);
+            assert_eq!((nothing.given, nothing.words), (vec![], String::new()));
+        }
+    }
+
+    /// TWO CALLS AT ONCE WITH MORE THAN A PAGE UNREAD (spec 245): wherever the other's whole look lands between
+    /// two reads of this one's, one is handed the first page and the other the next, no message is in both, and
+    /// the look after them is handed what neither was.
+    #[test]
+    fn of_two_looks_at_once_each_is_handed_a_page_of_its_own() {
+        let unread = || {
+            let backend = memory();
+            records(&backend, "b");
+            for text in ["one", "two", "three"] {
+                say(&of(&backend, "a"), &at_length(text)).unwrap();
+            }
+            backend
+        };
+        let reader = session("b", "s");
+        let sent = |backend: &dyn EventStore| messages(&of(backend, "b")).unwrap();
+        let alone = unread();
+        let page = Some(units(&with_unread(1, &words(&sent(&alone)[..1]))));
+        let counted = ReadCountingStore::new(&alone);
+        page_of(&of(&counted, "b"), &reader, page);
+        for at in 0..counted.reads().len() {
+            let backend = unread();
+            let counted = ReadCountingStore::new(&backend);
+            let (tell, told) = std::sync::mpsc::channel();
+            let other = reader.clone();
+            counted.after_call(at, move |inner| {
+                tell.send(page_of(&of(inner, "b"), &other, page).words)
+                    .unwrap();
+            });
+            let this = page_of(&of(&counted, "b"), &reader, page).words;
+            let other = told.try_recv().expect("the other looked");
+            let sent = sent(&backend);
+            let first = with_unread(2, &words(&sent[..1]));
+            let next = with_unread(1, &words(&sent[1..2]));
+            let both = [this, other];
+            assert!(
+                both == [first.clone(), next.clone()] || both == [next, first],
+                "behind read {at}: {both:?}"
+            );
+            let rest = page_of(&of(&backend, "b"), &reader, page);
+            assert_eq!(openings(&rest.given), ["three"], "behind read {at}");
         }
     }
 

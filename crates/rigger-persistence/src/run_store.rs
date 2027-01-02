@@ -848,9 +848,11 @@ mod tests {
     use rigger_domain::labels::{Kind, Label};
     use rigger_domain::messages::{sent, Named, Saying};
     use rigger_domain::progress::AtWork;
+    use rigger_domain::prompt_surface::{fill, TELLING, UNREAD_LEFT, UNREAD_TOO_LONG};
     use rigger_domain::retention::PERCEPTION_TYPES;
     use rigger_domain::run::stamp::Stamp;
     use rigger_domain::spawn::META_SPAWN;
+    use serde_json::json;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -1544,8 +1546,39 @@ mod tests {
             root: Path::new("/p"),
             listens: ["file:a.rs".parse().unwrap()].into(),
         };
-        let due = tell(store, &hearer).unwrap();
-        due.into_iter().map(|due| due.id).collect()
+        let handed = tell(store, &hearer, None).unwrap();
+        handed.given.into_iter().map(|due| due.id).collect()
+    }
+
+    /// What one call hands the session of [`told`], begun at the record's start, a page of `page` units long:
+    /// the ids, and the words.
+    fn page_told(store: &dyn EventStore, page: Option<usize>) -> (Vec<String>, String) {
+        let at = working_since(0);
+        let hearer = Hearer {
+            spawn: "u/implementer#0",
+            run: "r",
+            at: &at,
+            spec: "specs/run.md",
+            root: Path::new("/p"),
+            listens: ["file:a.rs".parse().unwrap()].into(),
+        };
+        let handed = tell(store, &hearer, page).unwrap();
+        assert!(
+            handed.given.is_empty() || handed.words.ends_with(&telling::words(&handed.given)),
+            "the words of what is given come last"
+        );
+        let ids = handed.given.into_iter().map(|due| due.id);
+        (ids.collect(), handed.words)
+    }
+
+    /// How long `text` is as a host measures a page.
+    fn units(text: &str) -> usize {
+        text.encode_utf16().count()
+    }
+
+    /// What a call says first where `count` stay unread.
+    fn unread_first(count: usize) -> String {
+        fill(UNREAD_LEFT, &[("count", &count.to_string())]) + "\n\n"
     }
 
     /// An orchestrator's message about `file`, and its id.
@@ -1860,8 +1893,118 @@ mod tests {
                 root: Path::new("/p"),
                 listens: Default::default(),
             };
-            let told = tell(&SilentAppends { inner: &inner }, &hearer);
-            assert!(matches!(told, Err(Error::Backend(_))), "{case}: {told:?}");
+            let told = tell(&SilentAppends { inner: &inner }, &hearer, None);
+            let why = told.err();
+            assert!(matches!(why, Some(Error::Backend(_))), "{case}: {why:?}");
+        }
+    }
+
+    /// A PAGE OF WHAT A SESSION AT WORK IS DUE (spec 245), rulings, messages, others' decisions and answers alike,
+    /// in the order recorded: all of it where it comes to the page exactly; at one unit more the oldest that
+    /// fit, behind how many stay unread, those alone entered as told, and an answer that waits in no entry as
+    /// left out; then it, and then nothing.
+    #[test]
+    fn a_call_tells_a_page_and_the_next_the_rest_with_no_answer_lost() {
+        let (said, message) = message_about("a.rs");
+        let ids = ["d-1", &*said, "d-peer", "a"];
+        let holding = || {
+            run_holding(vec![
+                decision(asking_about("q", "specs/run.md")),
+                ruling("d-1"),
+                message.clone(),
+                decision_of("r", "v/implementer#0"),
+                decision(answering("a", "q", "wait")),
+            ])
+        };
+        let (all, words) = page_told(&holding(), None);
+        assert_eq!(all, ids);
+        let page = units(&words);
+        assert_eq!(page_told(&holding(), Some(page)), (all, words));
+
+        let store = holding();
+        let (first, words) = page_told(&store, Some(page - 1));
+        assert_eq!(first, ids[..3]);
+        assert!(words.starts_with(&unread_first(1)), "{words}");
+        assert!(units(&words) < page, "{words}");
+        let entry = stream(&store).pop().unwrap();
+        let told = entry.decode::<serde_json::Value>().unwrap()["told"].take();
+        let records = told["records"].as_array().unwrap();
+        let named: Vec<_> = records.iter().map(|record| &record["id"]).collect();
+        assert_eq!(named, ids[..3]);
+        assert_eq!(told.get("left_out"), None, "{told}");
+        let (second, words) = page_told(&store, Some(page - 1));
+        assert_eq!(second, ["a"]);
+        assert!(words.starts_with(TELLING), "no count: {words}");
+        let nothing = (vec![], String::new());
+        assert_eq!(page_told(&store, Some(page - 1)), nothing);
+    }
+
+    /// A RECORD LONGER THAN A PAGE (spec 245) is told by no call that has one, nor is any behind it: those before
+    /// it are, and then each call says how many stay unread, at the cost of a call with nothing due, and enters
+    /// nothing but, once, an answer that is not for the session. A call with no page tells them all.
+    #[test]
+    fn a_record_longer_than_a_page_waits_with_those_behind_it_for_a_call_with_none() {
+        let long = json!({"id": "d-2", "governs": ["specs/run.md"], "summary": "y".repeat(10_000)});
+        let inner = run_holding(vec![ruling("d-1"), decision(long), ruling("d-3")]);
+        let page = Some(10_000);
+        let (first, words) = page_told(&inner, page);
+        assert_eq!(first, ["d-1"]);
+        assert!(words.starts_with(&unread_first(2)), "{words}");
+        let other = decision(asking_about("q", "specs/other.md"));
+        let left_out = decision(answering("a", "q", "wait"));
+        inner
+            .append(STREAM, ExpectedRevision::Any, &[other, left_out])
+            .unwrap();
+
+        let waits = (vec![], fill(UNREAD_TOO_LONG, &[("count", "2")]));
+        assert_eq!(page_told(&inner, page), waits);
+        let entered = stream(&inner);
+        let told = entered.last().unwrap().decode::<serde_json::Value>();
+        let told = told.unwrap()["told"].take();
+        assert_eq!(told["records"], json!([]));
+        assert_eq!(told["left_out"][0]["id"], "a");
+        let store = ReadCountingStore::new(&inner);
+        assert_eq!(page_told(&store, page), waits);
+        let reads = store.reads();
+        assert!(
+            matches!(&reads[..], [CountedRead::Typed { only: true, .. }]),
+            "{reads:?}"
+        );
+        assert_eq!(stream(&inner), entered, "nothing more is entered");
+
+        assert_eq!(page_told(&inner, None).0, ["d-2", "d-3"]);
+        assert_eq!(page_told(&inner, page), (vec![], String::new()));
+    }
+
+    /// CALLS MADE AT ONCE WITH MORE THAN A PAGE DUE (spec 245): wherever the other's whole call lands between two
+    /// reads of this one's, one tells the first page and the other the next, each with the count that stays unread
+    /// behind it, and no record is in both or in neither.
+    #[test]
+    fn of_two_calls_at_once_each_tells_a_page_of_its_own() {
+        // Each longer than the words that count what stays unread.
+        let long = |id: &str| {
+            let summary = "x".repeat(300);
+            decision(json!({"id": id, "governs": ["specs/run.md"], "summary": summary}))
+        };
+        let holding = || run_holding(["d-1", "d-2", "d-3"].map(long).to_vec());
+        let (_, one) = page_told(&run_holding(vec![long("d-1")]), None);
+        let page = Some(units(&unread_first(1)) + units(&one));
+        let alone = holding();
+        let counted = ReadCountingStore::new(&alone);
+        page_told(&counted, page);
+        for at in 0..counted.reads().len() {
+            let inner = holding();
+            let counted = ReadCountingStore::new(&inner);
+            let (tell, told) = std::sync::mpsc::channel();
+            counted.after_call(at, move |inner| tell.send(page_told(inner, page)).unwrap());
+            let mut both = vec![page_told(&counted, page)];
+            both.push(told.try_recv().expect("the other called"));
+            both.sort();
+            for ((ids, words), (id, count)) in both.iter().zip([("d-1", 2), ("d-2", 1)]) {
+                assert_eq!(ids, &[id], "behind read {at}");
+                assert!(words.starts_with(&unread_first(count)), "{words}");
+            }
+            assert_eq!(page_told(&inner, None).0, ["d-3"], "behind read {at}");
         }
     }
 

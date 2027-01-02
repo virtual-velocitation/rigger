@@ -25,7 +25,9 @@
 //! words (criterion 2).
 //! And for spec 245: what an orchestrator's session was given is a receipt on the record under that session's
 //! id, so each session of a clone is given a message once, a later one what was left unread, and a terminal
-//! that names no session nothing a session was given (criterion 2).
+//! that names no session nothing a session was given (criterion 2); and where more is unread than the host
+//! shows beside a call, each call is given a page of it, behind how many stay unread, and none is refused
+//! (criterion 3).
 //!
 //! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
 //! (`tests/telling_periphery.rs`), and how each backend finds a message, which the persistence crate's contract suite asks of it.
@@ -35,11 +37,11 @@ use common::cli::{
     answered_text, answers_by_his_line, clone_at, copy_record, decided_row, emit_decision,
     failure_line, handed, hook_adding, hook_handed, hook_printed, hours_ago, init_event_log,
     lines_of, message_line, moved_away, pin_identity, read_run_events, recorded_at, refusal_line,
-    refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok,
-    run_rigger_ok, say_with, seed_aged_decision, seed_on_the_run, session_in, session_starts,
-    setup_ok, temp_rigger_project, the_owners_since, this_host, two_at_once, typed, typed_answer,
-    typed_now, unsure_text, with_run_store, with_store_file, write_store_conn, HostsRecord,
-    ORCHESTRATOR, SAID_AT_WORK,
+    rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    say_with, seed_aged_decision, seed_on_the_run, session_in, session_starts, setup_ok,
+    temp_rigger_project, the_owners_since, this_host, too_long_to_tell, two_at_once, typed,
+    typed_answer, typed_now, units, unsure_text, with_run_store, with_store_file, with_unread,
+    write_store_conn, HostsRecord, ORCHESTRATOR, SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -395,8 +397,7 @@ fn of_two_tool_calls_at_once_one_is_given_the_message() {
 
 /// ONE LINE EACH, THE WHOLE BY ID: given a message of several lines, longer than a line runs, when it
 /// is given, then it is one line whose words are cut at 480 bytes and end in `...`, and in the clone it
-/// was given to `rigger graph --show <id>` holds all of it. And where more is due than the host adds
-/// whole beside a call's result, the call is refused with every line of it, their ids beside that.
+/// was given to `rigger graph --show <id>` holds all of it.
 #[test]
 fn a_long_message_is_given_as_one_line_and_read_whole_by_its_id() {
     let two = Clones::on_one_record(2, 2);
@@ -410,22 +411,157 @@ fn a_long_message_is_given_as_one_line_and_read_whole_by_its_id() {
         shown.contains(&format!("{}end", "x".repeat(500))),
         "{shown}"
     );
+}
 
-    let full = "y".repeat(480);
-    let (ids, lines): (Vec<String>, Vec<String>) = (0..20)
-        .map(|_| {
-            let id = say(two.root(0), "engine", &full);
-            let line = two.line(0, "engine", &id, &full);
-            (id, line)
-        })
-        .unzip();
-    let expected = refused_to_give(
-        "other orchestrators, or agents of runs, have said",
-        &ids.join(", "),
-        &heard(&lines),
+/// Have the engine say, from the first of `two`, messages that come to `total` units as the second is given
+/// them all at once: their lines.
+fn says_in_all(two: &Clones, total: usize) -> Vec<String> {
+    let says = |length: usize| {
+        let text = "y".repeat(length);
+        let id = say(two.root(0), "engine", &text);
+        two.line(0, "engine", &id, &text)
+    };
+    let mut lines = vec![says(400)];
+    let taken = units(&heard(&lines));
+    let less_its_words = taken - units(HEARD) - 400;
+    let left = total - taken;
+    let count = left.div_ceil(less_its_words + 480);
+    let words = left - count * less_its_words;
+    lines.extend((0..count).map(|n| says(words / count + usize::from(n < words % count))));
+    assert_eq!(units(&heard(&lines)), total);
+    lines
+}
+
+/// What `rigger say --read` prints in `root`, run by the session `session`.
+fn read_by(root: &Path, session: &str) -> String {
+    let envs = [(rigger::claude_typed::SESSION_ENV, session)];
+    run_rigger_envs_ok(root, &["say", "--read"], &envs)
+}
+
+/// A PAGE A CALL (spec 245): given messages for a clone that come to what the host shows beside a call, exactly,
+/// when a session there makes a call, then it is given them all, with no count. Given one unit more, then the
+/// first call is given all but the last, in no more than the host shows, behind how many stay unread, and the
+/// next the last with one said since, or `rigger say --read` prints that in the same words; and the call after
+/// that is given nothing.
+#[test]
+fn a_call_is_given_what_the_host_shows_and_the_next_the_rest() {
+    for (total, by_command) in [(10_000, false), (10_001, false), (10_001, true)] {
+        let case = format!("{total}, the command {by_command}");
+        let two = Clones::on_one_record(2, 2);
+        let to = two.root(1);
+        let lines = says_in_all(&two, total);
+        if total == 10_000 {
+            assert_eq!(call_of(to, "s"), given(&lines), "{case}");
+        } else {
+            let (last, before) = lines.split_last().unwrap();
+            let first = with_unread(1, &heard(before));
+            assert!(units(&first) <= 10_000, "{case}");
+            assert_eq!(call_of(to, "s"), hook_adding(&first), "{case}");
+            let id = say(two.root(0), "engine", "one more");
+            let rest = [last.clone(), two.line(0, "engine", &id, "one more")];
+            match by_command {
+                true => assert_eq!(read_by(to, "s"), format!("{}\n", heard(&rest))),
+                false => assert_eq!(call_of(to, "s"), given(&rest), "{case}"),
+            }
+        }
+        assert_eq!(call_of(to, "s"), json!({}), "{case}: nothing is left");
+    }
+}
+
+/// TWO CALLS AT ONCE WITH MORE THAN A PAGE UNREAD (spec 245): given messages that come to one unit more than the
+/// host shows, when two calls of one session run their hooks at the same moment, then one is given the first
+/// page and the other the rest, no message in both and none missed.
+#[test]
+fn of_two_calls_at_once_each_is_given_a_page_of_its_own() {
+    let two = Clones::on_one_record(2, 2);
+    let lines = says_in_all(&two, 10_001);
+    let (last, before) = lines.split_last().unwrap();
+    let mut told = two_at_once(|_| call(two.root(1)));
+    let rest = given(std::slice::from_ref(last));
+    told.sort_by_key(|told| *told == rest);
+    assert_eq!(told, [hook_adding(&with_unread(1, &heard(before))), rest]);
+    assert_eq!(call(two.root(1)), json!({}));
+}
+
+/// A MESSAGE WHOSE LABELS ARE LONGER THAN A CALL SHOWS IS ONE LINE (spec 245): given an orchestrator and a builder at
+/// work in each of two clones, when a peer says something about labels that come to more than the host shows
+/// beside a call, then the orchestrator it is for is given it on one line, its labels cut to the whole ones
+/// within 480 bytes and how many more there are; and when the two runs come to share as many files, then
+/// each orchestrator and each builder is given rigger's own notice on one such line, and
+/// `rigger graph --show` holds the last of its files.
+#[test]
+fn a_message_of_more_labels_than_a_call_shows_is_given_as_one_line() {
+    use rigger::eventstore::namespace::Namespaced;
+    use rigger::eventstore::sqlite::Store;
+    use rigger::run::stamp::Stamp;
+
+    let (two, whose) = builders_at_work();
+    let whose = whose.each_ref().map(|of| of.each_ref().map(|part| &**part));
+    let builders = whose.map(|of| handed(of, BUILDER));
+    // Each label is 40 bytes long, so eleven of them, with what stands between, are 460, and twelve are 502.
+    let tags: Vec<String> = (0..300)
+        .map(|n| format!("tag:{n:03}{}", "x".repeat(33)))
+        .collect();
+    let about = tags.iter().map(String::as_str).chain(["to:console"]);
+    let about: Vec<&str> = about.collect();
+    let id = say_about(two.root(0), "engine", &about, "hi");
+    let cut =
+        |labels: &[String], more: usize| format!("about {}, {more} not shown", labels.join(", "));
+    let line = two.line(0, "engine", &id, &format!("{} | hi", cut(&tags[..11], 290)));
+    assert_eq!(call(two.root(1)), given(&[line]));
+
+    let files: Vec<String> = (0..300)
+        .map(|n| format!("src/{n:03}{}.rs", "x".repeat(25)))
+        .collect();
+    for (at, run, who) in [(0, "r-0", "engine"), (1, "r-1", "console")] {
+        let named = files.iter().map(String::as_str).chain(["src/a.rs"]);
+        let radius = json!({"id": "u", "precise": named.collect::<Vec<_>>(), "safe": []});
+        two.run_records(at, run, who, &[("BlastRadiusComputed", radius)]);
+    }
+    let backend = Store::open(
+        rigger_file(two.shared.path(), "events.db")
+            .to_str()
+            .unwrap(),
     );
-    assert_eq!(call(two.root(1)), expected);
-    assert_eq!(call(two.root(1)), json!({}), "given once");
+    let backend = backend.unwrap();
+    let [run, clone, host, who] = whose[0];
+    let driver = Stamp::of_clone(clone, host, Some(who.to_string())).of_run(run, &[]);
+    let store = Namespaced::new(&backend, "one-project").stamped(Some(driver));
+    rigger::message_store::tell_of_meetings(&store, &[]).unwrap();
+
+    let sent = messages_on(two.shared.path());
+    let notice = sent.last().unwrap();
+    let id = notice["id"].as_str().unwrap();
+    let shared = files.iter().map(String::as_str).chain(["src/a.rs"]);
+    let whole = they_meet(
+        [("r-0", "engine"), ("r-1", "console")],
+        0,
+        &shared.collect::<Vec<_>>(),
+    );
+    assert_eq!(notice["summary"], whole);
+    assert!(units(&whole) > 20_000, "its labels and its words");
+    let text = whole.split_once(" | ").unwrap().1;
+    let labels = files[..11].iter().map(|file| format!("file:{file}"));
+    let labels = cut(&labels.collect::<Vec<_>>(), 292);
+    let line = two.line(
+        0,
+        "rigger itself",
+        id,
+        &format!("{labels} | {}...", &text[..477]),
+    );
+    for (at, builder) in builders.iter().enumerate() {
+        let root = two.root(at);
+        assert_eq!(
+            call(root),
+            given(std::slice::from_ref(&line)),
+            "orchestrator {at}"
+        );
+        let told = call_with(root, builder, json!({}));
+        let expected = hook_adding(&format!("{SAID_AT_WORK}\n- {line}"));
+        assert_eq!(told, expected, "builder {at}");
+        let shown = run_rigger_ok(root, &["graph", "--show", id]);
+        assert!(shown.contains(&files[299]), "clone {at}");
+    }
 }
 
 /// A HOST WITH NO HOOK: given a message for a clone, when `rigger say --read` is run there, then it
@@ -4383,37 +4519,32 @@ fn each_other_clone_is_given_the_owners_word_once_as_his_own_words() {
     assert_eq!(read, json!(viewed));
 }
 
-/// THE OWNER'S WORD TOO LONG TO COME BESIDE A CALL (spec 227): given a line of his longer than the host adds
-/// whole, when a session of another clone makes a call, then the call is refused with his words whole, and
-/// what stands beside it says they are the owner's, or his and others' where a peer spoke too.
+/// THE OWNER'S WORD TOO LONG TO COME BESIDE A CALL (spec 245): given a line of his longer than the host shows, a
+/// peer's message before it and one behind it, when a session of another clone makes calls, then the first is
+/// given the peer's first message and how many stay unread, each after it is told how many are, that the next is
+/// too long and which command gives them, and given none, and no call is refused or enters a thing;
+/// `rigger say --read` prints his words whole and the message behind them, and the next call is given nothing.
 #[test]
-fn a_call_refused_to_give_the_owners_word_says_that_it_is_his() {
+fn a_word_of_the_owners_longer_than_a_call_shows_waits_for_the_command() {
     let two = Clones::on_one_record(2, 2);
-    let (seat, host) = (two.root(0), HostsRecord::new());
-    let text = "y\n".repeat(5_000);
-    for (at, said, peer_spoke) in [
-        ("2026-12-30T10:50:07Z", "the owner himself has said", false),
-        (
-            "2026-12-30T10:51:07Z",
-            "the owner himself and other orchestrators, or agents of runs, have said",
-            true,
-        ),
-    ] {
-        let peers = peer_spoke.then(|| say(seat, "engine", "hi"));
-        let id = passed_on(seat, &host, at, &text);
-        let mark = owners(seat, at);
-        let mut words = format!("{HEARD_OF_THE_OWNER}\n- message {id} | {mark}{text}");
-        if let Some(peers) = &peers {
-            let line = two.line(0, "engine", peers, "hi");
-            words += &format!("\n\n{}", heard(&[line]));
-        }
-        let ids: Vec<String> = peers.into_iter().chain([id]).collect();
-        assert_eq!(
-            call(two.root(1)),
-            refused_to_give(said, &ids.join(", "), &words)
-        );
-        assert_eq!(call(two.root(1)), json!({}), "given once");
+    let (seat, to, host) = (two.root(0), two.root(1), HostsRecord::new());
+    let peers = |text| two.line(0, "engine", &say(seat, "engine", text), text);
+    let before = peers("before");
+    let (at, text) = ("2026-12-30T10:50:07Z", "y\n".repeat(5_000));
+    let id = passed_on(seat, &host, at, &text);
+    let behind = peers("behind");
+
+    let first = with_unread(2, &heard(&[before]));
+    assert_eq!(call_of(to, "s"), hook_adding(&first));
+    let entered = read_run_events(two.shared.path()).len();
+    for _ in 0..2 {
+        assert_eq!(call_of(to, "s"), hook_adding(&too_long_to_tell(2)));
     }
+    assert_eq!(read_run_events(two.shared.path()).len(), entered);
+    let mark = owners(seat, at);
+    let his = format!("{HEARD_OF_THE_OWNER}\n- message {id} | {mark}{text}");
+    assert_eq!(read_by(to, "s"), format!("{his}\n\n{}\n", heard(&[behind])));
+    assert_eq!(call_of(to, "s"), json!({}), "once it was read");
 }
 
 /// THE OWNER'S WORD REACHES A SEAT WHATEVER IT LISTENS TO, WHEREVER IT WORKS (spec 227): given the seat he
@@ -4818,7 +4949,8 @@ fn a_reader_is_handed_the_same_on_a_local_record_and_on_a_server() {
         };
         let handed = |name: &str, session: Option<&str>| {
             let reader = Reader::of(session.map(String::from), clone(name));
-            let given = take(&of(name), &reader, &|| Ok(Vec::new())).unwrap();
+            let given = take(&of(name), &reader, &|| Ok(Vec::new()), None);
+            let given = given.unwrap().given;
             given.into_iter().map(|message| message.text).collect()
         };
         let mut handed_over = vec![handed("b", Some("s-1"))];
@@ -5063,8 +5195,13 @@ fn a_look_with_nothing_unread_costs_the_same_among_a_thousand_receipts_on_both_k
         Namespaced::new(backend, project).stamped(Some(Stamp::of_clone(clone, "host", None)))
     }
     let look = |backend: &dyn EventStore, project: &str, reader: &Reader| {
-        let given = take(&of(backend, project, "/work/b"), reader, &|| Ok(Vec::new()));
-        let texts = given.unwrap().into_iter().map(|message| message.text);
+        let given = take(
+            &of(backend, project, "/work/b"),
+            reader,
+            &|| Ok(Vec::new()),
+            None,
+        );
+        let texts = given.unwrap().given.into_iter().map(|message| message.text);
         texts.collect::<Vec<_>>()
     };
     // The project `project` of `backend`, where the session was handed one message, with `count` receipts

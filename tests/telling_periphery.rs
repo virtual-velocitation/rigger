@@ -8,6 +8,8 @@
 //! the operator's decisions on its spec a launch sends its session, so that each is given once. And for
 //! spec 241, criterion 2: the owner's answer, a line of his passed on or one emitted under his name. And for
 //! spec 242, criterion 3: an answer a call leaves out is entered for its session apart from what it was told.
+//! And for spec 245, criterion 3: where more is due than the host shows beside a call, each call is told a
+//! page of it, behind how many stay unread, and none is refused.
 //!
 //! Most tests stand the launches of a session on the progress store themselves; those of a driven run
 //! drive `rigger run`, whose own launch says where its session began.
@@ -19,10 +21,10 @@ use crate::common;
 use common::cli::{
     courier_project, decided_row, handed, hook_adding as adding, hook_handed,
     hook_printed as printed, launch_mark as mark, message_line, read_run_events,
-    record_launch as record, recorded, refused_to_give, release_the_unit, rigger_command,
-    rigger_db, run_on_arms_beside_with, run_rigger_envs_ok, run_rigger_ok, say_with,
-    session_starts, setup_ok, stamps, this_host, two_at_once, unit_started, with_store_file,
-    write_a_spec_that_names_code, ORCHESTRATOR, SAID_AT_WORK as SAID,
+    record_launch as record, recorded, release_the_unit, rigger_command, rigger_db,
+    run_on_arms_beside_with, run_rigger_envs_ok, run_rigger_ok, say_with, session_starts, setup_ok,
+    stamps, this_host, too_long_to_tell, two_at_once, unit_started, units, with_store_file,
+    with_unread, write_a_spec_that_names_code, ORCHESTRATOR, SAID_AT_WORK as SAID,
 };
 use common::fixtures::{
     answering, append_decisions, asking_about, decision_line, ev_value, handing_over, not_knowing,
@@ -756,37 +758,6 @@ fn a_graph_another_writer_holds_keeps_no_words_back() {
     emit(json!({"id": "d-2", "summary": "a later record"}));
     let found = run_rigger_ok(root, &["graph", "--lookup", "d-1"]);
     assert!(found.contains(&told), "{told} is in the graph: {found}");
-}
-
-/// WORDS LONGER THAN THE HOST ADDS WHOLE REFUSE THE ONE CALL, whole, beside a note of where each
-/// record is read: the host adds 10,000 UTF-16 units and cuts one more to a preview.
-#[test]
-fn words_too_long_to_come_beside_a_call_come_as_its_refusal() {
-    let units = |text: &str| text.encode_utf16().count();
-    let told = |summary: &str| json!({"id": "d-1", "summary": summary, "governs": [SPEC]});
-    let at = "2026-12-28T00:00:00Z";
-    let bare = TOLD.to_string() + &decision_row("d-1", at, &told("\u{1f600}").to_string());
-    for (case, total) in [("the most the host adds", 10_000), ("one more", 10_001)] {
-        let project = a_run();
-        let root = project.path();
-        builder_starts(root);
-        let padding = "x".repeat(total - units(&bare));
-        operator(root, told(&format!("\u{1f600}{padding}")));
-        let words = words(root, &["d-1"]);
-        assert_eq!(units(&words), total, "{case}: the words' length");
-        let expected = if total == 10_000 {
-            adding(&words)
-        } else {
-            let said = "the operator has recorded since your session began";
-            refused_to_give(said, "d-1", &words)
-        };
-        assert_eq!(call(root, BUILDER, case), expected, "{case}");
-        assert_eq!(
-            call(root, BUILDER, case),
-            json!({}),
-            "{case}: the call again"
-        );
-    }
 }
 
 /// A CALL WITH NO ONE TO TELL TELLS NOTHING AND WRITES NOTHING: a helper's, whose words would reach
@@ -1707,46 +1678,128 @@ fn a_ruling_messages_and_a_decision_due_at_once_are_told_apart_in_one_entry_on_t
     );
 }
 
-/// A CALL REFUSED TO GIVE LONG WORDS SAYS WHOSE THEY ARE (spec 225): GIVEN words longer than the host adds
-/// whole, of a message or of another piece's decision, alone or with a ruling beside it, WHEN the agent calls a
-/// tool, THEN the call is refused with all of them, beside a note that names each record and who said it, and is
-/// not refused again.
+/// A project in which a ruling, a message, another piece's decision and then an answer to a question about the
+/// run's spec are due to the builder at work, and the words of the first three and of the answer. Told at
+/// once they come to `total` units.
+fn due_in_all(total: usize) -> (tempfile::TempDir, String, String) {
+    let holding = |padding: usize| {
+        let project = two_runs();
+        let root = project.path();
+        operator(root, asking_about("q", SPEC));
+        starts(root, OURS[0], BUILDER, "s", None);
+        let summary = format!("\u{1f600}{}", "x".repeat(padding));
+        let ruling = json!({"id": "d-1", "summary": summary, "governs": [SPEC]});
+        operator(root, ruling);
+        let id = docs_says(root, &["file:src/a.rs"], "one\nof two lines");
+        decides(root, OURS, PLANNER, &governing("p-1", "src/x.rs"));
+        operator(root, answering("a", "q", "wait"));
+        let said = said_row(root, &id, "docs", "about file:src/a.rs | one\nof two lines")
+            + &decided_row(root, "p-1", OURS, PLANNER);
+        (project, format!("{SAID}{said}"))
+    };
+    let all = |root: &Path, said: &str| format!("{}\n\n{said}", words(root, &["d-1", "a"]));
+    let (bare, said) = holding(0);
+    let (project, said) = holding(total - units(&all(bare.path(), &said)));
+    let root = project.path();
+    assert_eq!(units(&all(root, &said)), total);
+    let first = format!("{}\n\n{said}", words(root, &["d-1"]));
+    let answer = words(root, &["a"]);
+    (project, first, answer)
+}
+
+/// A PAGE A CALL (spec 245): GIVEN a ruling, a message, a decision and an answer due that come to what the host shows
+/// beside a call, exactly, WHEN the agent calls a tool, THEN it is told them all, with no count. GIVEN one unit
+/// more, THEN the first call is told the first three, in no more than the host shows, behind how many stay
+/// unread, and the next the answer with a message sent since, or `rigger say --read` prints that in the same
+/// words; and the call after that is told nothing.
 #[test]
-fn a_call_refused_to_give_messages_says_that_others_said_them() {
+fn a_call_is_told_what_the_host_shows_and_the_next_the_rest_an_answer_among_it() {
+    for (total, by_command) in [(10_000, false), (10_001, false), (10_001, true)] {
+        let case = format!("{total}, the command {by_command}");
+        let (project, first, answer) = due_in_all(total);
+        let root = project.path();
+        if total == 10_000 {
+            let (ruling, said) = first.split_once("\n\n").unwrap();
+            let row = answer.strip_prefix(TOLD).unwrap();
+            let all = adding(&format!("{ruling}{row}\n\n{said}"));
+            assert_eq!(told(root, OURS, BUILDER), all, "{case}");
+        } else {
+            let first = with_unread(1, &first);
+            assert!(units(&first) <= 10_000, "{case}");
+            assert_eq!(told(root, OURS, BUILDER), adding(&first), "{case}");
+            let id = docs_says(root, &["file:src/b.rs"], "later");
+            let later = said_row(root, &id, "docs", "about file:src/b.rs | later");
+            let rest = format!("{answer}\n\n{SAID}{later}");
+            match by_command {
+                false => assert_eq!(told(root, OURS, BUILDER), adding(&rest), "{case}"),
+                true => {
+                    let printed =
+                        run_rigger_envs_ok(root, &["say", "--read"], &handed(OURS, BUILDER));
+                    assert_eq!(printed, format!("{rest}\n"), "{case}");
+                }
+            }
+        }
+        assert_eq!(told(root, OURS, BUILDER), json!({}), "{case}: again");
+    }
+}
+
+/// TWO CALLS AT ONCE WITH MORE THAN A PAGE DUE (spec 245): GIVEN records that come to one unit more than the host
+/// shows, WHEN two calls of the agent run their hooks at the same moment, THEN one is told the first page and the
+/// other the rest, no record in both and none missed.
+#[test]
+fn of_two_calls_at_once_each_is_told_a_page_of_its_own() {
+    let (project, first, answer) = due_in_all(10_001);
+    let root = project.path();
+    let mut both = two_at_once(|_| told(root, OURS, BUILDER));
+    let rest = adding(&answer);
+    both.sort_by_key(|told| *told == rest);
+    assert_eq!(both, [adding(&with_unread(1, &first)), rest]);
+    assert_eq!(told(root, OURS, BUILDER), json!({}));
+}
+
+/// A RECORD LONGER THAN A CALL SHOWS WAITS FOR THE COMMAND (spec 245): GIVEN a ruling, a message or another piece's
+/// decision longer than the host shows, a message before it and one behind it, WHEN the agent calls tools, THEN
+/// the first call is told the message before and how many stay unread, each after it how many are, that the next
+/// is too long and which command gives them, and nothing else, and no call is refused or enters a thing;
+/// `rigger say --read` prints the long one whole and the one behind it, and the next call is told nothing.
+#[test]
+fn a_record_longer_than_a_call_shows_waits_for_the_command_with_those_behind_it() {
     let long = "x".repeat(10_001);
-    let others =
-        "others have said or decided since your session began about files your piece names";
-    let both =
-        "the operator has recorded, and others have said or decided about files your piece names, \
-                since your session began";
-    for (decides_it, rules, said) in [
-        (false, false, others),
-        (false, true, both),
-        (true, false, others),
-        (true, true, both),
-    ] {
-        let case = format!("a decision {decides_it}, a ruling {rules}");
+    let about_a = |id: &str, root: &Path, text: &str| {
+        said_row(root, id, "docs", &format!("about file:src/a.rs | {text}"))
+    };
+    for kind in ["ruling", "message", "decision"] {
         let project = two_runs();
         let root = project.path();
         starts(root, OURS[0], BUILDER, "s", None);
-        let (mut ids, row) = if decides_it {
-            let decision = json!({"id": "p-1", "summary": long, "governs": ["src/a.rs"]});
-            decides(root, OURS, PLANNER, &decision);
-            ("p-1".to_string(), decided_row(root, "p-1", OURS, PLANNER))
-        } else {
-            let id = docs_says(root, &["file:src/a.rs"], &long);
-            let row = said_row(root, &id, "docs", &format!("about file:src/a.rs | {long}"));
-            (id, row)
+        let says = |text: &str| about_a(&docs_says(root, &["file:src/a.rs"], text), root, text);
+        let before = says("before");
+        let data = json!({"id": "long", "summary": long, "governs": [SPEC, "src/a.rs"]});
+        let (ruling, said) = match kind {
+            "ruling" => {
+                operator(root, data);
+                (format!("{}\n\n", words(root, &["long"])), String::new())
+            }
+            "message" => (String::new(), says(&long)),
+            _ => {
+                decides(root, OURS, PLANNER, &data);
+                (String::new(), decided_row(root, "long", OURS, PLANNER))
+            }
         };
-        let mut whole = format!("{SAID}{row}");
-        if rules {
-            operator(root, governing("d-1", SPEC));
-            whole = format!("{}\n\n{whole}", words(root, &["d-1"]));
-            ids += ", d-1";
+        let behind = says("behind");
+
+        let first = adding(&with_unread(2, &format!("{SAID}{before}")));
+        assert_eq!(told(root, OURS, BUILDER), first, "{kind}");
+        let entered = read_run_events(root).len();
+        for _ in 0..2 {
+            let waits = adding(&too_long_to_tell(2));
+            assert_eq!(told(root, OURS, BUILDER), waits, "{kind}");
         }
-        let refused = refused_to_give(said, &ids, &whole);
-        assert_eq!(told(root, OURS, BUILDER), refused, "{case}");
-        assert_eq!(told(root, OURS, BUILDER), json!({}), "{case}: again");
+        assert_eq!(read_run_events(root).len(), entered, "{kind}");
+        let printed = run_rigger_envs_ok(root, &["say", "--read"], &handed(OURS, BUILDER));
+        let rest = format!("{ruling}{SAID}{said}{behind}\n");
+        assert_eq!(printed, rest, "{kind}");
+        assert_eq!(told(root, OURS, BUILDER), json!({}), "{kind}: once read");
     }
 }
 

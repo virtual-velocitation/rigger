@@ -553,7 +553,7 @@ mod tests {
             root: Path::new("/project"),
             listens: BTreeSet::new(),
         };
-        entry(&[], due, &hearer)
+        entry(&[], due, due, &hearer)
     }
 
     /// `event` at revision and position `at`, recorded at the epoch.
@@ -595,6 +595,11 @@ mod tests {
 
     /// The agent of another piece of the run `r`.
     const PEER: (&str, &str) = ("r", "v/implementer#0");
+
+    /// Whether `due` is what others said or decided, and no record of the operator's.
+    fn is_of_others(due: &Due) -> bool {
+        !matches!(due.what, What::Ruling(_))
+    }
 
     /// What the session [`at_work`] in the run `r`, started from `spec`, whose piece names `a.rs` and `b.rs`, is
     /// told of `events`.
@@ -722,7 +727,7 @@ mod tests {
         let assert_told = |record: Event, tells: bool, case: &str| {
             let due = told_of(&[record], "specs/x.md");
             let due: Vec<_> = (due.iter())
-                .map(|due| (&*due.id, due.is_of_others()))
+                .map(|due| (&*due.id, is_of_others(due)))
                 .collect();
             let expected = if tells { vec![("d", true)] } else { vec![] };
             assert_eq!(due, expected, "{case}");
@@ -760,7 +765,7 @@ mod tests {
         let both = told_of(&events, "specs/x.md");
         let kinds: Vec<_> = both
             .iter()
-            .map(|due| (&*due.id, due.is_of_others()))
+            .map(|due| (&*due.id, is_of_others(due)))
             .collect();
         assert_eq!(
             kinds,
@@ -768,7 +773,7 @@ mod tests {
         );
 
         let rows = |of_messages: bool| {
-            let its = both.iter().filter(|due| due.is_of_others() == of_messages);
+            let its = both.iter().filter(|due| is_of_others(due) == of_messages);
             its.map(view).collect::<Vec<_>>()
         };
         let ruled: Vec<String> = (rows(false).iter())

@@ -2053,8 +2053,8 @@ pub(crate) mod tests {
     }
 
     /// The words run to 480 bytes on the line and no further, a longer message cut to that with `...`;
-    /// what a program reads holds them whole. Its labels stand ahead of them, never cut, there and in the
-    /// record's summary.
+    /// what a program reads holds them whole. Its labels stand ahead of them, there and in the record's
+    /// summary.
     #[test]
     fn a_message_is_one_line_clipped_and_whole_in_its_view() {
         let both = &["to:docs", "tag:b"][..];
@@ -2093,6 +2093,114 @@ pub(crate) mod tests {
                 "owner": false, "typed": null, "text": text,
             });
             assert_eq!(view(&message), whole);
+        }
+    }
+
+    /// WHAT ONE CALL HANDS OVER (spec 245): all that is unread where it fits the page to the unit, or where
+    /// there is no page, with no count; else as many of the oldest as fit whole behind the count of the
+    /// others, as the count is printed; and where not even the first does, none, and words that say so. The
+    /// page is measured in UTF-16 units.
+    #[test]
+    fn a_page_is_the_oldest_unread_that_fit_whole_behind_the_count_of_the_others() {
+        let units = |text: &str| text.encode_utf16().count();
+        let counted = |count: usize, words: &str| {
+            fill(UNREAD_LEFT, &[("count", &count.to_string())]) + "\n\n" + words
+        };
+        let too_long = |count: usize| fill(UNREAD_TOO_LONG, &[("count", &count.to_string())]);
+        let of_500 = ["a", "b", "c"].map(|letter| letter.repeat(500));
+        let [a, b, _] = &of_500;
+        let all = of_500.concat();
+        let wide = ["\u{1f600}".repeat(250)];
+        let eleven = ["x"; 11].map(|letter| letter.repeat(100));
+        let (behind_few, behind_ten) = (units(&counted(1, "")), units(&counted(10, "")));
+        assert_eq!(behind_ten, behind_few + 1, "a count is as long as it reads");
+        // (what is unread, the page, how many of them are given, in which words)
+        let rows: [(&[String], Option<usize>, usize, String); 14] = [
+            (&[], Some(0), 0, String::new()),
+            (&[], None, 0, String::new()),
+            (&of_500, None, 3, all.clone()),
+            (&of_500, Some(1_500), 3, all.clone()),
+            (&of_500, Some(1_499), 2, counted(1, &format!("{a}{b}"))),
+            (
+                &of_500,
+                Some(behind_few + 1_000),
+                2,
+                counted(1, &format!("{a}{b}")),
+            ),
+            (&of_500, Some(behind_few + 999), 1, counted(2, a)),
+            (&of_500, Some(behind_few + 500), 1, counted(2, a)),
+            (&of_500, Some(behind_few + 499), 0, too_long(3)),
+            (&of_500[..1], Some(499), 0, too_long(1)),
+            (&wide, Some(500), 1, wide[0].clone()),
+            (&wide, Some(499), 0, too_long(1)),
+            (&eleven, Some(behind_ten + 100), 1, counted(10, &eleven[0])),
+            (&eleven, Some(behind_ten + 99), 0, too_long(11)),
+        ];
+        for (n, (unread, page, given, words)) in rows.into_iter().enumerate() {
+            let handed = hand_over(unread, |some| some.concat(), page);
+            assert_eq!(handed.given, unread[..given], "row {n}");
+            assert_eq!(handed.words, words, "row {n}");
+        }
+    }
+
+    /// A MESSAGE'S LABELS ARE CUT ON A SESSION'S LINE AS ITS WORDS ARE (spec 245): to the whole ones within 480
+    /// bytes, with how many more there are. Its notice, its view, its summary and, but for rigger's own
+    /// notice that two runs meet, which is told as that line, what an agent at work is told hold them all.
+    #[test]
+    fn a_line_shows_the_whole_labels_that_fit_and_says_how_many_more_there_are() {
+        // The labels of these lengths, in order.
+        let of_lengths = |lengths: &[usize]| -> Vec<String> {
+            let letters = lengths.iter().zip('a'..);
+            letters
+                .map(|(length, letter)| format!("tag:{letter}{}", "x".repeat(length - 5)))
+                .collect()
+        };
+        // (the lengths of its labels, how many of them the line shows)
+        for (lengths, shown) in [
+            (&[480][..], 1),
+            (&[481], 0),
+            (&[238, 240], 2),
+            (&[239, 240], 1),
+            (&[238, 240, 9], 2),
+            (&[100, 481, 50], 1),
+        ] {
+            let labels = of_lengths(lengths);
+            let about: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let all = about.join(", ");
+            let mut on_the_line = about[..shown].to_vec();
+            let more = format!("{} not shown", about.len() - shown);
+            if shown < about.len() {
+                on_the_line.push(&more);
+            }
+            let on_the_line = on_the_line.join(", ");
+            let text = format!("go {}", "y".repeat(480));
+            let cut = format!("go {}...", "y".repeat(474));
+            let peers = message(&said_about(&about, &text)).unwrap();
+            let event = said_to(Act::Meets(two_runs()), None, &about, &text);
+            let summary = event.decode::<Value>().unwrap()["summary"].take();
+            assert_eq!(summary, format!("about {all} | {text}"), "{lengths:?}");
+            let riggers = message(&event).unwrap();
+            for (message, from, agents) in [
+                (&peers, "engine", format!("about {all} | {text}")),
+                (
+                    &riggers,
+                    "rigger itself",
+                    format!("about {on_the_line} | {cut}"),
+                ),
+            ] {
+                let id = &message.id;
+                let sent = format!("message {id} | from {from} (/work/a on host)");
+                let sent = format!("{sent}, 1970-01-01T00:00:00Z");
+                assert_eq!(
+                    line(message),
+                    format!("{sent} | about {on_the_line} | {cut}"),
+                    "{lengths:?}"
+                );
+                assert_eq!(whole(message), format!("{sent} | {agents}"), "{lengths:?}");
+                assert_eq!(view(message)["about"], json!(about), "{lengths:?}");
+                let noticed = format!("message {id} | about {all} | from {from}");
+                assert_eq!(notice(message), noticed, "{lengths:?}");
+            }
         }
     }
 
