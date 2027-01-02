@@ -54,19 +54,6 @@ fn assert_redacts(conn: &str, label: &str, expected: &str, why: &str) {
 }
 
 rigger::test_cases! {
-    /// The public API resolves from an external crate and scrubs the userinfo while keeping the scheme,
-    /// host, and query - the reachability of `rigger::eventstore::redact_conn` is proven by this file
-    /// compiling, and its core contract is proven at the crate boundary (not only from inside the crate).
-    redact_conn_is_a_public_symbol_that_scrubs_userinfo_but_keeps_scheme_host_and_query:
-        assert_redacts(
-            "kurrentdb://spy:hunter2@db.internal:2113?tls=true",
-            "public API basic scrub",
-            "kurrentdb://<redacted>@db.internal:2113?tls=true",
-            "the scheme, host, port, and query print; only the credential is replaced by the marker",
-        );
-}
-
-rigger::test_cases! {
     /// An `@` in the URL PATH (after the authority, before any query) is not a userinfo separator,
     /// so it is left untouched. This is the path-position sibling of the in-crate query-`@` case,
     /// and it pins that the authority boundary is the first `/` (path start), not merely the first

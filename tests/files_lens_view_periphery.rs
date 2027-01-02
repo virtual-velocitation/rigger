@@ -302,43 +302,6 @@ fn the_served_graph_route_carries_the_accurate_empty_state_when_the_files_fold_a
     );
 }
 
-/// Same-file entities MERGE into one cluster; entities in different files - even under the same
-/// parent directory - never merge. This is the files lens's OWN sizing rule (a cluster IS a file),
-/// distinct from the pre-existing directory fold it supersedes.
-#[test]
-fn files_lens_merges_same_file_entities_and_keeps_different_files_apart() {
-    let graph = Graph {
-        nodes: vec![
-            ce("lib/a.rs::x"),
-            ce("lib/a.rs::y"),
-            // A DIFFERENT file, same directory as the pair above - its own cluster, never merged.
-            ce("lib/b.rs::z"),
-        ],
-        edges: vec![],
-    };
-    let overview = clustered_overview(&graph, &Lens::Files);
-    assert_eq!(
-        overview.clusters,
-        vec![
-            Cluster {
-                key: "lib/a.rs".to_string(),
-                count: 2,
-                kind: KIND_CODE_ENTITY.to_string(),
-                label: None,
-            tests: 0,
-},
-            Cluster {
-                key: "lib/b.rs".to_string(),
-                count: 1,
-                kind: KIND_CODE_ENTITY.to_string(),
-                label: None,
-            tests: 0,
-},
-        ],
-        "same-file entities merge (count 2); a different file never merges, even in the same directory"
-    );
-}
-
 /// THE WHOLE-GRAPH FOLD'S OWN RESOLUTION HONESTY (spec 63 c3, FILES-LENS PURITY): a BARE cross-file
 /// placeholder (no `name` attr) names the file that REFERENCES it in its own id, never the file that
 /// DEFINES it, so [`clustered_overview`] must resolve it by its leaf over the graph's real

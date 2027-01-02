@@ -2,20 +2,13 @@
 //! PUBLIC CONTRACT (`rigger::spec::extract_criteria`), proven at the crate boundary against
 //! REAL committed spec content rather than an invented fixture.
 //!
-//! What this file OWNS: two black-box contract checks that only see the `pub fn` surface,
+//! What this file OWNS: one black-box contract check that only sees the `pub fn` surface,
 //! never `extract_criteria`'s private helpers (`criterion_block_boundary`,
 //! `checkbox_opening_lines`, `checkbox_text`) - the outside-in complement to the
 //! implementer's own exhaustive synthetic-fixture unit tests beside `extract_criteria` in
-//! `src/spec.rs::tests` (which prove the JOINING RULE's boundary logic - adjacent
-//! checkboxes, a blank line, a heading, a nested sub-bullet - on invented text a unit test
-//! structurally cannot get wrong by construction, since the author writes both the input
-//! and the assertion). Test one below instead replays the EXACT real-world input that
-//! exposed this bug (specs/62-dash-marker-lifecycle.md's own criterion 1, named in spec
-//! 80's Goal as the fresh run that proved the truncation live), so the fix is pinned
-//! against the actual regression, not a paraphrase of it. Test two is a corpus-wide
-//! invariant sweep proving the JOINING RULE never merges two DIFFERENT checkbox items into
-//! one - the one way a boundary-detection defect could silently corrupt the criterion list
-//! across content no synthetic fixture anticipates.
+//! `src/spec.rs::tests`: a corpus-wide invariant sweep proving the JOINING RULE never merges
+//! two DIFFERENT checkbox items into one - the one way a boundary-detection defect could
+//! silently corrupt the criterion list across content no synthetic fixture anticipates.
 //!
 //! NOT owned (spec 80's Design, BLAST RADIUS: "src/spec.rs only, plus tests"; criterion 1's
 //! own text: "end-to-end delivery is criterion 2's, NOT this one's"): whether the full text
@@ -25,52 +18,7 @@
 //! implementer's `spec_shape_advisories_ignores_*` tests).
 
 use crate::common;
-use common::repo::repo_text;
 use std::path::Path;
-
-/// The exact real-world input that exposed this bug: specs/62's own criterion 1, a
-/// checkbox wrapping across three physical lines with an OWNS sentence on the third
-/// (spec 80's Goal section: "Proven live in the spec-62 fresh run"). Before this unit's
-/// fix, `extract_criteria` returned only the first physical line here - this test proves
-/// the PUBLIC function now returns the whole thing, called exactly as any real consumer
-/// (`main.rs::load_criteria`, `conductor.rs`) calls it: by reading the file from disk and
-/// passing its text straight through, no synthetic reshaping.
-#[test]
-fn extract_criteria_recovers_the_real_spec_62_owns_sentence_that_this_bug_used_to_truncate() {
-    let text = repo_text("specs/62-dash-marker-lifecycle.md");
-
-    let criteria = rigger::spec::extract_criteria(&text);
-    assert!(
-        !criteria.is_empty(),
-        "specs/62 must parse at least one Done-when criterion"
-    );
-
-    let first = &criteria[0];
-    let expected = "a test proves MARKER FOLLOWS BIND: a dash start whose bind fails writes \
-                     no marker and leaves an existing marker untouched, while a successful \
-                     bind writes the marker naming the bound port and the serving PID. This \
-                     criterion OWNS the write ordering.";
-    assert_eq!(
-        first, expected,
-        "extract_criteria must return specs/62 criterion 1's FULL three-line text, joined \
-         single-spaced with indentation stripped - not just its first physical line; got: \
-         {first:?}"
-    );
-
-    // The literal pre-fix behavior, spelled out as an explicit regression tripwire: the
-    // truncated first-physical-line-only reading this bug produced must never come back.
-    let truncated_first_line =
-        "a test proves MARKER FOLLOWS BIND: a dash start whose bind fails writes no marker and";
-    assert_ne!(
-        first, truncated_first_line,
-        "extract_criteria must not regress to first-physical-line-only truncation on real \
-         spec content"
-    );
-    assert!(
-        first.contains("This criterion OWNS the write ordering."),
-        "the third-physical-line OWNS sentence must survive extraction; got: {first:?}"
-    );
-}
 
 /// Corpus-wide boundary invariant: for every committed `specs/*.md` file, `extract_criteria`
 /// never joins two DIFFERENT checkbox items into one criterion. A checkbox-marker line

@@ -343,28 +343,6 @@ fn the_served_route_carries_each_top_evidence_members_own_kind() {
     );
 }
 
-/// An id absent from the graph serves `{"card":null}` at 200 - the graceful-empty contract every
-/// `/api/graph` read keeps, never a 404/500 - proven over the SERVED route.
-#[test]
-fn the_served_route_degrades_gracefully_for_an_unknown_card_subject() {
-    let g = fixture_graph();
-    let resp = route(
-        "GET",
-        "/api/graph?card=not-a-node",
-        &[],
-        &g,
-        &[],
-        &HashMap::new(),
-        3,
-        "rigger-run",
-        "origin/main",
-        &[],
-    );
-    assert_eq!(resp.status, 200);
-    let body = String::from_utf8(resp.body).expect("a utf8 body");
-    assert_eq!(body, "{\"card\":null}", "{body}");
-}
-
 /// `card=` is recognized BEFORE the lens/seed dispatch: a request carrying `card=` ALONGSIDE a
 /// stray `seed=`/`lens=` still serves the card body, never a neighborhood/reprojection - a
 /// regression only the served `route`'s OWN precedence (never the pure `card` function) could

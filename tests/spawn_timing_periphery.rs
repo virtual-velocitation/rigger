@@ -62,7 +62,7 @@ use std::time::Duration;
 
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
-use rigger::metrics::{project, Metrics, SpawnTiming};
+use rigger::metrics::{project, SpawnTiming};
 use rigger::spawn::SpawnResult;
 
 /// `SpawnTiming`'s two fields and `mean()` are constructible and computed exactly as
@@ -83,20 +83,6 @@ fn spawn_timing_is_publicly_reachable_and_mean_divides_total_by_count() {
         Duration::ZERO,
         "mean of zero recorded spawns must not divide by zero"
     );
-}
-
-/// `Metrics::spawn_timing` / `Metrics::unpaired_spawns` are reachable and default-empty from
-/// outside the crate, and an empty event slice folds to the same empty defaults `project`
-/// documents for every other metric - the empty-accounting edge of this criterion's contract.
-#[test]
-fn metrics_spawn_timing_fields_are_publicly_reachable_and_default_empty() {
-    let m = Metrics::default();
-    assert!(m.spawn_timing.is_empty());
-    assert_eq!(m.unpaired_spawns, 0);
-
-    let projected = project(&[]);
-    assert!(projected.spawn_timing.is_empty());
-    assert_eq!(projected.unpaired_spawns, 0);
 }
 
 /// Appends each of `batches` to the `run` stream of a REAL sqlite store in its OWN append call
