@@ -25,9 +25,9 @@ use serde_json::json;
 /// its text, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
 /// hidden; `chained`, the line on the longest chain, or null while it is hidden, and the arrows marked as
 /// its own. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
-/// drawn before every box, so under it; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments
-/// of a run; and `planIs`, by which the core answers the Plan with what it is
-/// given answers, and the rest of the page with no run.
+/// drawn before every box, so under it, and a plain one before every marked one; `NOT_STARTED`, `NO_PLAN`
+/// and `MAKING`, the words of three moments of a run; and `planIs`, by which the core answers the Plan with
+/// what it is given answers, and the rest of the page with no run.
 fn over_the_plan(drive: &str) -> String {
     format!(
         r##"
@@ -44,6 +44,8 @@ fn over_the_plan(drive: &str) -> String {
           const arrows = kids.filter(function(kid){{ return kid.tagName === "path"; }});
           const inOrder = arrows.concat(boxes).map(function(kid){{ return kids.indexOf(kid); }});
           same(inOrder, kids.map(function(kid, n){{ return n; }}), "the arrows stand under the boxes");
+          const marks = arrows.map(function(arrow){{ return Number(arrow.getAttribute("class") === "chain"); }});
+          same(marks, marks.slice().sort(), "the marked arrows stand over the plain ones, which may run along them");
           const side = function(x, y, along){{ const found = boxes.filter(function(box){{
               return number(box, "x") + along === x && number(box, "y") + HIGH / 2 === y; }});
             same(found.length, 1, "one box at " + x + "," + y); return found[0].textContent; }};
@@ -101,7 +103,7 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
         const UNREAD = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
         const PIECES = {{ size: size(3, 2),
           boxes: [["<b>a</b>", 0, 0], ["b", 0, 1], ["c", 1, 0], ["d", 2, 0]],
-          arrows: [["<b>a</b>", "c"], ["b", "c"], ["<b>a</b>", "d"], ["c", "d"]] }};
+          arrows: [["b", "c"], ["<b>a</b>", "d"], ["<b>a</b>", "c"], ["c", "d"]] }};
         // (what is drawn, the workflow's answer, the stages the core is handed, what it answers, the words, the graph)
         const cases = [
           ["a planned run", GOOD, STAGES, {whole}, [], PIECES],
@@ -356,8 +358,8 @@ fn the_built_dash_draws_the_plan_that_stood_at_each_moment_of_a_run() {
     let opening = "const replanned = SNAPSHOT.events.pop(); \
         SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;";
     let drive = r#"
-        const FIRST = { size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["a", "c"], ["b", "c"]] };
-        const SECOND = { size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "c"], ["b", "d"], ["c", "d"]] };
+        const FIRST = { size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["b", "c"], ["a", "c"]] };
+        const SECOND = { size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "d"], ["b", "c"], ["c", "d"]] };
         const stands = function(words, graph, when){ same([said(), drawn()], [words, graph], when); };
         stands([], FIRST, "live");
         source.on.event({ data: JSON.stringify(replanned) });
