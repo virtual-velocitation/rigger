@@ -31,7 +31,7 @@ use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
 use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
 use rigger_domain::questions;
-use rigger_domain::reply::one_line;
+use rigger_domain::reply::{clipped_line, one_line};
 use rigger_domain::run::accounts::{is_a_path, PartKind};
 use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::parts::{self, Asked as AskedOf, Part, Parts};
@@ -1283,13 +1283,18 @@ pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 /// [`within_budget`](rigger_domain::reply::within_budget) rule. When records are left out, a
 /// `left_out` object counts them per kind and carries the one-line `note` naming how to
 /// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
-/// and the budget holds with that object in the reply.
+/// and the budget holds with that object in the reply. When a kept record's words are cut to its
+/// one line, a `words_cut` object after the records counts those `lines` and carries the `note`
+/// saying how one is read whole, inside the same budget.
 pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>) -> Value {
     let ranked = peers.ranked(asked, caller);
     let totals = kind_counts(&ranked);
-    // The reply's size with no record kept and every record counted out: the most the envelope
-    // and the `left_out` object can take, since a count never has more digits than its total.
-    let reserve = peers_reply(Vec::new(), totals).to_string().len();
+    // The reply's size with no record kept, every record counted out and every one counted cut:
+    // the most the envelope, `left_out` and `words_cut` can take, since a count never has more
+    // digits than its total.
+    let reserve = peers_reply(Vec::new(), totals, ranked.len())
+        .to_string()
+        .len();
     let kept = rigger_domain::reply::within_budget(
         ranked.iter(),
         usize::MAX,
@@ -1298,7 +1303,8 @@ pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>
     );
     let kept_counts = kind_counts(kept.iter().copied());
     let out = totals.map(|(noun, total)| (noun, total - count_of(&kept_counts, noun)));
-    peers_reply(kept.into_iter().map(peer_line).collect(), out)
+    let cut = kept.iter().filter(|p| clipped_line(&p.summary).1).count();
+    peers_reply(kept.into_iter().map(peer_line).collect(), out, cut)
 }
 
 /// The kinds a peers reply counts, in the order its `left_out` note names them.
@@ -1323,8 +1329,8 @@ fn count_of(counts: &[(&str, usize); 3], noun: &str) -> usize {
 }
 
 /// A peers reply holding `records`, with a `left_out` object when any of the `out` counts is
-/// above zero.
-fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
+/// above zero, and a `words_cut` object when `cut`, the records whose words are cut, is.
+fn peers_reply(records: Vec<String>, out: [(&str, usize); 3], cut: usize) -> Value {
     let mut reply = json!({ "records": records });
     let counts: Vec<String> = out
         .iter()
@@ -1340,6 +1346,15 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
                 "(+{} ranked below these left out to keep this reply under budget - narrow with \
                  fewer files, or {})",
                 counts.join(", "),
+                rigger_conductor::prompt_surface::RECORD_RECOVERY
+            ),
+        });
+    }
+    if cut > 0 {
+        reply["words_cut"] = json!({
+            "lines": cut,
+            "note": format!(
+                "(the words of {cut} line(s) above are cut short - {})",
                 rigger_conductor::prompt_surface::RECORD_RECOVERY
             ),
         });
