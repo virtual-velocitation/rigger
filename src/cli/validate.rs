@@ -1770,10 +1770,10 @@ mod tests {
 
     // NOTE: `order_signatures` itself (the pure running-max-revision detector) and its own
     // boundary tests - including the duplicate-revision case - now live in
-    // `src/watch.rs`'s own test module: it moved there (spec 69 u69c2 consolidation) to be the
-    // ONE shared implementation `rigger watch`'s store-integrity signal also calls, rather
-    // than a second parallel reimplementation. Only the advisory FORMATTING below (unique to
-    // `rigger validate`) still belongs to this file.
+    // `crates/rigger-domain/src/watch.rs`'s own test module: it moved there (spec 69 u69c2
+    // consolidation) to be the ONE shared implementation `rigger watch`'s store-integrity signal
+    // also calls, rather than a second parallel reimplementation. Only the advisory FORMATTING
+    // below (unique to `rigger validate`) still belongs to this file.
 
     /// The advisory names the stream, the out-of-order row count, the affected position
     /// range, and the doc location the repair procedure lives at - an operator reading

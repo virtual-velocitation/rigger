@@ -8,11 +8,11 @@
 /// (`criterion_block_boundary`) - continuation lines, including a nested sub-bullet, have
 /// their leading indentation stripped and are joined onto the first line with single spaces
 /// (spec 80's JOINING RULE). This is load-bearing: `resolve_served_criterion`
-/// (src/conductor/planning.rs) canonicalizes every proposal's coverage to exactly this text, so a
-/// criterion's continuation lines - most commonly an OWNS/exclusion sentence, per this
-/// repo's own Done-when convention - must survive extraction whole or every downstream
-/// consumer (unit titles, the grounding query, `UnitStarted.spec_criterion`, plan-critique's
-/// own prompt) silently serves the truncated stub instead.
+/// (crates/rigger-conductor/src/conductor/planning.rs) canonicalizes every proposal's coverage to
+/// exactly this text, so a criterion's continuation lines - most commonly an OWNS/exclusion
+/// sentence, per this repo's own Done-when convention - must survive extraction whole or every
+/// downstream consumer (unit titles, the grounding query, `UnitStarted.spec_criterion`,
+/// plan-critique's own prompt) silently serves the truncated stub instead.
 pub fn extract_criteria(text: &str) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
@@ -1346,7 +1346,7 @@ mod tests {
     // Spec 80 (unit c1): the JOINING RULE - a checkbox item's text runs from its marker to
     // the start of the next checkbox item, a blank line, or a heading line, whichever comes
     // first; continuation lines (including nested sub-bullets) have leading indentation
-    // stripped and are joined with single spaces. Pinned at the src/spec.rs seam.
+    // stripped and are joined with single spaces. Pinned at this module's seam.
     // -----------------------------------------------------------------------------------
 
     crate::test_cases! {

@@ -12168,15 +12168,12 @@ fn branch_gc_fences_reclaim_behind_an_in_flight_straggler_spawn_and_reclaims_onc
 fn gc_integrated_branches_logged_prints_kept_evidence_for_an_in_flight_straggler_spawn() {
     // Spec 83, criterion 1 (THE FENCE) Design text: "each sweep decision is
     // attributable from the log with its evidence" - this governs `gc_integrated_
-    // branches` too. Drives `gc_integrated_branches_logged` directly (the DI seam),
+    // branches` too. Drives `gc_integrated_branches` directly, on a log of its own,
     // bypassing the public `run()` resume path entirely, so nothing else on that path
     // can mask this authority's OWN evidence text. Round-2 addition:
     // `branch_gc_fences_reclaim_behind_an_in_flight_
     // straggler_spawn_and_reclaims_once_it_answers` above only pins WHETHER the branch
-    // survives, never the log text, so a flipped log condition (caught live as mutant
-    // `src/conductor.rs:6984:24: delete ! in gc_integrated_branches_logged`, TIMEOUT on an
-    // unrelated `cargo tree` package-cache lock contention, not a real kill) passed it
-    // undetected.
+    // survives, never the log text, so a flipped log condition passed it undetected.
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
     commit_on_unit_branch(&repo_path, "fenced", "fenced.rs", "fn fenced() {}\n");
@@ -12200,7 +12197,7 @@ fn gc_integrated_branches_logged_prints_removing_evidence_for_a_terminal_spawns_
     // condition that prints on the WRONG arm still passes the "kept" test above (an
     // in-flight spawn never reaches this arm at all - `permits_reclaim()` is false),
     // so this pins the REMOVING arm specifically, closing the exact gap the live
-    // TIMEOUT mutant at `gc_integrated_branches_logged`'s log-condition line exposed.
+    // TIMEOUT mutant at `gc_integrated_branches`'s log-condition line exposed.
     //
     // Round 3 fix for `sdet-u83c1r2-removing-evidence-repeats-forever-after-real-
     // removal` (UPHELD): the "removing" line is gated on the worktree still being

@@ -8,8 +8,9 @@
 //! exec chain (`nice` -> `setpriv` -> `unshare` -> `timeout` -> `prlimit` -> the binary) and lands
 //! in that binary's own ambient process environment - with the test setting nothing itself. This
 //! file is itself one of "every test binary" the runner promises to cover, so it can observe its
-//! own environment directly, the same way `src/worktree.rs`'s and `src/conductor.rs`'s ~43
-//! `git commit` sites (which set no identity of their own) actually do.
+//! own environment directly, the same way `crates/rigger-worktree/src/worktree.rs`'s and
+//! `crates/rigger-conductor/src/conductor/tests.rs`'s ~43 `git commit` sites (which set no identity
+//! of their own) actually do.
 
 use crate::common;
 

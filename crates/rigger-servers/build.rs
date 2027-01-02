@@ -12,7 +12,7 @@ use std::process::Command;
 #[path = "build/console_wasm.rs"]
 mod console_wasm;
 
-/// The target `src/dash.rs` embeds and serves at `/console/core.wasm`.
+/// The target `crates/rigger-servers/src/dash.rs` embeds and serves at `/console/core.wasm`.
 const CONSOLE_WASM_TARGET: &str = "wasm32-unknown-unknown";
 
 fn main() {
@@ -24,15 +24,16 @@ fn main() {
 }
 
 /// Spec 93 criterion 3, THE BUILD EMBEDS IT: cross-compile `crates/rigger-console-wasm` for
-/// `wasm32-unknown-unknown` and hand `src/dash.rs` a path it can `include_bytes!`.
+/// `wasm32-unknown-unknown` and hand `crates/rigger-servers/src/dash.rs` a path it can
+/// `include_bytes!`.
 ///
-/// Only runs when the outer compile actually needs the artifact: `src/dash.rs` (the sole
-/// consumer) compiles under exactly `any(feature = "store", not(feature = "core"))` -
-/// `src/lib.rs`'s own gate - so this mirrors that SAME predicate via the `CARGO_FEATURE_*`
-/// env vars Cargo hands every build script. The pure `--no-default-features --features
-/// core` lane therefore never triggers the nested cross-compile and never needs the target
-/// installed (CONSTRAINTS WALK, spec 93: "Core lane natively - builds and its tests run on
-/// the host; the wasm artifact is only ever produced by the nested build").
+/// Only runs when the outer compile actually needs the artifact:
+/// `crates/rigger-servers/src/dash.rs` (the sole consumer) compiles under exactly `any(feature =
+/// "store", not(feature = "core"))` - `src/lib.rs`'s own gate - so this mirrors that SAME predicate
+/// via the `CARGO_FEATURE_*` env vars Cargo hands every build script. The pure
+/// `--no-default-features --features core` lane therefore never triggers the nested cross-compile
+/// and never needs the target installed (CONSTRAINTS WALK, spec 93: "Core lane natively - builds
+/// and its tests run on the host; the wasm artifact is only ever produced by the nested build").
 fn build_console_core_wasm() {
     let needs_wasm =
         env::var("CARGO_FEATURE_STORE").is_ok() || env::var("CARGO_FEATURE_CORE").is_err();

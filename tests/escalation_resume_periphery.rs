@@ -156,9 +156,9 @@ fn a_legacy_shaped_unit_resumed_event_missing_both_optional_fields_survives_a_re
 /// line for a resumed unit - the ONE case `main.rs`'s own
 /// `status_and_dashboard_render_the_same_current_blocker_lines` test never added, and the
 /// SAME real-store-round-trip gap `tests/cause_wire_periphery.rs` closed for the cause
-/// wire criterion before it. `src/dash.rs` is untouched by this unit's diff; this proves
-/// its generic `blocker::Kind` match (via `kind_tag()`/`full_line()`, never a per-variant
-/// `match`) actually carries the new variant through, rather than merely compiling.
+/// wire criterion before it. `crates/rigger-servers/src/dash.rs` is untouched by this unit's diff;
+/// this proves its generic `blocker::Kind` match (via `kind_tag()`/`full_line()`, never a
+/// per-variant `match`) actually carries the new variant through, rather than merely compiling.
 #[test]
 fn status_and_the_dashboards_build_state_render_the_same_resumed_line_through_a_real_store_round_trip(
 ) {

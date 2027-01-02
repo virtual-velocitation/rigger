@@ -1,13 +1,13 @@
 //! Periphery (real-git, real-subprocess-gate) proof for spec 103, criterion 7 (POST-MERGE
 //! GATES RUN ON THE LANDED TREE): "the post-merge re-gate runs in a clean worktree of the
 //! landed sha, so an UNTRACKED OR MODIFIED file in the operator's working directory cannot
-//! change a verdict". `RunCtx::integrate_and_emit` (src/conductor.rs) now checks the merged
-//! tree out into its own throwaway `rigger-postmerge-<unit>-<attempt>` worktree instead of
-//! running the re-gate directly in `self.deps.repo`.
+//! change a verdict". `RunCtx::integrate_and_emit` (crates/rigger-conductor/src/conductor.rs) now
+//! checks the merged tree out into its own throwaway `rigger-postmerge-<unit>-<attempt>` worktree
+//! instead of running the re-gate directly in `self.deps.repo`.
 //!
 //! WHAT THE EXISTING COVERAGE PROVES, AND WHAT IT DOES NOT.
 //!
-//! The implementer's own `mod tests` entry in src/conductor.rs,
+//! The implementer's own `mod tests` entry in crates/rigger-conductor/src/conductor/tests.rs,
 //! `the_post_merge_re_gate_runs_in_its_own_scratch_worktree_never_the_repo`, drives the same
 //! real production boundary this file does (a real `conductor::run()` call, a real git repo, a
 //! real `gate::ExecRunner` subprocess) and proves the UNTRACKED half of the criterion: a brand

@@ -11,9 +11,9 @@
 //! reaches and ends a real process this test holds no `Child` handle to (exactly the shape every
 //! converted call site uses it in), and - closing a gap a `sleep`-only fixture cannot see - that
 //! termination is genuinely SIGKILL rather than a SIGTERM that merely happens to also end a
-//! non-trapping target, mirroring the identical proof `src/reap.rs`'s own periphery suites
-//! (`tests/spawn_scratch_reap_authorized_root_periphery.rs` and its sibling) already run for
-//! the production reaper's SIGKILL escalation stage.
+//! non-trapping target, mirroring the identical proof `crates/rigger-os/src/reap.rs`'s own
+//! periphery suites (`tests/spawn_scratch_reap_authorized_root_periphery.rs` and its sibling)
+//! already run for the production reaper's SIGKILL escalation stage.
 
 use crate::common;
 
@@ -179,8 +179,8 @@ fn a_dropped_owned_pid_whose_start_time_moved_leaves_its_process_running() {
 
 #[test]
 fn is_alive_is_false_for_a_pid_that_was_never_a_real_process() {
-    // Mirrors `send_signal`'s own liveness twin in `src/reap.rs`: a bogus pid answers
-    // `false`, never errors or panics.
+    // Mirrors `send_signal`'s own liveness twin in `crates/rigger-os/src/reap.rs`: a bogus pid
+    // answers `false`, never errors or panics.
     assert!(!common::is_alive(u32::MAX));
 }
 

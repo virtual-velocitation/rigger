@@ -7,20 +7,20 @@
 //! can prove.
 //!
 //! WHY THIS FILE, DISTINCT FROM THE IMPLEMENTER'S OWN TESTS. `crates/rigger-agent-host/src/driver/claude_code.rs`'s
-//! own `mod tests`, and `src/progress.rs`'s / `src/progress_store.rs`'s own `mod tests`,
-//! prove `Driver::launch`, `build_args`, `SpawnLaunched::to_stamped_event` and
-//! `progress_store::record_launch` IN PROCESS - every one of them against
-//! `Store::open(":memory:")`, a store that lives and dies with the single test function
-//! that opened it, and every one of them constructing `Driver` with BOTH `bin` and
+//! own `mod tests`, and `crates/rigger-domain/src/progress.rs`'s /
+//! `crates/rigger-persistence/src/progress_store.rs`'s own `mod tests`, prove `Driver::launch`,
+//! `build_args`, `SpawnLaunched::to_stamped_event` and `progress_store::record_launch` IN PROCESS -
+//! every one of them against `Store::open(":memory:")`, a store that lives and dies with the single
+//! test function that opened it, and every one of them constructing `Driver` with BOTH `bin` and
 //! `rigger_bin` set to a real, non-empty value. Three things follow from that which no
 //! implementer test proves:
 //!
 //! 1. THE ROUND-TRIP + BACK-COMPAT the new `SpawnLaunched` serialized form needs (this
-//!    unit's diff adds a fresh `TYPE_SPAWN_LAUNCHED` event type). `src/progress.rs`'s own
-//!    module doc names the record's reason to exist: "a fresh process can always tell
-//!    whether a spawn's latest launch ever actually started, from the log alone" - and
-//!    spec 104's own CONSTRAINTS WALK: "Cold start - the log and the progress store are
-//!    the only state." No implementer test opens a SECOND `Store` instance against the
+//!    unit's diff adds a fresh `TYPE_SPAWN_LAUNCHED` event type).
+//!    `crates/rigger-domain/src/progress.rs`'s own module doc names the record's reason to exist:
+//!    "a fresh process can always tell whether a spawn's latest launch ever actually started, from
+//!    the log alone" - and spec 104's own CONSTRAINTS WALK: "Cold start - the log and the progress
+//!    store are the only state." No implementer test opens a SECOND `Store` instance against the
 //!    SAME on-disk file after the first is dropped, so none proves that property; and none
 //!    proves the JSON shape itself tolerates a field arriving late or a field the reader
 //!    has never heard of, the two compatibility directions the type's own

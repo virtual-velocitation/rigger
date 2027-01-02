@@ -9,8 +9,8 @@
 //! driver; `a_run_relaunched_beside_an_unfinished_planner_starts_its_proposals_once_it_has_landed`
 //! here relaunches the compiled binary on the log a real driver and its planner's `rigger emit` left.
 //!
-//! `src/conductor.rs`'s own `mod tests` proves both rules in one process, over a hand-built
-//! config, a stub driver and an in-memory store:
+//! `crates/rigger-conductor/src/conductor/tests.rs`'s own `mod tests` proves both rules in one
+//! process, over a hand-built config, a stub driver and an in-memory store:
 //!   - `a_stage_needing_the_fan_out_template_becomes_ready_once_every_criterion_unit_integrates`
 //!     drives the `run()` wiring for rule 1's happy path;
 //!   - `a_downstream_stage_needing_the_fan_out_template_stays_unready_until_every_member_integrates`

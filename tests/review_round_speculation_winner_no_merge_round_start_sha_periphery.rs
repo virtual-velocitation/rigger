@@ -1,13 +1,14 @@
 //! Periphery (real public API, real git, cross-module) test for spec 103 criterion 6's
 //! ROUND 4 fix (diff base `db13597`, commit `0d8d43b`,
 //! `adv-u103c6-r4-speculation-winner-sha-not-round-start`): `emit_speculation_winner_status`
-//! (`src/conductor/speculation.rs`) stamps the speculation winner's DEFERRED `reviewed#{lane}`
-//! event with `review.round_start_sha` - `review_unit`'s own log-derived round-start sha, carried
-//! on `ReviewOutcome` - in place of a live `worktree::head_sha_of(dir)` read taken AFTER the
-//! caller's exhaustive gate run (and, on the merge path, after `integrate_and_emit`).
+//! (`crates/rigger-conductor/src/conductor/speculation.rs`) stamps the speculation winner's
+//! DEFERRED `reviewed#{lane}` event with `review.round_start_sha` - `review_unit`'s own log-derived
+//! round-start sha, carried on `ReviewOutcome` - in place of a live `worktree::head_sha_of(dir)`
+//! read taken AFTER the caller's exhaustive gate run (and, on the merge path, after
+//! `integrate_and_emit`).
 //!
 //! WHAT THE IMPLEMENTER'S OWN NEW TEST ALREADY COVERS (not re-proven here):
-//! `src/conductor.rs`'s
+//! `crates/rigger-conductor/src/conductor/tests.rs`'s
 //! `speculation_winner_reviewed_sha_stays_the_round_start_sha_across_a_post_review_regen_commit_and_integrate`
 //! drives this fix end to end for the `on_pass: merge` call site of
 //! `emit_speculation_winner_status` (`run_speculation` phase B, the winner-integrates arm) -

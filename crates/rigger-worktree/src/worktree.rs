@@ -2466,8 +2466,8 @@ pub fn sweep_terminal_logged(
         }
         // A HALT NEVER DISCARDS A TREE (spec 89, criterion 1), the ordering contract
         // between this sweep and `run_single_stage`'s halted-commit recovery
-        // (src/conductor.rs): that recovery captures a prior incarnation's abandoned
-        // edit as its own `wip` commit the instant a unit's worktree is adopted, but
+        // (crates/rigger-conductor/src/conductor.rs): that recovery captures a prior incarnation's
+        // abandoned edit as its own `wip` commit the instant a unit's worktree is adopted, but
         // `rigger run` (`run_cli`) runs THIS sweep strictly BEFORE it ever gets that
         // chance. A candidate that still carries uncommitted changes - an in-progress
         // merge or a real content conflict included, since either always leaves the
@@ -3577,8 +3577,9 @@ fn admin_dirs(repo: &str) -> Result<Option<(std::path::PathBuf, Vec<std::path::P
 /// item's tree made, its sweeps) ends before `conductor::run`, whose mutations spell the tree, so
 /// the two spellings never mutate at once. Two DIFFERENT repositories simply get two different
 /// map entries and never contend on each other's lock. Mirrors the existing
-/// `static TMP_NONCE: AtomicU64` synchronization primitive in `src/registry.rs` - an
-/// internal concurrency detail, not an injected dependency.
+/// `static TMP_NONCE: AtomicU64` synchronization primitive in
+/// `crates/rigger-persistence/src/registry.rs` - an internal concurrency detail, not an injected
+/// dependency.
 fn repo_admin_lock(repo: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
@@ -11953,11 +11954,11 @@ mod tests {
         // restored from an older snapshot (or this project's very first `rigger run`) whose
         // event log has not yet caught up to a worktree already sitting on disk. The
         // halted-commit recovery that would turn this dirt into a durable `wip` commit lives
-        // in `run_single_stage` (src/conductor.rs), which `rigger run` reaches strictly AFTER
-        // this sweep (`run_cli`) - so sweeping a dirty candidate here, before that recovery
-        // ever runs, discards the tree outright rather than merely deferring its capture.
-        // `SpawnFence::NoSpawn` alone (the back-compat test just above) must keep sweeping a
-        // CLEAN worktree in this shape exactly as before; only DIRTY content changes the
+        // in `run_single_stage` (crates/rigger-conductor/src/conductor.rs), which `rigger run`
+        // reaches strictly AFTER this sweep (`run_cli`) - so sweeping a dirty candidate here,
+        // before that recovery ever runs, discards the tree outright rather than merely deferring
+        // its capture. `SpawnFence::NoSpawn` alone (the back-compat test just above) must keep
+        // sweeping a CLEAN worktree in this shape exactly as before; only DIRTY content changes the
         // outcome, regardless of the fence - PROVIDED the branch is one `declared_units`
         // names (round 3 fix,
         // `step_start_sweep_spares_a_live_units_empty_diff_worktree_but_reclaims_a_dead_

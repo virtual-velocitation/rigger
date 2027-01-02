@@ -7,8 +7,8 @@
 //! reached `UnitIntegrated` (`commit: ""`) without ever re-running the merged tree's gates.
 //!
 //! WHAT THE IMPLEMENTER'S OWN TEST ALREADY COVERS (not re-proven here).
-//! `src/conductor.rs`'s own `mod tests` proves the NEW fold and lookup
-//! (`landings_from_log`/`RunCtx::landed`/`RunCtx::landed_sha_for`) drive the fixed entry-level
+//! `crates/rigger-conductor/src/conductor/tests.rs`'s own `mod tests` proves the NEW fold and
+//! lookup (`landings_from_log`/`RunCtx::landed`) drive the fixed entry-level
 //! fast path for ONE shape: a single `run()` call against a store HAND-SEEDED with the exact
 //! four events a real prior window would have left (`UnitStarted`, `verified`, `reviewed`,
 //! `integrate-landed` carrying the new `pre_merge` evidence field) - proving that IF the log
@@ -147,8 +147,8 @@ impl EventStore for FailAfterContaining<'_> {
 
 /// The `GateVerdict` `events` records for the POST-MERGE re-gate specifically, whether the gate
 /// ran or replayed a prior green as a cache-hit. The post-merge replay key
-/// (`src/conductor.rs::postmerge_gate_verdict_key`, private to that module) is
-/// `{unit}/postmerge-gate:{gate}#{attempt}` per its own doc comment - reproduced here by
+/// (`gate_key` of `GateKey::PostMergeVerdict`, private to the conductor) is
+/// `{unit}/postmerge-gate:{gate}#{attempt}` - reproduced here by
 /// literal format string rather than imported, exactly as `unit_branch` is above.
 fn postmerge_gate_verdict<'a>(
     events: &'a [Event],
@@ -319,9 +319,9 @@ fn a_pre_fix_landed_row_missing_pre_merge_keeps_the_old_true_no_op_resume_behavi
     let branch = unit_branch("unit-a");
 
     // A prior window's real committed work, on the unit's own durable branch - mirrors
-    // `src/conductor.rs::tests::commit_on_unit_branch` via plain git (no crate-internal
-    // `Worktree` needed): `git worktree add` a throwaway checkout of a fresh branch, commit,
-    // then remove the checkout - the branch ref survives as the durable checkpoint.
+    // `crates/rigger-conductor/src/conductor/tests.rs::commit_on_unit_branch` via plain git
+    // (no crate-internal `Worktree` needed): `git worktree add` a throwaway checkout of a fresh
+    // branch, commit, then remove the checkout - the branch ref survives as the durable checkpoint.
     let seed_wt = tempfile::tempdir().unwrap();
     let seed_dir = seed_wt.path().to_str().unwrap().to_string();
     let out = run_git(
@@ -359,7 +359,8 @@ fn a_pre_fix_landed_row_missing_pre_merge_keeps_the_old_true_no_op_resume_behavi
     // A leading `RunStarted` (spec 06, unit 1: run scoping) is required for the conductor to
     // ADOPT this run and fold everything below as ITS OWN prior-window resume state, rather
     // than minting a fresh run that leaves a bare hand-seeded log behind the run-scope
-    // boundary - mirrors `src/conductor.rs::tests::seed_events_in_run` (private to that
+    // boundary - mirrors
+    // `crates/rigger-conductor/src/conductor/tests.rs::seed_events_in_run` (private to that
     // module), the exact technique the implementer's own sibling test relies on.
     for ev in [
         Event::new(

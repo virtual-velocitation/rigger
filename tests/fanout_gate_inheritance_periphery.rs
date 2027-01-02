@@ -3,28 +3,29 @@
 //! the template's gate list; a `gates` field on a proposal is accepted for compatibility and
 //! UNIONED in, so a proposal can add a gate but never remove one.
 //!
-//! WHY THIS FILE, DISTINCT FROM THE IMPLEMENTER'S OWN TESTS. `src/conductor.rs`'s own `mod
-//! tests` (`harvest_proposed_gates_every_case_with_the_templates_list_unioned`,
+//! WHY THIS FILE, DISTINCT FROM THE IMPLEMENTER'S OWN TESTS.
+//! `crates/rigger-conductor/src/conductor/tests.rs`'s own `mod tests`
+//! (`harvest_proposed_gates_every_case_with_the_templates_list_unioned`,
 //! `harvest_proposed_gate_inheritance_survives_a_resumed_window`,
-//! `plan_protocol_tells_the_planner_gates_come_from_the_template`) already prove the pure
-//! fold arithmetic - that `stages[id].gates` ends up holding the right `Vec<String>` - over
-//! a hand-built `stages` map, a `Stub` driver that never runs a real command, and a
-//! `deps.repo: String::new()` that never merges anything real. None of them close the
-//! periphery gap the spec's own Goal paragraph names as the actual production defect: a
-//! unit whose `st.gates` was wrongly empty went "green to verified within a minute of its
-//! SDET result" with `verified_evidence` `{}` - NO gate command ever ran, NO `GateVerdict`
-//! was ever recorded, and NOTHING in a hand-built-map unit test can prove a REAL gate
-//! command actually executes (or does not) as a result of this fold's output. That is a
-//! genuine process-boundary fact: whether `st.gates` is empty or not determines whether the
-//! unit's real remediation loop (`src/conductor.rs`, the gate-running loop below
-//! `harvest_proposed`) invokes a real `Gate::run` command via `gate::ExecRunner` at all, and
-//! `verified_evidence` (`src/conductor.rs:10935`) mechanically mirrors `st.gates` into the
-//! ledger's per-unit `evidence["verified"]` - the exact field the spec's Goal cites as `{}`.
+//! `plan_protocol_tells_the_planner_gates_come_from_the_template`) already prove the pure fold
+//! arithmetic - that `stages[id].gates` ends up holding the right `Vec<String>` - over a hand-built
+//! `stages` map, a `Stub` driver that never runs a real command, and a `deps.repo: String::new()`
+//! that never merges anything real. None of them close the periphery gap the spec's own Goal
+//! paragraph names as the actual production defect: a unit whose `st.gates` was wrongly empty went
+//! "green to verified within a minute of its SDET result" with `verified_evidence` `{}` - NO gate
+//! command ever ran, NO `GateVerdict` was ever recorded, and NOTHING in a hand-built-map unit test
+//! can prove a REAL gate command actually executes (or does not) as a result of this fold's output.
+//! That is a genuine process-boundary fact: whether `st.gates` is empty or not determines whether
+//! the unit's real remediation loop (`crates/rigger-conductor/src/conductor.rs`, the gate-running
+//! loop below `harvest_proposed`) invokes a real `Gate::run` command via `gate::ExecRunner` at all,
+//! and `verified_evidence` (`crates/rigger-conductor/src/conductor.rs`) mechanically mirrors
+//! `st.gates` into the ledger's per-unit `evidence["verified"]` - the exact field the spec's Goal
+//! cites as `{}`.
 //!
 //! Mechanical surface probes (new/changed pub API, trait impl, CLI flag, event type,
 //! cross-module call) over this unit's diff all return EMPTY: `template_shape`,
 //! `union_gates` and the modified `harvest_proposed` body are non-pub items entirely local
-//! to `src/conductor.rs`, called only from within that same module. But this codebase's own
+//! to the conductor module, called only from within it. But this codebase's own
 //! established convention for exactly this class of change - a private conductor fold whose
 //! effect is only observable through real execution - is `tests/fanout_template_needs_and_
 //! stage_retries_periphery.rs` (spec 91, the sibling fix to this same `harvest_proposed`
@@ -159,8 +160,8 @@ rigger::test_cases! {
     /// real git repo (so the unit's `on_pass: merge` genuinely merges), then reads the fix's
     /// effect off the same public field the spec's Goal paragraph names as the symptom:
     /// `Unit::evidence["verified"]`, mechanically mirroring `st.gates`
-    /// (`verified_evidence`, `src/conductor.rs:10935`) - `{}` before this fix (RED: `gates:
-    /// u.gates` with `u.gates` empty), `"gates passed: ok"` after it.
+    /// (`verified_evidence`, `crates/rigger-conductor/src/conductor.rs`) - `{}` before this fix
+    /// (RED: `gates: u.gates` with `u.gates` empty), `"gates passed: ok"` after it.
     a_gateless_supersede_of_a_fanout_baseline_still_runs_the_templates_gate_for_real:
         proposal_integrates_verified_by(&[&[]], "proposed a refinement", "gates passed: ok");
     /// GATE INHERITANCE's union half: a proposal that DOES name its own gate gets it unioned

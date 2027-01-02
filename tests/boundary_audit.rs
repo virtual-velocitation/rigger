@@ -17,8 +17,8 @@
 //!    graph opener the audit names: a new site fails the suite until it is listed, and a listed
 //!    site that vanished fails it until it is deleted. An appender that holds the stream by
 //!    reference is reached through its graph open instead: the MCP server's emit
-//!    (`crates/rigger-servers/src/mcpserver.rs:449`), handed `conductor::STREAM` at
-//!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
+//!    (`append_emit` in `crates/rigger-servers/src/mcpserver.rs`), handed `conductor::STREAM` by
+//!    `cmd_mcp`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
 //!    whose code names `scratch_root_of` (a call, a value or a `use`), which only its home in
@@ -870,8 +870,8 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 /// read to its matching `)`, holds `STREAM` right after a [`STREAM_MODULES`] segment
 /// (`run::STREAM`, `conductor::STREAM`) or a bare `STREAM` in a file that imports it from one of
 /// them. An appender that holds the stream by reference is no entry: the MCP server's emit
-/// (`crates/rigger-servers/src/mcpserver.rs:449`), handed `conductor::STREAM` at
-/// `src/cli/dashboard.rs:852`, is reached through its graph open, `src/cli/dashboard.rs:cmd_mcp`
+/// (`append_emit` in `crates/rigger-servers/src/mcpserver.rs`), handed `conductor::STREAM` by
+/// `cmd_mcp`, is reached through its graph open, `src/cli/dashboard.rs:cmd_mcp`
 /// in [`GRAPH_OPENS`]. Spec 124's THE APPENDER AUDIT names the store each one's call reaches.
 const PROJECT_STREAM_APPENDS: &[&str] = &[
     "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
