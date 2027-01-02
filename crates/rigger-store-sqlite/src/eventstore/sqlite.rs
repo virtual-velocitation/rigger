@@ -427,6 +427,21 @@ impl Store {
             .map_err(be)
     }
 
+    /// Whether the log holds the event of this id at this position, or held it until `rigger reset --runs` moved
+    /// it: the log has issued that position, and no event stands there. Another event there is another log's, as
+    /// a log that has not come so far is.
+    pub fn has_held_event(&self, place: &Place) -> Result<bool, Error> {
+        if self.holds_event(place)? {
+            return Ok(true);
+        }
+        let conn = self.conn.lock().unwrap();
+        let another = "SELECT EXISTS(SELECT 1 FROM events WHERE position = ?1)";
+        let is_another: bool = conn
+            .query_row(another, params![place.0 as i64], |r| r.get(0))
+            .map_err(be)?;
+        Ok(!is_another && head_of(&conn)?.is_some_and(|head| head >= place.0))
+    }
+
     /// Whether any stream whose name starts with `prefix` holds an event. An EXACT
     /// prefix comparison (`substr(stream, 1, length(prefix)) = prefix`), never a `LIKE`
     /// pattern, so a prefix carrying SQL wildcards (`_` / `%` - e.g. a project namespace

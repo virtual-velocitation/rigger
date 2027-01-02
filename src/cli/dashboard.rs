@@ -7,7 +7,7 @@ use rigger::messages::{notice, Conversation, HostPush, Sought};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
-use rigger_domain::review::{Meetings, MetOn, PieceMeetings};
+use rigger_domain::review::{last_spoken_in, Meetings, MetOn, Opened, PieceMeetings};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_domain::run::read::HeldRun;
@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
 /// and its production default. The crate's own integration test sets the env small so the
@@ -920,7 +920,8 @@ impl HeldMeetings {
     }
 
     /// Whether what is held was read of `log`: it holds the last event read of each stream where that stood
-    /// ([`Store::holds_event`]), and so each before it. It reads no event.
+    /// ([`Store::holds_event`]), and so each before it, or held it until a reset moved it, where one moves its
+    /// type ([`Store::has_held_event`]). It reads no event.
     fn is_of(&self, log: &Store) -> Result<bool, rigger::eventstore::Error> {
         let of_the_meetings = self.meetings.last().chain(self.runs.last());
         for last in self.messages.last().into_iter().chain(of_the_meetings) {
@@ -928,7 +929,8 @@ impl HeldMeetings {
                 return Ok(false);
             }
         }
-        Ok(true)
+        let moved = self.runs.last_moved();
+        moved.map_or(Ok(true), |last| log.has_held_event(last))
     }
 }
 
@@ -946,10 +948,12 @@ fn read_meetings(
     Ok(())
 }
 
-/// Every meeting held on a spec of the project at `root` (spec 236) and on a piece of each clone's newest run
-/// (spec 239), whichever clone's, open at the one `on` names and as they stood at the place `at` of the log,
-/// where either is given ([`read_meetings`], and [`PieceMeetings::read`] with the decisions that read, none
-/// twice), of the log at `events_db`. An absent log holds none ([`HeldMeetings::store_at`]).
+/// Every meeting held on a spec of the project at `root` (spec 236) and on a piece of any run on record (spec
+/// 239), whichever clone's, as they stood at the place `at` of the log, where one is given ([`read_meetings`],
+/// and [`PieceMeetings::read`] with the decisions that read, none twice), and open at the one `on` names, or else
+/// the one last spoken in, of the log at `events_db`. A run that no longer stands is read whole, as
+/// [`dash_read_opened_run`] reads it, as its meeting is opened ([`PieceMeetings::open`]). An absent log holds none
+/// ([`HeldMeetings::store_at`]).
 fn dash_read_room(
     events_db: &str,
     identity: &str,
@@ -959,16 +963,43 @@ fn dash_read_room(
     at: Option<Position>,
 ) -> Result<dash::RoomView, Box<dyn std::error::Error>> {
     let Some(backend) = held.store_at(events_db)? else {
-        return Ok(dash::RoomView::of(&[], &[], on));
+        return Ok(dash::RoomView::of(&[], &[], None));
     };
     read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
+    let HeldMeetings { meetings, runs, .. } = held;
+    let heard = meetings.heard();
     let project = Namespaced::new(backend.as_ref(), identity);
-    let (specs, heard) = (held.meetings.shown(), held.meetings.heard());
-    let runs = held.runs.read(&project, heard, clone_is_gone)?;
-    Ok(match at {
-        None => dash::RoomView::of(specs, runs, on),
-        Some(at) => dash::RoomView::of(&held.meetings.at(at), &held.runs.at(heard, at), on),
-    })
+    runs.read(&project, heard, clone_is_gone)?;
+    let then = at.map(|at| (meetings.at(at), runs.at(heard, at)));
+    let (specs_then, runs_then) = then.unzip();
+    let specs = specs_then.as_deref().unwrap_or(meetings.shown());
+    let of_runs = runs_then.as_deref().unwrap_or(runs.shown());
+    let on = on.cloned().or_else(|| last_spoken_in(specs, of_runs));
+    let whole = |id: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let Some(run) = dash_read_opened_run(events_db, identity, id)? else {
+            return Ok(Default::default());
+        };
+        let unread = match run.may_hold_more() {
+            Archive::Unreadable { reason } => Some(reason.clone()),
+            Archive::Read | Archive::Absent => None,
+        };
+        Ok((run.events, unread))
+    };
+    let opened = match on {
+        None => None,
+        Some(on @ MetOn::Spec { .. }) => {
+            let meeting = specs.iter().find(|one| one.on == on).cloned();
+            let unread = None;
+            Some(Opened {
+                on,
+                meeting,
+                unread,
+            })
+        }
+        Some(on) => Some(runs.open(&on, heard, at, Instant::now(), whole)?),
+    };
+    let of_runs = runs_then.as_deref().unwrap_or(runs.shown());
+    Ok(dash::RoomView::of(specs, of_runs, opened))
 }
 
 /// The page `sought` of what the agents and orchestrators of the project at `root` said to each other (spec

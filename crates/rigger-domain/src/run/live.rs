@@ -1,8 +1,8 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
 //! own, the runs that are live, the files one is at work on (spec 216), what one makes its clone listen
 //! to (spec 223), where one meets another in a file (spec 222), the piece an agent works on and what it
-//! listens to there (spec 225), the runs that stand (spec 239) and those that ended, each a pure fold of
-//! the run stream and each answered here alone.
+//! listens to there (spec 225), every run on record with whether it stands (spec 239) and the runs that
+//! ended, each a pure fold of the run stream and each answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
@@ -333,31 +333,66 @@ pub(super) fn standing_starts(events: &[Event], gone: impl Fn(&str, &str) -> boo
     starts
 }
 
-/// THE RUNS THAT STAND ([`standing_starts`]), by `starts`, every start on the record: what each started with,
-/// beside its first start, in the order of those. One driven on from its record starts again under its id.
-pub(crate) fn standing_runs(
-    starts: &[Event],
-    gone: impl Fn(&str, &str) -> bool,
-) -> Vec<(RunStarted, Event)> {
-    let standing = standing_starts(starts, gone).into_iter();
-    let mut standing: BTreeSet<String> = standing.filter_map(started_run).collect();
-    let first = |start: &Event| {
-        let started = start.decode::<RunStarted>()?;
-        let is_first = standing.remove(&started.run);
-        is_first.then(|| (started, start.clone()))
-    };
-    starts.iter().filter_map(first).collect()
+/// One run on record ([`runs_on_record`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OnRecord {
+    pub(crate) started: RunStarted,
+    /// Its first start: one driven on from its record starts again under its id.
+    pub(crate) start: Event,
+    /// Where the start that ended it stands, `None` while none has.
+    pub(crate) followed: Option<Position>,
+    /// Whether its clone is gone today; never said of a start that names no clone.
+    pub(crate) is_gone: bool,
 }
 
-/// The starts no later start ends, in log order: a start ends the run before it of its own clone, and
-/// one that names no clone, as the newest run on the record always has.
+impl OnRecord {
+    /// Whether it stood once what was recorded at `at` was, as [`standing_starts`] has it: no start had ended it by
+    /// then, and its clone is there today.
+    pub(crate) fn stood_at(&self, at: Position) -> bool {
+        !self.is_gone && self.followed.is_none_or(|by| by > at)
+    }
+}
+
+/// EVERY RUN ON RECORD, by its starts among `events`, in the order of its first, a clone `gone` asked by its path
+/// and host. A start that does not decode ends a run as any does and begins none here.
+pub(crate) fn runs_on_record(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<OnRecord> {
+    let mut runs: Vec<OnRecord> = Vec::new();
+    for start in events.iter().filter(|e| e.type_ == TYPE_RUN_STARTED) {
+        let started = start.decode::<RunStarted>();
+        let mut is_again = false;
+        for run in &mut runs {
+            if started.as_ref().is_some_and(|it| it.run == run.started.run) {
+                (run.followed, is_again) = (None, true);
+            } else if run.followed.is_none() && ends(start, &run.start) {
+                run.followed = Some(start.position);
+            }
+        }
+        if let Some(started) = started.filter(|_| !is_again) {
+            runs.push(OnRecord {
+                started,
+                start: start.clone(),
+                followed: None,
+                is_gone: clone_of(start).is_some_and(|(path, host)| gone(path, host)),
+            });
+        }
+    }
+    runs
+}
+
+/// The starts no later start ends ([`ends`]), in log order.
 fn last_starts(events: &[Event]) -> Vec<&Event> {
     let mut last: Vec<&Event> = Vec::new();
     for start in events.iter().filter(|e| e.type_ == TYPE_RUN_STARTED) {
-        last.retain(|one| clone_of(one).is_some_and(|clone| clone_of(start) != Some(clone)));
+        last.retain(|one| !ends(start, one));
         last.push(start);
     }
     last
+}
+
+/// Whether `start` ends the run that `one`, a start before it, began: one of its own clone, or one that names no
+/// clone, as the newest run on the record always has.
+fn ends(start: &Event, one: &Event) -> bool {
+    clone_of(one).is_none_or(|clone| clone_of(start) == Some(clone))
 }
 
 /// The id of the run `start` starts, `None` for a start that does not decode.

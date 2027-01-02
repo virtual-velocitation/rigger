@@ -88,7 +88,9 @@ use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
-use rigger_domain::review::{Entry, EntryOf, MeetingShown, MeetingStands, MetOn, Moment, RunShown};
+use rigger_domain::review::{
+    Entry, EntryOf, MeetingShown, MeetingStands, MetOn, Moment, Opened, RunShown,
+};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -1831,12 +1833,23 @@ impl OwedView {
 
 /// The `/api/console/room` body (specs 236 and 239): the meetings there are, now or by the moment asked for,
 /// those on specs and those on pieces under the run each is of, the open entries first and then the one last
-/// spoken in; and the meeting asked for whole, as [`MeetingShown`] holds it: none where there is none on what
-/// was named, or none at all.
+/// spoken in; and the meeting it is open at whole, as [`MeetingShown`] holds it: none where there is none on what
+/// was named, or none at all. Where that, or a part of it, cannot be read, `unread` says why, and is not sent
+/// otherwise.
 #[derive(Debug, Serialize)]
 pub struct RoomView {
     pub meetings: Vec<RoomEntryView>,
     pub meeting: Option<MeetingView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unread: Option<UnreadView>,
+}
+
+/// The meeting a room is open at that cannot be read, or not all of it, and `why` ([`Opened::unread`]).
+#[derive(Debug, Serialize)]
+pub struct UnreadView {
+    #[serde(flatten)]
+    pub on: MetOn,
+    pub why: String,
 }
 
 /// One entry of [`RoomView`]'s list.
@@ -1908,9 +1921,9 @@ pub struct EntryView {
 }
 
 impl RoomView {
-    /// The room of the meetings on `specs` and of those of `runs`, open at the one `on` names, or, where none
-    /// is named, at the one of either kind last spoken in. A run is open while a meeting of it is.
-    pub fn of(specs: &[MeetingShown], runs: &[RunShown], on: Option<&MetOn>) -> Self {
+    /// The room that lists the meetings on `specs` and those of `runs`, and is open at `opened`. A run is open
+    /// while a meeting of it is.
+    pub fn of(specs: &[MeetingShown], runs: &[RunShown], opened: Option<Opened>) -> Self {
         let place = |is_open: bool, last: Moment| (!is_open, Reverse(last.at));
         let on_specs = specs.iter().map(|meeting| {
             let view = MeetingRowView {
@@ -1945,18 +1958,19 @@ impl RoomView {
         let mut entries: Vec<_> = on_specs.chain(of_runs).collect();
         entries.sort_by_key(|(place, _)| *place);
 
-        let every = specs
-            .iter()
-            .chain(runs.iter().flat_map(|run| &run.meetings));
-        let named = every.filter(|meeting| on.is_none_or(|on| meeting.on == *on));
-        let meeting = named.max_by_key(|meeting| meeting.last.at);
+        let (meeting, unread) = opened.map_or((None, None), |opened| {
+            let on = opened.on;
+            let unread = opened.unread.map(|why| UnreadView { on, why });
+            (opened.meeting, unread)
+        });
         RoomView {
             meetings: entries.into_iter().map(|(_, entry)| entry).collect(),
-            meeting: meeting.cloned().map(|meeting| MeetingView {
+            meeting: meeting.map(|meeting| MeetingView {
                 on: meeting.on,
                 stands: meeting.stands,
                 entries: meeting.entries.into_iter().map(EntryView::from).collect(),
             }),
+            unread,
         }
     }
 }

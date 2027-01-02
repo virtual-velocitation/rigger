@@ -1518,8 +1518,8 @@ impl Watch {
 
 /// The events of some types on one stream, kept by a reader that asks for them again and again: each
 /// asking reads what was recorded since the one before it and no more, and nothing where its [`Watch`]es
-/// saw nothing new. Of what it reads it keeps the events its reader has a use for. The stream is one that
-/// loses no event of those types.
+/// saw nothing new. Of what it reads it keeps the events its reader has a use for, each also once the stream
+/// has lost it, as a reset moves some types of an ended run's.
 pub struct Kept {
     stream: &'static str,
     types: &'static [&'static str],

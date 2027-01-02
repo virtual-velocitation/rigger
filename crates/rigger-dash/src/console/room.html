@@ -42,7 +42,7 @@
       <p class="hint" id="roomNone" role="status">Reading the meetings.</p>
       <div id="roomWhole" hidden>
         <nav aria-label="Meetings">
-          <p class="hint" id="roomUnlisted">A meeting held before turns were recorded is not listed, nor is a piece reviewed by a panel that held no meeting. Of each clone's runs the newest is here.</p>
+          <p class="hint" id="roomUnlisted">A meeting held before turns were recorded is not listed, nor is a piece reviewed by a panel that held no meeting.</p>
           <ul id="roomList"></ul>
         </nav>
         <aside id="roomDecided" aria-label="Decisions">
@@ -67,8 +67,8 @@
 view("room", function (page) {
   "use strict";
 
-  // THE CONFERENCE ROOM (specs 236 and 239): the meetings on specs and on the pieces of each clone's newest
-  // run, as the server reads each from the record, and beside the transcript of one the decisions made in
+  // THE CONFERENCE ROOM (specs 236 and 239): the meetings on specs and on the pieces of every run on
+  // record, as the server reads each from the record, and beside the transcript of one the decisions made in
   // it, each leading to the message that made it, or where a seat of a piece's meeting made it in a turn, to
   // that turn. What a meeting is on names it: its `spec`, or its `run`,
   // `piece` and `attempt`, which a person reads by another number, `reads_as`. The address of a spec's is
@@ -85,6 +85,7 @@ view("room", function (page) {
     approved: "Approved by the decider",
     sent_back: "Sent back by the decider",
     failed: "Failed",
+    left: "Left without an end: its run has ended",
   };
   var SAYS = {
     nothing: "nothing to add",
@@ -232,7 +233,9 @@ view("room", function (page) {
     var wasAtTheLast = last.isThere();
     var asked = named();
     var meeting = asked.strays ? null : answer.meeting;
-    var key = keyOf(meeting);
+    var unread = (!asked.strays && answer.unread) || null; // the meeting the room is open at, and why it cannot be read
+    var here = meeting || unread;
+    var key = keyOf(here);
     sayAlone("");
     var run = null; // the entry of the run the meeting is of, where it is a piece's
     drawList(
@@ -244,7 +247,7 @@ view("room", function (page) {
       }),
       null
     );
-    page.sayAt("roomName", meeting ? meeting.piece || meeting.spec : "");
+    page.sayAt("roomName", here ? here.piece || here.spec : "");
     page.sayAt("roomOf", run ? ofRun(run, key) : "");
     page.sayAt("roomStands", meeting ? STANDS[meeting.stands] + whyText(meeting) : "");
     var entries = meeting ? meeting.entries : [];
@@ -262,6 +265,7 @@ view("room", function (page) {
     var found = messages.get(asked.at);
     var said = "";
     if (asked.strays) said = "This address names no meeting and no message.";
+    else if (unread) said = (meeting ? "More may have been said in this meeting, which" : "This meeting") + " cannot be read: " + unread.why;
     else if (!meeting && asked.on.spec === undefined) said = "The room has no meeting on " + asked.on.piece + " at this address.";
     else if (!meeting && now !== null) said = "No meeting on " + asked.on.spec + " had begun by this moment.";
     else if (!meeting) said = "No meeting on " + asked.on.spec + " is on record.";
@@ -282,7 +286,7 @@ view("room", function (page) {
     else if (isMore) more.hidden = false;
     upTo = { key: key, at: end };
     arriving = false;
-    if (!asked.on && !asked.strays) name(meeting);
+    if (!asked.on && !asked.strays) name(here);
   }
 
   // Why `meeting` failed, "" for one that did not: the cause on record, null where the record gives none.
@@ -428,6 +432,8 @@ view("room", function (page) {
         return "session ended in an error";
       case "asked":
         return "asked for a turn, no answer yet";
+      case "never_answered":
+        return "asked for a turn, never answered";
       case "change":
         return entry.running ? "change, its gates are running" : "change";
       case "ruling":
@@ -471,6 +477,7 @@ view("room", function (page) {
       case "lost":
         return [entry.why];
       case "asked":
+      case "never_answered":
         return [];
       case "message":
         return [entry.text];
