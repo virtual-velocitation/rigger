@@ -988,6 +988,121 @@ fn the_memory_gives_each_records_places_and_what_replaced_it() {
     assert_eq!(read, expected);
 }
 
+/// AN AGENT'S OBLIGATION IS IN FORCE WHILE IT IS OPEN (spec 250): of the records by which agents stated one,
+/// the newest reads LIVE and owed, and nothing replaced it, for as long as the obligation is open, whoever
+/// recorded what under its id since; an older one is restated. Once it is closed it reads as any record a later
+/// one replaced and is owed no more, and opened again by the operator it is in force again. What the operator
+/// opens or restates is listed in no case.
+#[test]
+fn an_agents_obligation_is_in_force_and_owed_while_it_is_open() {
+    use common::fixtures::obligation;
+    use contextgraph::{TYPE_DECISION_MADE as DECISION, TYPE_LESSON_LEARNED as LESSON};
+    let first: &[(&str, &str)] = &[(META_SPAWN, "u1/implementer#0")];
+    let later: &[(&str, &str)] = &[(META_SPAWN, "u1/implementer#1")];
+    let owes = |id: &str, words: &str, by| stamped(DECISION, obligation(id, words), by);
+    let says = |type_: &str, id: &str, supersedes: &str| {
+        let body = json!({"id": id, "summary": id, "supersedes": supersedes});
+        stamped(type_, body, &[])
+    };
+    let restates = |supersedes: &str| {
+        let mut body = obligation("f", "the operator's");
+        body["supersedes"] = json!(supersedes);
+        stamped(DECISION, body, &[])
+    };
+    let in_force = |words| (words, Label::Live, true, None);
+    let listed = |words| (words, Label::Live, false, None);
+    let restated = |words| {
+        (
+            words,
+            Label::Historical("restated later".to_string()),
+            false,
+            None,
+        )
+    };
+    let replaced = |words, by: &'static str| {
+        let label = Label::Historical(format!("superseded by {by}"));
+        (words, label, false, Some(by))
+    };
+    // (the case, what follows the record by which an agent opens `f`, what is listed, the newest first)
+    type Row = (&'static str, Label, bool, Option<&'static str>);
+    let rows: [(&str, Vec<Event>, Vec<Row>); 11] = [
+        ("opened", vec![], vec![in_force("found")]),
+        (
+            "stated again by a later attempt",
+            vec![owes("f", "again", later)],
+            vec![in_force("again"), restated("found")],
+        ),
+        (
+            "stated again, then closed",
+            vec![owes("f", "again", later), says(DECISION, "done", "f")],
+            vec![
+                listed("done"),
+                replaced("again", "done"),
+                replaced("found", "done"),
+            ],
+        ),
+        (
+            "restated by the operator",
+            vec![restates("")],
+            vec![in_force("found")],
+        ),
+        (
+            "restated by him in place of itself",
+            vec![restates("f")],
+            vec![in_force("found")],
+        ),
+        (
+            "a lesson of his under its id",
+            vec![says(LESSON, "f", "")],
+            vec![listed("f"), in_force("found")],
+        ),
+        (
+            "closed by a decision that names it",
+            vec![says(DECISION, "done", "f")],
+            vec![listed("done"), replaced("found", "done")],
+        ),
+        (
+            "closed by a decision of its id",
+            vec![says(DECISION, "f", "")],
+            vec![listed("f"), restated("found")],
+        ),
+        (
+            "closed, then opened again by the operator",
+            vec![says(DECISION, "done", "f"), restates("")],
+            vec![listed("done"), in_force("found")],
+        ),
+        (
+            "superseded by an obligation of the operator's",
+            vec![{
+                let mut body = obligation("o", "another");
+                body["supersedes"] = json!("f");
+                stamped(DECISION, body, &[])
+            }],
+            vec![replaced("found", "o")],
+        ),
+        (
+            "beside another agent's",
+            vec![owes("g", "other", later), says(DECISION, "done", "f")],
+            vec![listed("done"), in_force("other"), replaced("found", "done")],
+        ),
+    ];
+    for (case, since, expected) in rows {
+        let store = Store::open(":memory:").unwrap();
+        let log = [vec![owes("f", "found", first)], since].concat();
+        store.append("run", ExpectedRevision::Any, &log).unwrap();
+        let sidecar = Sidecar::read(&store, "run").unwrap();
+        let memory = sidecar.memory();
+        let read: Vec<_> = (memory.iter())
+            .map(|one| {
+                let by = one.replaced_by.as_ref().map(|by| &*by.id);
+                let peer = &one.peer;
+                (&*peer.summary, peer.label.clone(), peer.owed, by)
+            })
+            .collect();
+        assert_eq!(read, expected, "{case}");
+    }
+}
+
 /// THE STEPS FROM A RECORD TO ITS LATEST REPLACEMENT (spec 304): each is the earliest decision
 /// recorded after the one before it that supersedes that one's id, an obligation among them, so a
 /// decision recorded before the one it names is no step and an id that comes round again ends. Every
@@ -1388,6 +1503,7 @@ fn line(record: &Event, label: Label) -> String {
         by: String::new(),
         summary: data(record)["summary"].as_str().unwrap().to_string(),
         label,
+        owed: false,
     })
 }
 

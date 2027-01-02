@@ -2233,19 +2233,17 @@ mod tests {
         );
     }
 
-    /// ONLY THE OPERATOR WRITES THE LEDGER (spec 138): over a log the operator wrote, holding open
-    /// obligations `o-1` and `""` and the closed `o-2`, a record a run's spawn stamps is refused
-    /// with `OBLIGATION_REFUSED_SPAWN`, before the id step would tell it to supersede, and
-    /// nothing is appended, when it carries `owed`, restates an open obligation's id as any of
-    /// the three record types, or names an open obligation in `supersedes`; the text names the
-    /// first key met in that order. A stamped decision naming a closed obligation in
-    /// `supersedes`, one carrying `owed: null`, one unrelated to any obligation, and a lesson or
-    /// finding under an id no obligation holds, a lesson carrying `owed` included, pass. Every
-    /// stamped emit costs one read of the run, the same reads one `read_run` makes; unstamped, or
-    /// stamped with an empty spawn, every row lands and reads nothing.
+    /// AN AGENT WRITES THE LEDGER OF ITS OWN OBLIGATIONS ALONE (specs 138 and 250): over the log of
+    /// [`writer_log`](crate::test_support::writer_log), which the operator and agents wrote, each row of
+    /// [`writer_rows`](crate::test_support::writer_rows) that a later attempt of one of those agents emits is
+    /// answered as the table says, before the id step would tell it to supersede, and nothing is appended
+    /// where it is refused. Every stamped emit costs one read of the run, the same reads one `read_run`
+    /// makes; unstamped, or stamped with an empty spawn, every row lands and reads nothing.
     #[test]
-    fn only_the_operator_writes_the_ledger() {
-        use crate::test_support::{writer_log, writer_rows, CountedRead, ReadCountingStore};
+    fn a_spawn_writes_the_ledger_of_its_own_obligations_alone() {
+        use crate::test_support::{
+            writer_log, writer_rows, CountedRead, ReadCountingStore, WRITER_LATER,
+        };
         use rigger_domain::prompt_surface::OBLIGATION_REFUSED_SPAWN;
 
         // (the case, the type, the payload, the stamped emit's answer)
@@ -2260,15 +2258,15 @@ mod tests {
                 )
             })
             .collect();
-        // What one emit of a row does to a fresh log the operator wrote, stamped by `spawn` when
+        // What one emit of a row does to a fresh log of those records, stamped by `spawn` when
         // given: its answer, the events it appended, and the reads it made, with the reads one
         // bare `read_run` of that log makes.
         let emit = |typ: &str, data: &Value, spawn: Option<&str>| {
             let inner = Store::open(":memory:").unwrap();
-            for seed in writer_log() {
-                emit_payload(&inner, "DecisionMade", seed, None)
+            for (by, seed) in writer_log() {
+                emit_payload(&inner, "DecisionMade", seed, by)
                     .map(drop)
-                    .expect("the operator's seed lands");
+                    .expect("each seed lands");
             }
             let logged = || {
                 inner
@@ -2289,7 +2287,7 @@ mod tests {
         let observed = cases
             .iter()
             .map(|(case, typ, data, _)| {
-                let (stamped, one_run_read) = emit(typ, data, Some("u1/implementer#0"));
+                let (stamped, one_run_read) = emit(typ, data, Some(WRITER_LATER));
                 let (unstamped, _) = emit(typ, data, None);
                 let (empty_stamp, _) = emit(typ, data, Some(""));
                 (*case, stamped, unstamped, empty_stamp, one_run_read)
@@ -2371,14 +2369,14 @@ mod tests {
         );
     }
 
-    /// NOT A PEER DECISION (spec 138): over a log holding obligation `o-1` and a decision before
+    /// NOT A PEER DECISION (spec 138): over a log the operator wrote, holding obligation `o-1` and a decision before
     /// the run's boundary, then a closer of `o-1` carrying no `owed`, obligation `o-2`, a closer
     /// of `o-2` carrying `owed`, and a second decision, the `rigger_peers` reply lists the closer
     /// carrying no `owed` and the two decisions, newest first and each LIVE, the decision recorded
     /// before the run's boundary included, as nothing supersedes it, and no record carrying `owed`;
     /// the by-id read still resolves `o-1`.
     #[test]
-    fn the_peers_reply_leaves_out_every_obligation_and_the_by_id_read_keeps_one() {
+    fn the_peers_reply_leaves_out_the_operators_obligations_and_the_by_id_read_keeps_one() {
         use crate::test_support::{peer_log, PEER_LOG_LINES};
         let store = Store::open(":memory:").unwrap();
         let (before, after) = peer_log();
@@ -2673,6 +2671,7 @@ mod tests {
             by: by.to_string(),
             summary: summary.to_string(),
             label,
+            owed: false,
         }
     }
 
@@ -2681,6 +2680,11 @@ mod tests {
         peer_line_collapses_a_summary_onto_one_line: assert_eq!(
             peer_line(&peer("decision", "", "chose\n  X\tnow ", Label::Live)),
             "decision d1 | LIVE | chose X now"
+        );
+        /// An agent's obligation that is open says beside its label that it is owed.
+        peer_line_says_that_an_open_obligation_is_owed: assert_eq!(
+            peer_line(&RankedPeer { owed: true, ..peer("decision", "", "mend x", Label::Live) }),
+            "decision d1 | LIVE, owed | mend x"
         );
         /// A historical finding names its reviewer after its label and the label's reason.
         peer_line_names_a_findings_reviewer: assert_eq!(

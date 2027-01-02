@@ -435,6 +435,9 @@ pub struct RankedPeer {
     pub summary: String,
     /// What it reads as on the read's evidence ([`Label`]).
     pub label: Label,
+    /// Whether it is an agent's obligation that is open, in the newest words an agent stated it with (spec
+    /// 250). Such a record is always LIVE.
+    pub owed: bool,
 }
 
 /// One record of the project's memory (spec 304), as [`Sidecar::memory`] hands it back.
@@ -726,6 +729,7 @@ impl Sidecar {
             by: (T::BY)(record).to_string(),
             summary: (T::SUMMARY)(record).to_string(),
             label: self.evidence.label::<T>(id, e),
+            owed: false,
         }
     }
 

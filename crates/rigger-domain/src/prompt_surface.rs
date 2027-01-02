@@ -322,14 +322,34 @@ pub const OBLIGATION_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}
      {field} is empty, and an obligation names who owes it (owner), why (reason) and what closes \
      it (closes), each a non-empty string";
 
-/// FRAMING: the emit guard's refusal of a run's spawn's record that writes the ledger of what is
-/// owed (spec 138): the record's type in `{type}`, its id in `{id}` as its `Debug` form prints it
-/// between its quotes, and the key it writes the ledger through in `{field}`: `owed`, which opens
-/// an obligation, or the `id` or `supersedes` (the replaced id) that names an open one.
-pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": a run's spawn \
-     wrote it, and its `{field}` writes the ledger of what is owed, which only the operator \
-     writes. A spawn records what it found as a decision or finding of its own, under an id no \
-     open obligation holds and carrying no `owed`.";
+/// FRAMING: the emit guard's refusal of an agent's record that takes or closes an open obligation that is
+/// not its own (specs 138 and 250): the record's type in `{type}`, its id in `{id}` as its `Debug` form
+/// prints it between its quotes, and in `{field}` the key that names the obligation, `id` or `supersedes`.
+pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": its `{field}` names \
+     an open obligation that is not yours. An agent of a run may state again or close only an \
+     obligation that its own role on its own piece of that run was the last to state. Record what you \
+     found as a record of its own, under an id no obligation has had.";
+
+/// FRAMING: the emit guard's refusal of an agent's decision that carries `owed` under the id of a closed
+/// obligation (spec 250), its slots `{type}` and `{id}` as [`OBLIGATION_REFUSED_SPAWN`]'s.
+pub const OBLIGATION_REFUSED_CLOSED: &str = "refusing to emit {type} \"{id}\": it carries `owed` \
+     under the id of an obligation that was closed, and an agent of a run opens none again. Record a \
+     fault that is there still, or is back, under a new id.";
+
+/// FRAMING: the emit guard's refusal of an agent's record that takes the id of its own open obligation and
+/// carries no `owed` (spec 250), its slots as [`OBLIGATION_REFUSED_CLOSED`]'s.
+pub const OBLIGATION_REFUSED_UNSTATED: &str = "refusing to emit {type} \"{id}\": that is the id of \
+     your own open obligation, and a record without `owed` neither states it again nor closes it. To \
+     state it again, record a DecisionMade of that id that carries `owed`. To close it, once its fix is \
+     made, record a DecisionMade of another id that names it in `supersedes`. Record anything else under \
+     an id of its own.";
+
+/// FRAMING: the emit guard's refusal of an agent's account that carries `owed` (spec 250), its slots as
+/// [`OBLIGATION_REFUSED_CLOSED`]'s.
+pub const OBLIGATION_REFUSED_ACCOUNT: &str = "refusing to emit {type} \"{id}\": it is an account and \
+     carries `owed`, and an account opens no obligation, since each hand-back records it again. Record a \
+     fault that is no part of your piece as a decision of its own that carries `owed`, and say what your \
+     piece was asked and did not do under `not_done`.";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `account` is not a piece's account
 /// (spec 218), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the
@@ -1386,6 +1406,9 @@ pub fn prompt_groups() -> &'static [Group] {
             OBLIGATION_REFUSED_SHAPE,
             OBLIGATION_REFUSED_EMPTY,
             OBLIGATION_REFUSED_SPAWN,
+            OBLIGATION_REFUSED_CLOSED,
+            OBLIGATION_REFUSED_UNSTATED,
+            OBLIGATION_REFUSED_ACCOUNT,
         ],
         "run::accounts::refuse_emit" => [
             ACCOUNT_REFUSED_SHAPE,

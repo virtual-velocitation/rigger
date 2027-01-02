@@ -693,8 +693,9 @@ mod tests {
     }
 
     /// WHICH DECISIONS AN AGENT IS TOLD (spec 225): each that an agent of another piece of its run, or of any
-    /// piece of another run, made and that governs a file it listens to; and none of its own piece's, of no run
-    /// or clone, of the operator's, or that `rigger peers` lists as no decision.
+    /// piece of another run, made and that governs a file it listens to, one that says a fix is owed (spec 250)
+    /// as any; and none of its own piece's, of no run or clone, of the operator's, or that `rigger peers` lists
+    /// as no decision.
     #[test]
     fn an_agent_is_told_the_decisions_of_other_pieces_about_a_file_it_listens_to() {
         let governs = |files: &[&str]| json!({"id": "d", "governs": files});
@@ -723,7 +724,7 @@ mod tests {
             (("r-2", "v/implementer#0"), governs(&["c.rs"]), false),
             (("", "v/implementer#0"), a.clone(), false),
             (PEER, json!({"governs": ["a.rs"]}), false),
-            (PEER, with("owed", owed), false),
+            (PEER, with("owed", owed.clone()), true),
             (PEER, with("question", question), false),
             (PEER, with("claim", claim), false),
             (PEER, with("told", telling), false),
@@ -747,6 +748,7 @@ mod tests {
         of_no_clone.meta.remove("clone");
         assert_told(of_no_clone, false, "of no clone");
         assert_told(recorded(6, a.clone()), false, "the operator's");
+        assert_told(recorded(6, with("owed", owed)), false, "his obligation");
 
         let another = decided(6, ("r-2", "v/implementer#0"), a);
         let told = told_of(std::slice::from_ref(&another), "");

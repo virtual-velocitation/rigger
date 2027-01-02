@@ -2,14 +2,14 @@
 //! each, the one table the emit core's own test and the `rigger emit` periphery share, and the
 //! well-shaped `owed` the open fold's periphery lands, the payload of a well-shaped obligation the
 //! peer reads, `rigger prime` and `rigger owed` are seeded with, the one log the `rigger_peers`
-//! reply's own test and the peer surfaces' periphery both read, and the operator's log and the
-//! stamped rows the writer rule is judged over, which the emit core's own test and the stamped
-//! `rigger emit` periphery share, and an open obligation as the fold answers it, which the fold's
+//! reply's own test and the peer surfaces' periphery both read, and the log and the stamped rows the
+//! emit core's own test judges the writer rule over, and an open obligation as the fold answers it, which the fold's
 //! own test, the watchdog's and the console's owed list's share, with the `owed` the fold's own
 //! test states by its owner.
 
 use rigger_domain::prompt_surface::{
-    fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
+    fill, OBLIGATION_REFUSED_CLOSED, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE,
+    OBLIGATION_REFUSED_SPAWN, OBLIGATION_REFUSED_UNSTATED,
 };
 use serde_json::{json, Value};
 
@@ -54,22 +54,35 @@ pub const PEER_LOG_LINES: [&str; 3] = [
     "decision d-old | LIVE | d-old",
 ];
 
-/// The log the operator wrote that the writer rule is judged over, as `DecisionMade` payloads:
-/// obligations `o-1`, `""` and `o-2`, then a closer of `o-2`, so `o-1` and `""` are open and
-/// `o-2` is closed.
-pub fn writer_log() -> Vec<Value> {
+/// The agent whose obligations [`writer_log`] holds, and the later attempt of it that emits [`writer_rows`].
+const WRITER: &str = "u1/implementer#0";
+pub const WRITER_LATER: &str = "u1/implementer#1";
+
+/// The log the writer rule is judged over, as `DecisionMade` payloads, each with the spawn that recorded it or
+/// none for the operator. The operator's: obligations `o-1`, `""` and `o-2`, then a closer of `o-2`, so `o-1`
+/// and `""` are open and `o-2` is closed. [`WRITER`]'s: `a-1`, open; `a-2`, which it closed; and `a-3`, which
+/// the operator restated. And `p-1`, open, another piece's.
+pub fn writer_log() -> Vec<(Option<&'static str>, Value)> {
+    let closer =
+        |id: &str| json!({"id": format!("{id}-done"), "summary": "done", "supersedes": id});
     vec![
-        obligation("o-1", "o-1"),
-        obligation("", "an obligation whose id is empty"),
-        obligation("o-2", "o-2"),
-        json!({"id": "o-2-done", "summary": "done", "supersedes": "o-2"}),
+        (None, obligation("o-1", "o-1")),
+        (None, obligation("", "an obligation whose id is empty")),
+        (None, obligation("o-2", "o-2")),
+        (None, closer("o-2")),
+        (Some(WRITER), obligation("a-1", "a-1")),
+        (Some(WRITER), obligation("a-2", "a-2")),
+        (Some(WRITER), closer("a-2")),
+        (Some(WRITER), obligation("a-3", "a-3")),
+        (None, obligation("a-3", "restated")),
+        (Some("u2/implementer#0"), obligation("p-1", "p-1")),
     ]
 }
 
-/// THE WRITER ROWS, each (the case, the record type, the payload, the emit guard's answer to a
-/// run's spawn emitting it over [`writer_log`]): `Ok` for a row that passes, else
-/// `OBLIGATION_REFUSED_SPAWN`'s text naming the first key met of `owed`, `id` and `supersedes`,
-/// before a surface prefixes its own name. Unstamped, every row passes the emit core.
+/// THE WRITER ROWS, each (the case, the record type, the payload, the emit guard's answer to
+/// [`WRITER_LATER`] emitting it over [`writer_log`]): `Ok` for a row that passes, else the refusal, of
+/// another's open obligation naming `id` where both keys name one, before a surface prefixes its own name.
+/// Unstamped, every row passes the emit core.
 pub fn writer_rows() -> Vec<(&'static str, &'static str, Value, Result<(), String>)> {
     let refused = |typ: &str, id: &str, field: &str| {
         Err(fill(
@@ -77,14 +90,109 @@ pub fn writer_rows() -> Vec<(&'static str, &'static str, Value, Result<(), Strin
             &[("type", typ), ("id", id), ("field", field)],
         ))
     };
+    let of_its_own =
+        |text: &str, typ: &str, id: &str| Err(fill(text, &[("type", typ), ("id", id)]));
+    let closed = |id: &str| of_its_own(OBLIGATION_REFUSED_CLOSED, "DecisionMade", id);
+    let unstated = |typ: &str, id: &str| of_its_own(OBLIGATION_REFUSED_UNSTATED, typ, id);
+    let owing_over = |id: &str, supersedes: &str| json!({"id": id, "summary": "s", "supersedes": supersedes, "owed": an_owed()});
     let (decision, lesson, finding) = ("DecisionMade", "LessonLearned", "ReviewFinding");
     let record = |id: &str| json!({"id": id, "summary": "s", "about": ["a.rs"]});
     vec![
         (
-            "a decision carrying owed",
+            "a decision carrying owed under an id no obligation has had",
             decision,
             obligation("d-new", "s"),
-            refused(decision, "d-new", "owed"),
+            Ok(()),
+        ),
+        (
+            "its own open obligation stated again",
+            decision,
+            obligation("a-1", "again"),
+            Ok(()),
+        ),
+        (
+            "its own stated again in place of itself",
+            decision,
+            owing_over("a-1", "a-1"),
+            Ok(()),
+        ),
+        (
+            "its own closed",
+            decision,
+            json!({"id": "d-new", "summary": "done", "supersedes": "a-1"}),
+            Ok(()),
+        ),
+        (
+            "its own closed by a new one",
+            decision,
+            owing_over("d-new", "a-1"),
+            Ok(()),
+        ),
+        (
+            "a decision without owed under its own open id",
+            decision,
+            json!({"id": "a-1", "summary": "done"}),
+            unstated(decision, "a-1"),
+        ),
+        (
+            "the same that supersedes that id",
+            decision,
+            json!({"id": "a-1", "summary": "done", "supersedes": "a-1"}),
+            unstated(decision, "a-1"),
+        ),
+        (
+            "a lesson under its own open id",
+            lesson,
+            record("a-1"),
+            unstated(lesson, "a-1"),
+        ),
+        (
+            "a finding under its own open id",
+            finding,
+            record("a-1"),
+            unstated(finding, "a-1"),
+        ),
+        (
+            "owed under the id of its own closed one",
+            decision,
+            obligation("a-2", "back"),
+            closed("a-2"),
+        ),
+        (
+            "owed under the id of one the operator closed",
+            decision,
+            obligation("o-2", "back"),
+            closed("o-2"),
+        ),
+        (
+            "owed under the id of its own that the operator restated",
+            decision,
+            obligation("a-3", "mine"),
+            refused(decision, "a-3", "id"),
+        ),
+        (
+            "its own that the operator restated closed",
+            decision,
+            json!({"id": "d-new", "summary": "done", "supersedes": "a-3"}),
+            refused(decision, "d-new", "supersedes"),
+        ),
+        (
+            "owed under the id of another piece's",
+            decision,
+            obligation("p-1", "mine"),
+            refused(decision, "p-1", "id"),
+        ),
+        (
+            "another piece's closed by a new one",
+            decision,
+            owing_over("d-new", "p-1"),
+            refused(decision, "d-new", "supersedes"),
+        ),
+        (
+            "its own stated again in place of another piece's",
+            decision,
+            owing_over("a-1", "p-1"),
+            refused(decision, "a-1", "supersedes"),
         ),
         (
             "a decision restating an open obligation's id without owed",
@@ -111,10 +219,10 @@ pub fn writer_rows() -> Vec<(&'static str, &'static str, Value, Result<(), Strin
             refused(finding, "o-1", "id"),
         ),
         (
-            "a decision carrying owed under an open id it supersedes names owed first",
+            "a decision carrying owed under an open id it supersedes names id before supersedes",
             decision,
-            json!({"id": "o-1", "summary": "s", "supersedes": "o-1", "owed": an_owed()}),
-            refused(decision, "o-1", "owed"),
+            owing_over("o-1", "o-1"),
+            refused(decision, "o-1", "id"),
         ),
         (
             "a decision restating an open id it supersedes names id before supersedes",
