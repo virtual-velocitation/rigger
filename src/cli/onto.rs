@@ -18,10 +18,10 @@ use std::fmt::Display;
 use super::{
     archive_not_this_logs, archive_of, clone_at, clone_stamp, config_rigger_dir, env_conn,
     git_repo_at, identity_base, is_the_logs_archive, known_host, legacy_identity_from,
-    open_archive, open_progress_backend, open_server_store, open_sqlite_store, read_project_id,
-    refuse_if_live, require_store_dir, store_fence, DriversOf, Event, EventStore, HeldLock,
-    Namespaced, Path, Res, ResetEnv, Site, Store, StoreLocation, StoreSelection, CONN_ENV,
-    PROJECT_ID_FILE, RIGGER_DIR, STORE_CONN,
+    open_archive, open_progress_backend, open_server_store, open_sqlite_store, owned,
+    read_project_id, refuse_if_live, require_store_dir, say, store_fence, DriversOf, Event,
+    EventStore, HeldLock, Namespaced, Path, Res, ResetEnv, Site, Store, StoreLocation,
+    StoreSelection, CONN_ENV, PROJECT_ID_FILE, RIGGER_DIR, STORE_CONN,
 };
 use rigger::eventstore::{endpoint_label, utc};
 use rigger::message_store;
