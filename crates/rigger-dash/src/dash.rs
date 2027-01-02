@@ -1872,7 +1872,7 @@ pub struct MeetingRowView {
 }
 
 /// A run as the list has it ([`RunShown`]), `last` when any meeting of it was last spoken in, its times in
-/// Unix seconds.
+/// Unix seconds, over its `meetings` in the order they began.
 #[derive(Debug, Serialize)]
 pub struct RunMeetingsView {
     pub run: String,

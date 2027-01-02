@@ -96,7 +96,7 @@ what needs me" on every view.
 | Fleet      | What is every project on this machine doing?              | the registry, one small fold per instance      |
 | Theater    | Where is each unit in Plan / Build / Review / Integrate?  | units, spawns, transcripts, verdicts, merges   |
 | Agents     | What is this agent doing, and what has it done?           | one spawn's prompt, transcript, gates, result  |
-| Conference room | Who said what, and when, in a spec's meeting, and how does it stand? | every spec's meeting on record, turns, decisions, questions, orchestrators' messages about the spec |
+| Conference room | Who said what, and when, in the meeting on a spec or on a run's piece, and how does it stand? | every such meeting on record, turns, decisions, questions, a piece's changes, checks and rulings, orchestrators' messages about it |
 | Messages   | What do agents and orchestrators say to each other?       | every message on record, and what closed each ask |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
 | Plan       | How far along is the run, and how fast is it going?       | the unit DAG, gates, durations, rounds, tokens |
@@ -129,8 +129,9 @@ one fact, never three folds.
        Theater      Agents      Reviews        Plan       Briefing  ... Dock, strip, statusline
 ```
 
-The Conference room stands apart from that fold: a meeting on a spec belongs to no run, so the server
-reads the meetings, and answers them as they stood at the moment the slider is at. The messages stand
+The Conference room stands apart from that fold: a meeting on a spec belongs to no run, and the meetings on
+pieces are of every run on record, so the server reads the meetings, and answers them as they stood at the
+moment the slider is at. The messages stand
 apart from it too, and the server reads them: most are an orchestrator's, which belongs to no run.
 
 Only **console events** count toward N: the run-lifecycle types (`RunStarted`,
@@ -421,23 +422,31 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                gone, or why it cannot be told; or why the records
                                                could not be read. Asked for only while the
                                                Knowledge view shows that record
-   GET /api/console/room?spec=&at=      --->  every meeting held on a spec of the dash's own
-                                               project, in whichever clone: each with its spec, how
-                                               it stands (open, settled or closed by its author)
-                                               and when something was last recorded in it, the open
-                                               ones first and then the last spoken in; and one of
-                                               them whole, on the `spec` named or, where none is,
-                                               the one last spoken in: each turn, request, decision,
-                                               question and answer in the order recorded, with who
-                                               and when, and between them where the text changed and
-                                               where the meeting ended; or why they could not be
-                                               read. With `at`, a place on the log, all of it is
-                                               as it stood there, and a meeting begun later is not
-                                               listed. The dash keeps what it read, and an asking
-                                               reads what was recorded since. No log is made by the
-                                               asking. Asked for while the Conference room is
-                                               shown, again 3 seconds after each answer, and at
-                                               a moment once
+   GET /api/console/room                --->  every meeting held on a spec of the dash's own
+       ?spec=&run=&piece=&attempt=&at=         project or on a piece of any run of it, in whichever
+                                               clone, as one list, the open ones first and then the
+                                               last spoken in: a spec's with its spec, how it stands
+                                               and when something was last recorded in it; and a run
+                                               with its spec, its start, its clone and when a meeting
+                                               of it was last spoken in, over each of those in the
+                                               order they began, with its piece, its attempt, the
+                                               number that reads as, how it stands and when it began;
+                                               and one of them whole, on the `spec` named, or on the
+                                               `attempt` of the `piece` of the `run` named, or, where
+                                               none is, the one last spoken in: each turn, request,
+                                               decision, question and answer, and in a piece's each
+                                               change with its gates' verdicts and each ruling, in the
+                                               order recorded, with who and when, and between them
+                                               where the text changed and where the meeting ended; or
+                                               why they could not be read, or why the one named could
+                                               not, beside the list. With `at`, a place on the log,
+                                               all of it is as it stood there, and a meeting begun
+                                               later is not listed. The dash keeps what it read, and
+                                               an asking reads what was recorded since; a run that has
+                                               ended is read whole as a meeting of it is opened. No
+                                               log is made by the asking. Asked for while the
+                                               Conference room is shown, again 3 seconds after each
+                                               answer, and at a moment once
    GET /api/console/messages            --->  what the agents and orchestrators of the dash's own
        ?before=&after=&id=&at=                project said to each other, in whichever clone, and
                                                among it every question asked and each answer: a page
@@ -587,24 +596,50 @@ turn, and the tokens spent. A `Follow live` toggle keeps the newest turn in view
 
 ```
    Meetings                    specs/236-the-conference-room-....md
-   > specs/236-...  Open       Open
-     last word 14:02
-     specs/231-...  Settled    critic    remark           13:40   What is drawn of a lost seat? ...
-     last word 11:17           builder   for the author   13:41   For the author: two readings ...
-     specs/229-...  Closed     mia       decision d-236   13:55   The error is drawn, then the turn.
-     by its author                       Their last words were open then: critic builder
-                               --- The text changed here, from ff02... to 91ab... ------- 13:55 ---
-   Decisions                   critic    nothing to add   14:01   Nothing to add.
-     decision d-236            docs      orchestrator's message-41c...   14:02   Does it touch the dash?
-     The error is drawn, ...             The seats were not given this.
-     mia, 13:55                builder   asked for a turn, no answer yet   14:02
+   * specs/236-...             Open
+     Open
+     last word 14:02           critic    remark           13:40   What is drawn of a lost seat? ...
+   v specs/234-...             builder   for the author   13:41   For the author: two readings ...
+     started 11:02 in rigger   mia       decision d-236   13:55   The error is drawn, then the turn.
+     last word 13:58                     Their last words were open then: critic builder
+       u234-c1                 --- The text changed here, from ff02... to 91ab... ------- 13:55 ---
+       Open                    critic    nothing to add   14:01   Nothing to add.
+       attempt 3, began 13:51  docs      orchestrator's message-41c...   14:02   Does it touch the dash?
+       Earlier: attempt 1                The seats were not given this.
+         attempt 2             builder   asked for a turn, no answer yet   14:02
+   > specs/231-...
+     started 09:14 in rigger2
+     last word 11:17
+   Decisions
+     decision d-236
+     The error is drawn, ...
+     mia, 13:55
 ```
 
-Every meeting `rigger critique` held on a spec, one for each spec whichever clone and call held it, as
-`MeetingRecord` reads it, the reading `rigger critique` and `rigger run` go by. The list stands beside, the open
-ones first and then the last spoken in. Whether a meeting is open, settled or closed by its author is said of
-the last text a turn was asked on, with the seats that were asked then, so a workflow changed since changes no
-past meeting; open says that the record holds no end, never that a call is running.
+It shows two kinds of meeting by one reading and one view. One is each meeting `rigger critique` held on a
+spec, one for each spec whichever clone and call held it, as `MeetingRecord` reads it, the reading
+`rigger critique` and `rigger run` go by. The other is each in which the reviewers of a run's piece and its
+builder talk its review through, one for each attempt of the piece, in every run on record.
+
+The list stands beside, one for both kinds: the open entries first, and then by the last word, the newest first.
+A spec's meeting is an entry. A run is one entry, open while a meeting of it is, its last word the newest of any
+of its meetings, and it is named by its spec, when it started and the clone it is of. Under it stands each of its
+pieces on one line: its name leads to its last meeting, over how that stands, and after it stands a link to each
+earlier attempt's. A run with an open meeting and the run of the meeting shown stand unfolded, and any other is
+one line that opens. What a reader opened or closed stays so as the room reads again; going to a meeting in a run
+the reader had closed unfolds it. The last word of a piece's meeting is the newest turn answered, session lost,
+decision, ruling or end: a request, a gate's verdict and a message move no run. A meeting of a piece in which no
+turn was answered is listed only while its run can hold more, and its address opens it after.
+
+Whether a spec's meeting is open, settled or closed by its author is said of the last text a turn was asked on,
+with the seats that were asked then, so a workflow changed since changes no past meeting; open says that the
+record holds no end, never that a call is running. A piece's meeting is open, settled with nobody called,
+approved or sent back by the decider, failed, with the cause where the record gives one, or left without an end,
+where its clone began another run or is gone. `rigger stats` counts by the same rule.
+
+An attempt reads as the number `rigger status` prints while it is built, one more than the attempts counted
+against the piece before it, the number it had as its meeting began. Two meetings of a piece that read one
+number, as the lanes of a group do, are told apart by when each began.
 
 The transcript holds, in the order they were recorded, each turn with its seat, its time and its words whole,
 and each request, decision, question and answer the seats are given, with who recorded it or that this is
@@ -615,6 +650,13 @@ and leaves nothing to draw, and nor does one lost in a call made before such los
 that call's terminal said why. While a meeting is open, a seat
 whose last request has no result reads as asked for, with no answer yet.
 
+A piece's meeting holds its turns in the same way, a reviewer's and the builder's answer, and two kinds of message
+more. A change of the builder's stands where its checks began: its commit, and each gate that ran on it with its
+verdict, a red one with what the gate said. The lines it changed are not on record there. The decider reads as
+asked until it has ruled, and its ruling, approved or sent back, is among the decisions. What a seat decided or
+asked in a turn leads to that turn, and its line among the decisions leads there too. The account its builder
+gives is drawn and is no decision.
+
 The decisions stand in a list of their own, to the right of the transcript, under the meetings where the
 window is narrower: each decision, request, close and answer that says something, named for what it is, and
 each leads to the message that made it. That message names each seat whose last word held the text open when
@@ -624,13 +666,18 @@ them.
 A message one orchestrator sent the others stands in the transcript where its labels name the spec, by its
 number or its file, or it answers one that stands there, and it was sent while the meeting was in progress:
 from the first turn asked for to the end of the last text a turn had been asked on by then. It says that the
-seats were not given it. An agent's message, rigger's own and one that passes on the owner's word are not
+seats were not given it. In a piece's meeting one stands by a label the piece's agents listen to, as a file its
+criterion names, and whether they were given it is not said. An agent's message, rigger's own and one that passes on the owner's word are not
 drawn.
 
 With no meeting named the room opens the one last spoken in and names it in the address, so it does not leave
-it when another speaks. `#/room/meeting/<spec>` is a meeting's address and `#/room/message/<place>/<spec>` a
-message's. The room says that a meeting held before turns were recorded is not listed, and with no meeting
-it names the command that holds one. It is read only. In a saved copy it needs the dashboard.
+it when another speaks. `#/room/meeting/<spec>` is the address of a spec's meeting and
+`#/room/message/<place>/<spec>` of a message of it; `#/room/piece/<run>/<piece>/<attempt>` is the address of a
+piece's, by the attempt's number in the ids of its spawns, and that and a place of a message of it. The room says
+that a meeting held before turns were recorded is not listed, nor a piece reviewed by a panel that held no
+meeting, and with no meeting it names the command that holds one. Where the archive of a run that has ended
+cannot be read, the list stands and the meeting opened says why it cannot be read. It is read only. In a saved
+copy it needs the dashboard.
 
 Live, the room asks for itself again 3 seconds after each answer, so what anybody records of a meeting appears
 with no reload, and the meeting shown stays the one shown. A reader whose last message is in sight is kept at
@@ -640,8 +687,8 @@ since when and why, and the next that succeeds shows all that was recorded meanw
 moment the room shows what was recorded by then and nothing later: the meetings begun by then, how each stood,
 its messages and its decisions.
 
-The reviews of a run's pieces have no view: the board of findings, stances and rulings that spec 96 describes
-is not built.
+The reviews of a piece by a panel that holds no meeting have no view: the board of findings, stances and
+rulings that spec 96 describes is not built.
 
 **The review record's shape.** So that the thread is a join and not a text search, the review
 personas record in the shapes such a board would read: a lens records one `ReviewFinding` per
