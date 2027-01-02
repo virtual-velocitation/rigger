@@ -1211,7 +1211,6 @@ fn tree_is_dirty(dir: &str) -> bool {
 ///
 /// Refuses, running nothing, an undeclared gate (naming the declared ones), a dirty tree and a tree
 /// with no commit; a failed guard probe is returned as its error.
-#[allow(clippy::too_many_arguments)]
 fn gate_once(
     cfg: &Config,
     runner: &dyn gate::Runner,
@@ -10380,7 +10379,6 @@ const DESIGN_INTENT_BUDGET_BYTES: usize = 24 * 1024;
 /// capping mechanism (the bespoke code-neighborhood cap loop is gone, resolving
 /// arch-u29c-1-code-neighborhood-parallel-cap-writer) and the byte arm is the SAME code every
 /// section's tests exercise.
-#[allow(clippy::too_many_arguments)]
 fn render_capped_section<'a>(
     b: &mut String,
     header: &str,
@@ -10490,7 +10488,6 @@ pub fn recency_by_own_edge<'a>(g: &'a Graph, recency_rel: &str) -> BTreeMap<&'a 
     recency
 }
 
-#[allow(clippy::too_many_arguments)]
 fn write_capped_section<'g>(
     b: &mut String,
     g: &'g Graph,

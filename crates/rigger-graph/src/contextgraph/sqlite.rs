@@ -3477,7 +3477,6 @@ fn record_assertion(
 /// preserved. `max`/`min` are the scalar SQLite functions, making the update order-independent so a
 /// rebuild from the log re-derives byte-identical provenance regardless of fold order. This one
 /// localized change dedups every fold arm at once, without touching a single call site.
-#[allow(clippy::too_many_arguments)]
 fn add_edge(
     tx: &Transaction,
     from: &str,

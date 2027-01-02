@@ -366,7 +366,6 @@ impl RunCtx<'_> {
     /// then the critique. Each recreate keys the tree on `seeded`, as the wrapper did, so `dir`
     /// stays its path. On entry the attempt is `seeded`, so a step re-entering after a crash
     /// mid-stop completes the stop without spawning.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_critique_loop(
         &self,
         gate_st: &Stage,

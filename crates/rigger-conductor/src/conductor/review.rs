@@ -534,7 +534,6 @@ impl RunCtx<'_> {
     // stage, roster, build cache) are each a distinct spawn input threaded straight into one
     // SpawnOpts; the same primitive-argument shape run_reviewer carries, allowed for the same
     // reason.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn reviewer_spawn_opts(
         &self,
         id: &str,
@@ -1019,7 +1018,6 @@ impl RunCtx<'_> {
     // re-assert, and the REQUIRED list the round holds the unit to) - the same
     // primitive-argument shape `reviewer_spawn_opts` and `run_reviewer` carry, allowed for
     // the same reason.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn review_unit(
         &self,
         st: &Stage,
@@ -1390,7 +1388,6 @@ impl RunCtx<'_> {
     /// settled. Each session is recorded as it ended, so a later attempt continues it.
     // Each argument is a distinct review input `review_unit` already holds, the shape its other
     // spawns' helpers carry this allow for.
-    #[allow(clippy::too_many_arguments)]
     fn confer(
         &self,
         st: &Stage,
@@ -1981,7 +1978,6 @@ impl RunCtx<'_> {
     // any-parked out-param, the unit worktree, the later-round block, the round's review packet,
     // the lens step's roster, whether a verdict ends the round - the same primitive-argument shape
     // `run_reviewer` carries this allow for.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_review_agents_concurrently(
         &self,
         st: &Stage,
@@ -2096,7 +2092,6 @@ impl RunCtx<'_> {
     // infra retry ordinal, the step's ordinal, the ensure-on-park worktree, the later-round block,
     // the round's review packet, the step's roster, whether a verdict ends it) - the same
     // primitive-argument shape `run_reviewer` carries this allow for.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_finding_reviewer(
         &self,
         st: &Stage,
@@ -2197,7 +2192,6 @@ impl RunCtx<'_> {
     /// the CALLER's already-computed value, never re-derived here. So is `verdict_follows`, the
     /// spawn's [`SpawnOpts::verdict_follows`]: true for a lens or an adversary whose round ends in
     /// an adjudicator's verdict, false for the adjudicator, which gives it.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_reviewer(
         &self,
         st: &Stage,
@@ -2613,7 +2607,6 @@ impl RunCtx<'_> {
     // attempt, the ensure-on-park worktree, the step's roster, the review round, its review
     // packet and the choice it is told of) - the same primitive-argument shape
     // `run_reviewer`/`reviewer_spawn_opts` already carry this allow for.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_adjudicator(
         &self,
         st: &Stage,

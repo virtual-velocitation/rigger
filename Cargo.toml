@@ -25,9 +25,8 @@ repository = "https://github.com/virtual-velocitation/rigger"
 members = [".", "crates/rigger-console-wasm", "crates/rigger-domain", "crates/rigger-persistence", "crates/rigger-graph", "crates/rigger-os", "crates/rigger-worktree", "crates/rigger-gates", "crates/rigger-agent-host", "crates/rigger-grounder", "crates/rigger-config", "crates/rigger-conductor", "crates/rigger-console", "crates/rigger-servers", "crates/rigger-code-store"]
 resolver = "2"
 
-# THE PRINCIPLES AS LINTS: each lint here states a written engineering principle and is a compile or
-# a lint error in every workspace crate, with no exemption (tests/boundary_audit.rs). A lint that
-# counts lines, arguments or branches is never one of them: simplicity is moving parts.
+# THE PRINCIPLES AS LINTS: each lint denied here states a written engineering principle and is a
+# compile or a lint error in every workspace crate, with no exemption (tests/boundary_audit.rs).
 [workspace.lints.rust]
 # YAGNI: no speculative parameter.
 unused_lifetimes = "deny"
@@ -63,6 +62,8 @@ misnamed_getters = "deny"
 wrong_self_convention = "deny"
 # Nothing fails silently.
 unused_result_ok = "deny"
+# A count is no measure of simplicity.
+too_many_arguments = "allow"
 
 [lints]
 workspace = true

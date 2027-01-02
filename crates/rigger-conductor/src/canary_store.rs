@@ -245,7 +245,6 @@ pub fn record_header(
 ///
 /// `host` is the spawn host the caller resolved once at its start: every reviewer spawn of the
 /// run carries it ([`canary_opts`]).
-#[allow(clippy::too_many_arguments)]
 pub fn run_canary(
     store: &dyn EventStore,
     driver: &dyn AgentDriver,
