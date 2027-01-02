@@ -2668,8 +2668,9 @@ mod tests {
             ("whole words that end as a cut line does", vec![&dots], 0),
         ];
         let told = |reply: &Value, case: &str, cut: u64| {
-            let Some(words_cut) = reply.get("words_cut") else {
-                assert_eq!(cut, 0, "{case}: no note of {cut} cut line(s)");
+            let words_cut = reply.get("words_cut");
+            assert_eq!(words_cut.is_some(), cut > 0, "{case}: {words_cut:?}");
+            let Some(words_cut) = words_cut else {
                 return;
             };
             assert_eq!(words_cut["lines"], cut, "{case}");
