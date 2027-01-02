@@ -11,9 +11,9 @@
 //! copy shows (`console_saved_copy_periphery`, `console_saved_understanding_periphery`).
 
 use crate::console_brief_periphery::{
-    account, began, closing, deciding, done, escalated, held, landed, our_start, plan, planned,
-    replaced, sent_back, start, swept, whole_brief_of, worked, Records, BRIEF, FROM, LIST_WORDS,
-    OURS, RUN, SHORT,
+    account, answered, began, closing, deciding, done, escalated, held, landed, our_start, plan,
+    planned, replaced, sent_back, start, swept, whole_brief_of, worked, Records, BRIEF, FROM,
+    LIST_WORDS, OURS, RUN, SHORT,
 };
 use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
@@ -108,6 +108,32 @@ fn an_opened_run_shows_its_brief_above_its_account() {
         let claim = format!("an opened run shows its brief as {tz} reads it");
         drive_page(&opened(), tz, true, &drive, &claim);
     }
+}
+
+/// EACH FIGURE IS ITS OWN: given a run with one of its three pieces landed, which asked for three agents of
+/// whom one is at work, WHEN its brief is drawn, THEN the line of figures says the agents asked for and the
+/// pieces landed of planned, and the summary under it the one at work.
+#[test]
+fn each_figure_of_the_brief_is_told_apart_from_the_others() {
+    let records = planned(vec![
+        (40, began("a")),
+        (41, requested_spawn("a/implementer#0")),
+        (42, answered("a/implementer#0")),
+        (43, requested_spawn("a/adjudicator#0")),
+        (44, answered("a/adjudicator#0")),
+        (45, landed("a")),
+        (46, began("b")),
+        (47, requested_spawn("b/implementer#0")),
+    ]);
+    let brief = whole_brief_of(records, "", Archive::Read);
+    let drive = over_a_brief(&format!(
+        r#"await settle(); await answer(true, {brief});
+        same(drawn().slice(1, 3), [
+          ["figures", ["run", "{SHORT}"], ["elapsed", "47 seconds"], ["spawns", "3"], ["landed", "1", "3"]],
+          ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "building (attempt 1)", "1"], ["piece", "c", "not started"],
+            ["at-work", "1"]]], "the figures");"#
+    ));
+    drive_page(&opened(), "UTC", true, &drive, "each figure is told apart");
 }
 
 /// What the page draws of `brief`, but for its headline, its figures and its footer, is `blocks`, of the

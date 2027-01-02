@@ -131,7 +131,7 @@ pub fn escalated(unit: &str) -> Event {
     of_unit(TYPE_UNIT_ESCALATED, unit)
 }
 
-fn answered(id: &str) -> Event {
+pub fn answered(id: &str) -> Event {
     SpawnResult::ok(id, "done").to_event().unwrap()
 }
 
