@@ -2631,6 +2631,90 @@ mod tests {
         }
     }
 
+    /// A reply in which a record's words are cut counts those lines under `words_cut` and says how
+    /// one is read whole; a reply that cuts none has no such object. With records left out too, it
+    /// counts only the lines it prints and the budget holds with both objects in it.
+    #[test]
+    fn a_peers_reply_says_which_words_it_cut() {
+        let cap = rigger_domain::reply::LINE_BYTES;
+        let whole = "a".repeat(cap);
+        let over = "a".repeat(cap + 1);
+        // 479 bytes of words and one space, in runs of spaces that put the raw text far over.
+        let spaced = format!("{}{}{}", "a".repeat(240), " ".repeat(300), "a".repeat(239));
+        let dots = format!("{}...", "a".repeat(cap - 3));
+        // (the case, each record's words, how many lines are cut)
+        let rows: [(&str, Vec<&str>, u64); 7] = [
+            ("no record is cut", vec!["x", "y"], 0),
+            ("one of two", vec![&over, "x"], 1),
+            ("several", vec![&over, "x", &over], 2),
+            ("words of the cap", vec![&whole], 0),
+            ("words one byte over the cap", vec![&over], 1),
+            ("over only in whitespace that collapses", vec![&spaced], 0),
+            ("whole words that end as a cut line does", vec![&dots], 0),
+        ];
+        let told = |reply: &Value, case: &str, cut: u64| {
+            let Some(words_cut) = reply.get("words_cut") else {
+                assert_eq!(cut, 0, "{case}: no note of {cut} cut line(s)");
+                return;
+            };
+            assert_eq!(words_cut["lines"], cut, "{case}");
+            let note = words_cut["note"].as_str().unwrap();
+            let digits: String = note.chars().filter(char::is_ascii_digit).collect();
+            assert_eq!(digits, cut.to_string(), "{case}: {note}");
+            assert!(
+                note.contains(rigger_conductor::prompt_surface::RECORD_RECOVERY),
+                "{case}: {note}"
+            );
+        };
+        let reply_over = |store: &Store| {
+            let resp = call(&Server::new(store, "run"), PEERS_OF_A_RS);
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.len() <= PEERS_REPLY_BUDGET_BYTES,
+                "the reply text is {} bytes",
+                text.len()
+            );
+            serde_json::from_str::<Value>(text).unwrap()
+        };
+        let decide = |store: &Store, id: String, summary: &str| {
+            append_run(
+                store,
+                crate::contextgraph::TYPE_DECISION_MADE,
+                json!({"id": id, "summary": summary, "governs": ["a.rs"]}),
+            );
+        };
+        for (case, words, cut) in rows {
+            let store = Store::open(":memory:").unwrap();
+            for (i, summary) in words.iter().enumerate() {
+                decide(&store, format!("d-{i}"), summary);
+            }
+            let reply = reply_over(&store);
+            assert_eq!(
+                reply["records"].as_array().unwrap().len(),
+                words.len(),
+                "{case}"
+            );
+            told(&reply, case, cut);
+        }
+
+        // Lines so short that the budget is filled to within one of them, so a note the reserve
+        // did not count would carry the reply over: one cut record left out (the oldest), then two
+        // kept (the newest).
+        let store = Store::open(":memory:").unwrap();
+        decide(&store, "d-old".to_string(), &over);
+        for i in 0..2_000 {
+            decide(&store, format!("d-{i}"), "x");
+        }
+        decide(&store, "d-new".to_string(), &over);
+        decide(&store, "d-newer".to_string(), &over);
+        let reply = reply_over(&store);
+        let records = reply["records"].as_array().unwrap();
+        let left_out = reply["left_out"]["decisions"].as_u64().unwrap() as usize;
+        assert!(left_out > 0);
+        assert_eq!(records.len() + left_out, 2_003);
+        told(&reply, "records left out as well", 2);
+    }
+
     /// The bound spawn ranks the tool's reply: a server bound to a spawn of unit u1 puts u1's
     /// older ruling before u2's newer one, and an unbound server puts the newer first.
     #[test]
