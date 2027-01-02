@@ -1057,7 +1057,7 @@ approve), integrations (accent, taller) and the plan approval, each with a toolt
 are wall-clock hours, each labelled with its time in the reader's zone where the label does not overlap the one
 before it. Dragging scrubs; the play button replays from the cursor at five events
 per second, its sign a pause while it does; space toggles play, but on a focused button, which it presses; the arrow keys step one
-event; `LIVE` shows at the head with the head time and position, and a replay position shows its own time and how far before
+event, on the focused slider too, where `Home` goes to the first event and `End` to live; `LIVE` shows at the head with the head time and position, and a replay position shows its own time and how far before
 live it is, each time in the reader's zone, which it names; where no time is recorded, `LIVE` or `replay` stands with the position alone. The URL
 carries the view, the selection and the position (`#/agents/u90c2/implementer#0?at=3146150`), so a moment
 is shareable; a part of the code opens at `#/map/` and its id. The command palette

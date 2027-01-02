@@ -2010,6 +2010,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     goTo(nextPosition(STATE.cursor, dir), false);
   }
 
+  function stepBack() {
+    stepEvent(-1);
+  }
+
+  function stepOn() {
+    stepEvent(1);
+  }
+
   function jumpToLive() {
     stopPlaying();
     goTo(STATE.head, true);
@@ -2747,6 +2755,23 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         var pos = parseInt(range.value, 10);
         goTo(pos, pos >= STATE.head);
       });
+      // Its own keys go by event too: the browser's would go by position, most of which hold none.
+      var keys = {
+        ArrowLeft: stepBack,
+        ArrowDown: stepBack,
+        ArrowRight: stepOn,
+        ArrowUp: stepOn,
+        Home: function () {
+          stopPlaying();
+          goTo(firstPosition(), false);
+        },
+        End: jumpToLive,
+      };
+      range.addEventListener("keydown", function (e) {
+        if (!keys[e.key] || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        keys[e.key]();
+      });
     }
     window.addEventListener("resize", renderTrack); // which labels fit follows the width
     var play = document.getElementById("play");
@@ -2770,9 +2795,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         e.preventDefault();
         togglePlay();
       } else if (e.key === "ArrowLeft") {
-        stepEvent(-1);
+        stepBack();
       } else if (e.key === "ArrowRight") {
-        stepEvent(1);
+        stepOn();
       } else if (e.key === "End") {
         jumpToLive();
       } else if (/^[0-7]$/.test(e.key)) {

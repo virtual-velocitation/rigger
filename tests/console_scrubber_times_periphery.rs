@@ -70,6 +70,26 @@ fn each_hour_is_labelled_where_its_label_fits() {
 }
 
 
+/// THE KEYS OF THE FOCUSED SLIDER go from event to event, over the positions between that hold none, to the
+/// first one held and to live.
+#[test]
+fn the_focused_slider_steps_from_event_to_event() {
+    let drive = r#"
+        Object.assign(SNAPSHOT, { events: [{ position: 10 }, { position: 14 }, { position: 40 }], head: 40 });
+        await settle();
+        const range = document.getElementById("range");
+        const press = function(k, held){ let kept = false;
+          range.fire("keydown", Object.assign({ key: k, preventDefault: function(){ kept = true; } }, held)); return [range.value, kept]; };
+        same(press("ArrowLeft"), ["14", true], "left"); same(press("ArrowDown"), ["10", true], "down");
+        same(press("ArrowRight"), ["14", true], "right"); same(press("ArrowUp"), ["40", true], "up");
+        same(press("Home"), ["10", true], "home"); cursor("event 10/40 . replay", "at the first event held");
+        same(press("End"), ["40", true], "end"); cursor("LIVE . event 40/40", "live");
+        same(press("ArrowLeft", { altKey: true }), ["40", false], "the browser's own way back");
+    "#;
+    drive_page("", "UTC", true, drive, "the focused slider steps by event");
+}
+
+
 /// THE PLAY BUTTON shows what pressing it does: pause while it plays, and play again once stopped or at the
 /// head.
 #[test]
