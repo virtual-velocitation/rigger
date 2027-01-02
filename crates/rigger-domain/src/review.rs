@@ -33,7 +33,7 @@ use crate::glob::glob_matches;
 use crate::labels::{any_meets, Kind, Label};
 use crate::ledger;
 use crate::messages::{self, Message, Sender, Standing};
-use crate::metrics::{ends_on_record, MeetingEnd, META_WORKTREE_SHA, TYPE_BLAST_RADIUS_COMPUTED};
+use crate::metrics::{ends_on_record, MeetingEnd, META_WORKTREE_SHA};
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     fill, ROOM_ANSWER, ROOM_ANSWERS, ROOM_CHANGED, ROOM_CONTRACT, ROOM_DECIDER, ROOM_FORMS,
@@ -2539,9 +2539,8 @@ impl<'a> PieceRecord<'a> {
             let (on, is_turn) = match &*event.type_ {
                 TYPE_SPAWN_REQUESTED | TYPE_SPAWN_RESULT => {
                     let id = record_id_of(&event.data).unwrap_or_default();
-                    let turn = attempt_met_on(&id);
-                    let on = turn.or_else(|| attempt_decided_on(&id));
-                    (on.map(|(piece, n)| (piece.to_string(), n)), turn.is_some())
+                    let on = attempt_sat_on(&id).map(|(piece, n)| (piece.to_string(), n));
+                    (on, attempt_met_on(&id).is_some())
                 }
                 TYPE_GATE_VERDICT => (attempt_checked(event), false),
                 TYPE_DECISION_MADE => (attempt_recorded_in(event), false),
@@ -2821,11 +2820,16 @@ fn attempt_decided_on(id: &str) -> Option<(&str, u32)> {
     Some((unit, attempt_of(id)))
 }
 
+/// The piece and the attempt of it in whose meeting the spawn `id` sits, as a turn of a seat or as its decider;
+/// `None` for any other.
+fn attempt_sat_on(id: &str) -> Option<(&str, u32)> {
+    attempt_met_on(id).or_else(|| attempt_decided_on(id))
+}
+
 /// The piece and the attempt of it in whose meeting `event` was recorded, by a session of a seat there or of its
 /// decider: the one its spawn names, whichever turn that session had come to. `None` for any other record.
 fn attempt_recorded_in(event: &Event) -> Option<(String, u32)> {
-    let spawn = stamp(event)?;
-    let (piece, attempt) = attempt_met_on(spawn).or_else(|| attempt_decided_on(spawn))?;
+    let (piece, attempt) = attempt_sat_on(stamp(event)?)?;
     Some((piece.to_string(), attempt))
 }
 
@@ -2857,8 +2861,7 @@ fn attempt_marked(event: &Event) -> Option<(String, u32)> {
 fn may_be_of_a_piece(event: &Event) -> bool {
     match &*event.type_ {
         TYPE_SPAWN_REQUESTED | TYPE_SPAWN_RESULT => {
-            let id = record_id_of(&event.data);
-            id.is_some_and(|id| attempt_met_on(&id).or(attempt_decided_on(&id)).is_some())
+            record_id_of(&event.data).is_some_and(|id| attempt_sat_on(&id).is_some())
         }
         TYPE_GATE_VERDICT => attempt_checked(event).is_some(),
         _ => true,
@@ -2901,18 +2904,22 @@ impl Default for PieceMeetings {
 }
 
 impl PieceMeetings {
-    /// The records a meeting on a piece is read from, none read yet, from the revision `from` on.
+    /// The records a meeting on a piece is read from, none read yet, from the revision `from` on: those
+    /// [`heard_by`] reads among them, all but the start, which `starts` keeps.
     fn records_from(from: Revision) -> Kept {
-        const TYPES: &[&str] = &[
-            TYPE_SPAWN_REQUESTED,
-            TYPE_SPAWN_RESULT,
-            TYPE_GATE_VERDICT,
-            ledger::TYPE_UNIT_STATUS,
-            ledger::TYPE_UNIT_FAILED,
-            ledger::TYPE_DAG_RECORDED,
-            ledger::TYPE_UNIT_STARTED,
-            TYPE_BLAST_RADIUS_COMPUTED,
-        ];
+        const TYPES: &[&str] = &{
+            let [_start, planned, started, named] = PIECE_TYPES;
+            [
+                TYPE_SPAWN_REQUESTED,
+                TYPE_SPAWN_RESULT,
+                TYPE_GATE_VERDICT,
+                ledger::TYPE_UNIT_STATUS,
+                ledger::TYPE_UNIT_FAILED,
+                planned,
+                started,
+                named,
+            ]
+        };
         Kept::new(crate::run::STREAM, TYPES, may_be_of_a_piece).beginning_at(from)
     }
 

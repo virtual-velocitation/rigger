@@ -156,7 +156,7 @@ fn named_by_criteria(records: &[Event]) -> BTreeMap<String, Vec<String>> {
     named
 }
 
-/// The types of a run's records [`heard_by`] reads, with that of its start, which a read of the run is
+/// The types of a run's records [`heard_by`] reads, after that of its start, which a read of the run is
 /// told by.
 pub const PIECE_TYPES: [&str; 4] = [
     TYPE_RUN_STARTED,
