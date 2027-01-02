@@ -219,7 +219,7 @@ fn seed_hot_files(root: &Path) {
 /// [`PEERS_REPLY_BUDGET_BYTES`](rigger::mcpserver::PEERS_REPLY_BUDGET_BYTES), so neither the CLI
 /// nor a live `rigger mcp` session prints the whole history and the tool's text stays under the
 /// host's reply limit; both keep the same records, and the reply's tail counts what was left out
-/// per kind and says how to reach it. A prior run's decision still answers its own file, labeled
+/// per kind and says how to reach it, then how many of the printed lines have their words cut. A prior run's decision still answers its own file, labeled
 /// LIVE as nothing supersedes it, with no tail.
 #[test]
 fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_cli_and_the_tool() {
@@ -255,7 +255,11 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
             "the newest {kind} is kept and the oldest left out"
         );
     }
-    let tail = out.lines().last().unwrap_or_default();
+    // Every summary here is over a line's cap, so after the records and the note of those left out
+    // comes the note of the words cut.
+    let mut notes = out.lines().rev();
+    let cut = notes.next().unwrap_or_default();
+    let tail = notes.next().unwrap_or_default();
     for (kind, n) in [
         ("decision", decisions),
         ("lesson", lessons),
@@ -286,7 +290,7 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
         structured["records"],
         serde_json::json!(out
             .lines()
-            .take(out.lines().count() - 1)
+            .take(out.lines().count() - 2)
             .collect::<Vec<_>>()),
         "the CLI and the tool keep the same records, one line each"
     );
@@ -304,6 +308,14 @@ fn peers_of_six_hot_files_keeps_the_newest_under_the_shared_budget_through_the_c
     assert_eq!(
         structured["left_out"]["note"], tail,
         "the tool's tail is the CLI's"
+    );
+    assert_eq!(
+        structured["words_cut"]["note"], cut,
+        "and so is its last line"
+    );
+    assert_eq!(
+        structured["words_cut"]["lines"],
+        decisions + lessons + findings
     );
 
     assert_eq!(

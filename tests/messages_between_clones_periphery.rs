@@ -4854,7 +4854,12 @@ fn peers_lists_the_owners_word_with_its_mark_whole_in_every_clone() {
     let chose = "decision d-1 | LIVE | chose";
     for clone in [0, 1] {
         let surfaces = peer_surfaces(two.root(clone), &[]);
-        assert_eq!(surfaces, peer_listing(&[&listed, chose]), "clone {clone}");
+        let (mut out, mut tool) = peer_listing(&[&listed, chose]);
+        let cut = surfaces.1["words_cut"].clone();
+        assert_eq!(cut["lines"], 1, "clone {clone}");
+        out += &format!("{}\n", cut["note"].as_str().unwrap());
+        tool["words_cut"] = cut;
+        assert_eq!(surfaces, (out, tool), "clone {clone}");
     }
     let his = format!("{HEARD_OF_THE_OWNER}\n- message {id} | {mark}{words}");
     assert_eq!(call(two.root(1)), hook_adding(&his));

@@ -32,7 +32,7 @@ use rigger_domain::lookup::Lookup;
 use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
 use rigger_domain::prompt_surface::{fill, PEERS_RUN_EMPTY};
 use rigger_domain::questions;
-use rigger_domain::reply::one_line;
+use rigger_domain::reply::{clipped_line, one_line};
 use rigger_domain::run::accounts::{is_a_path, PartKind};
 use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::parts::{self, Asked as AskedOf, Part, Parts};
@@ -1288,6 +1288,8 @@ pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 /// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
 /// and the budget holds with that object in the reply. So it does with `nothing_to_list`, which holds a line
 /// for each run asked for that no record meets ([`Sidecar::runs_with_nothing`]), and is there only with one.
+/// When a kept record's words are cut to its one line, a `words_cut` object after the records counts those
+/// `lines` and carries the `note` saying how one is read whole, inside the same budget.
 pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>) -> Value {
     let ranked = peers.ranked(asked, caller);
     let totals = kind_counts(&ranked);
@@ -1300,9 +1302,10 @@ pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>
         }
         reply
     };
-    // The reply's size with no record kept and every record counted out: the most the envelope
-    // and the `left_out` object can take, since a count never has more digits than its total.
-    let reserve = with_empty(peers_reply(Vec::new(), totals))
+    // The reply's size with no record kept, every record counted out and every one counted cut:
+    // the most the envelope, `left_out` and `words_cut` can take, since a count never has more
+    // digits than its total.
+    let reserve = with_empty(peers_reply(Vec::new(), totals, ranked.len()))
         .to_string()
         .len();
     let kept = rigger_domain::reply::within_budget(
@@ -1313,7 +1316,12 @@ pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>
     );
     let kept_counts = kind_counts(kept.iter().copied());
     let out = totals.map(|(noun, total)| (noun, total - count_of(&kept_counts, noun)));
-    with_empty(peers_reply(kept.into_iter().map(peer_line).collect(), out))
+    let cut = kept.iter().filter(|p| clipped_line(&p.summary).1).count();
+    with_empty(peers_reply(
+        kept.into_iter().map(peer_line).collect(),
+        out,
+        cut,
+    ))
 }
 
 /// The kinds a peers reply counts, in the order its `left_out` note names them.
@@ -1338,8 +1346,8 @@ fn count_of(counts: &[(&str, usize); 3], noun: &str) -> usize {
 }
 
 /// A peers reply holding `records`, with a `left_out` object when any of the `out` counts is
-/// above zero.
-fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
+/// above zero, and a `words_cut` object when `cut`, the records whose words are cut, is.
+fn peers_reply(records: Vec<String>, out: [(&str, usize); 3], cut: usize) -> Value {
     let mut reply = json!({ "records": records });
     let counts: Vec<String> = out
         .iter()
@@ -1355,6 +1363,15 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
                 "(+{} ranked below these left out to keep this reply under budget - narrow with \
                  fewer files, or {})",
                 counts.join(", "),
+                rigger_conductor::prompt_surface::RECORD_RECOVERY
+            ),
+        });
+    }
+    if cut > 0 {
+        reply["words_cut"] = json!({
+            "lines": cut,
+            "note": format!(
+                "(the words of {cut} line(s) above are cut short - {})",
                 rigger_conductor::prompt_surface::RECORD_RECOVERY
             ),
         });
@@ -2669,6 +2686,91 @@ mod tests {
         let line = fill(PEERS_RUN_EMPTY, &[("run", &run)]);
         assert_eq!(reply["nothing_to_list"], json!([line]));
         assert!(reply["left_out"].is_object(), "the file fills the reply");
+    }
+
+    /// A reply in which a record's words are cut counts those lines under `words_cut` and says how
+    /// one is read whole; a reply that cuts none has no such object. With records left out too, it
+    /// counts only the lines it prints and the budget holds with both objects in it.
+    #[test]
+    fn a_peers_reply_says_which_words_it_cut() {
+        let cap = rigger_domain::reply::LINE_BYTES;
+        let whole = "a".repeat(cap);
+        let over = "a".repeat(cap + 1);
+        // 479 bytes of words and one space, in runs of spaces that put the raw text far over.
+        let spaced = format!("{}{}{}", "a".repeat(240), " ".repeat(300), "a".repeat(239));
+        let dots = format!("{}...", "a".repeat(cap - 3));
+        // (the case, each record's words, how many lines are cut)
+        let rows: [(&str, Vec<&str>, u64); 7] = [
+            ("no record is cut", vec!["x", "y"], 0),
+            ("one of two", vec![&over, "x"], 1),
+            ("several", vec![&over, "x", &over], 2),
+            ("words of the cap", vec![&whole], 0),
+            ("words one byte over the cap", vec![&over], 1),
+            ("over only in whitespace that collapses", vec![&spaced], 0),
+            ("whole words that end as a cut line does", vec![&dots], 0),
+        ];
+        let told = |reply: &Value, case: &str, cut: u64| {
+            let words_cut = reply.get("words_cut");
+            assert_eq!(words_cut.is_some(), cut > 0, "{case}: {words_cut:?}");
+            let Some(words_cut) = words_cut else {
+                return;
+            };
+            assert_eq!(words_cut["lines"], cut, "{case}");
+            let note = words_cut["note"].as_str().unwrap();
+            let digits: String = note.chars().filter(char::is_ascii_digit).collect();
+            assert_eq!(digits, cut.to_string(), "{case}: {note}");
+            assert!(
+                note.contains(rigger_conductor::prompt_surface::RECORD_RECOVERY),
+                "{case}: {note}"
+            );
+        };
+        let reply_over = |store: &Store| {
+            let resp = call(&Server::new(store, "run"), PEERS_OF_A_RS);
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.len() <= PEERS_REPLY_BUDGET_BYTES,
+                "the reply text is {} bytes",
+                text.len()
+            );
+            serde_json::from_str::<Value>(text).unwrap()
+        };
+        let decide = |store: &Store, id: String, summary: &str| {
+            append_run(
+                store,
+                crate::contextgraph::TYPE_DECISION_MADE,
+                json!({"id": id, "summary": summary, "governs": ["a.rs"]}),
+            );
+        };
+        for (case, words, cut) in rows {
+            let store = Store::open(":memory:").unwrap();
+            for (i, summary) in words.iter().enumerate() {
+                decide(&store, format!("d-{i}"), summary);
+            }
+            let reply = reply_over(&store);
+            assert_eq!(
+                reply["records"].as_array().unwrap().len(),
+                words.len(),
+                "{case}"
+            );
+            told(&reply, case, cut);
+        }
+
+        // Lines so short that the budget is filled to within one of them, so a note the reserve
+        // did not count would carry the reply over: one cut record left out (the oldest), then two
+        // kept (the newest).
+        let store = Store::open(":memory:").unwrap();
+        decide(&store, "d-old".to_string(), &over);
+        for i in 0..2_000 {
+            decide(&store, format!("d-{i}"), "x");
+        }
+        decide(&store, "d-new".to_string(), &over);
+        decide(&store, "d-newer".to_string(), &over);
+        let reply = reply_over(&store);
+        let records = reply["records"].as_array().unwrap();
+        let left_out = reply["left_out"]["decisions"].as_u64().unwrap() as usize;
+        assert!(left_out > 0);
+        assert_eq!(records.len() + left_out, 2_003);
+        told(&reply, "records left out as well", 2);
     }
 
     /// The bound spawn ranks the tool's reply: a server bound to a spawn of unit u1 puts u1's
