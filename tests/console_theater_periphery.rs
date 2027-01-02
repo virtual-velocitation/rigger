@@ -7,19 +7,28 @@
 //! the records each case names, or of those the built dash sends of a real project.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at, stage, started, three_stages};
+use crate::console_brief_periphery::recorded;
+use crate::console_next_periphery::WORKFLOW as TODAYS;
+use crate::console_page::{
+    answered, dash_over, drive_page, json_at, over_the_served_core, stage, started, three_stages,
+};
 
 use common::cli::{
-    init_event_log, rigger_file, run_rigger_ok, seed_run_events, start_run, temp_rigger_project,
+    init_event_log, rigger_file, run_rigger_ok, seed_on_the_run, seed_run_events, start_run,
+    temp_rigger_project, temp_store_project,
 };
 use common::fixtures::{
-    a_harm, a_question, claiming, ev_at, on_piece, raising, subdirectory_of,
+    a_harm, a_question, claiming, ev, ev_at, on_piece, raising, run_started, subdirectory_of,
     temp_git_project_with_commit, waiting_on, STAGE_KEYS_LISTED,
 };
 use common::git::{nested_worktree, relocated_worktree};
 use common::served::{body_of, get_raw_reading_workflow, header_value, http_probe, split_response};
-use rigger::console::theater::{theater, DeclaredStage};
+use rigger::console::next::next;
+use rigger::console::plan::plan;
+use rigger::console::theater::{theater, DeclaredStage, META_STAGES};
 use rigger::dash::WorkflowView;
+use rigger::eventstore::Event;
+use rigger::run::RunStarted;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -158,6 +167,7 @@ fn over_the_theater(drive: &str) -> String {
           return given.name === "theater" ? answer(given) : {{ run: "none" }}; }}; }};
         const HEAD = [["Piece", "State", "Attempt, counted or not"]];
         const DRAWN = "The run's own workflow was not recorded. The project's workflow is drawn, as it stands today.";
+        const CHANGED = "The run's workflow changed after it started. The one in force at this moment is drawn.";
         {drive}"#
     )
 }
@@ -299,6 +309,162 @@ fn the_theater_follows_the_position_the_slider_shows() {
     drive_page("#/theater?at=1", "UTC", true, &drive, claim);
 }
 
+/// `event` as the page's feed marks a pin of the run's definition that put `stages` in force.
+fn marked(event: Event, stages: &[DeclaredStage]) -> Event {
+    event.with_meta(META_STAGES, json!(stages).to_string())
+}
+
+/// IN WHICH WORKFLOW EACH VIEW SAYS IT READS THE RUN (spec 326): given one on record, the Theater, the
+/// rail and the Plan say nothing of the project's file, whether it can be read or not; given none, the
+/// Theater says that it was not recorded and that today's is drawn, and, where that cannot be read, each of
+/// the three says why. Where a later pin changed it, the Theater alone says that it changed. What it draws
+/// beside those words names the workflow that holds no stage for a piece.
+#[test]
+fn the_views_say_nothing_of_the_projects_workflow_where_the_run_recorded_its_own() {
+    let own = || vec![stage("build", &[], true)];
+    let holds_no_piece = || vec![stage("only", &[], false)];
+    let todays = || vec![stage("implement", &[], true)];
+    let start = || run_started("r1", &[]);
+    let planned = || ev("DagRecorded", r#"{"units":["u"]}"#);
+    let repinned = || marked(ev("DecisionMade", r#"{"id":"d-1"}"#), &own());
+    // What each view answers of `read`, the page having passed `stages`.
+    let views = |read: &[Event], stages: Vec<DeclaredStage>| {
+        json!({
+            "theater": answered(theater, read, stages.clone()),
+            "next": answered(|read, max, stages| next(read, &[], max, stages), read, stages.clone()),
+            "plan": answered(plan, read, stages),
+        })
+    };
+    let recorded = [marked(start(), &own()), planned()];
+    let changed = [marked(start(), &todays()), planned(), repinned()];
+    let unplaced = [marked(start(), &holds_no_piece()), planned()];
+    let none = [start(), planned()];
+    let drive = over_the_theater(&format!(
+        r#"
+        const READ = [true, {{ stages: {todays} }}], UNREAD = [false, "<u>x</u>: unknown key"];
+        const WHY = "The project's workflow could not be read, so no closing stage is told apart from the pieces: <u>x</u>: unknown key";
+        const U = [HEAD, [["u", "not started", "none yet"]]], FANS_OUT = "Fans out into the pieces of the work.";
+        // (the workflow on record, today's file, what the core answers, the Theater, the rail's note, the Plan's words)
+        const cases = [
+          ["on record", UNREAD, {recorded_unread}, ["build", FANS_OUT, U], null, []],
+          ["on record", READ, {recorded_read}, ["build", FANS_OUT, U], null, []],
+          ["none", READ, {none_read}, [DRAWN, "implement", FANS_OUT, U], null, []],
+          ["none", UNREAD, {none_unread},
+            ["The run's own workflow was not recorded, and the project's could not be read: <u>x</u>: unknown key", U], WHY, [WHY]],
+          ["changed", UNREAD, {changed}, [CHANGED, "build", FANS_OUT, U], null, []],
+          ["one that holds no stage for the piece", UNREAD, {unplaced},
+            ["only", "No piece of the run stands in this stage.", "Pieces of the run that no stage of its workflow holds", U], null, []],
+        ];
+        await settle();
+        for (const [record, [ok, body], views, theater, rail, plan] of cases) {{
+          const when = record + ", today's file " + (ok ? "read" : "not read");
+          CORE.view = function(given){{ return views[given.name] || {{ run: "none" }}; }};
+          tab("theater"); askedWorkflow[askedWorkflow.length - 1](ok, body); await settle();
+          same(shown(), theater, when + ": the Theater");
+          same(saidBy(["nextNone"]), [rail], when + ": the rail");
+          tab("plan"); await settle();
+          same(document.getElementById("planSaid").kids.map(function(p){{ return p.textContent; }}), plan, when + ": the Plan");
+        }}
+        "#,
+        todays = json!(todays()),
+        recorded_unread = views(&recorded, vec![]),
+        recorded_read = views(&recorded, todays()),
+        none_read = views(&none, todays()),
+        none_unread = views(&none, vec![]),
+        changed = views(&changed, vec![]),
+        unplaced = views(&unplaced, vec![]),
+    ));
+    let claim = "the views say nothing of the project's workflow where the run recorded its own";
+    drive_page("#/theater", "UTC", true, &drive, claim);
+}
+
+/// THE WORKFLOW CHANGED FROM THE PIN ON (spec 326): the Theater says so at the pin that changed the run's
+/// stages, in whose stages it then draws the run, and not at a moment before it, which it draws in those
+/// the run started with.
+#[test]
+fn the_theater_says_that_the_workflow_changed_from_the_pin_on_that_changed_it() {
+    let pin = ev("DecisionMade", r#"{"id":"d-1"}"#);
+    let read = [
+        marked(run_started("r1", &[]), &[stage("first", &[], true)]),
+        marked(pin, &[stage("second", &[], true)]),
+    ];
+    let drive = over_the_theater(&format!(
+        r#"
+        const AT = {{ 3: {before}, 5: {after} }};
+        theaterIs(function(given){{ return AT[given.position]; }});
+        await settle();
+        askedWorkflow.forEach(function(answer){{ answer(true, {{ stages: [] }}); }}); await settle();
+        const DRAWS = ["Fans out into the pieces of the work.", "No piece of the run stands in this stage."];
+        const BEFORE = ["first"].concat(DRAWS), AFTER = [CHANGED, "second"].concat(DRAWS);
+        same(shown(), AFTER, "at the pin");
+        slide(3); same(shown(), BEFORE, "before it");
+        key("End"); same(shown(), AFTER, "at the pin again");
+        "#,
+        before = answered(theater, &read[..1], vec![]),
+        after = answered(theater, &read, vec![]),
+    ));
+    let claim = "the Theater says that the workflow changed from the pin on";
+    drive_page("#/theater", "UTC", true, &drive, claim);
+}
+
+/// THE THREE VIEWS DRAW THE WORKFLOW THE RUN RECORDED (spec 326), given a run on the record whose workflow
+/// differs from the project's file as it stands, WHEN its console is open, THEN the built dash's page, by the
+/// core it serves, draws the Theater in the recorded stages, without a word of the file, and the rail and the
+/// Plan tell the recorded closing stage apart from the piece, which by the file is a piece too.
+#[test]
+fn the_built_dash_draws_a_run_in_the_workflow_it_recorded() {
+    let project = temp_store_project();
+    let root = project.path();
+    std::fs::write(rigger_file(root, "workflow.yml"), TODAYS).unwrap();
+    let start = RunStarted {
+        run: "r1".to_string(),
+        spec: "specs/x.md".to_string(),
+        workflow: recorded(&[
+            ("plan", &[]),
+            ("implement", &["plan"]),
+            ("wrap-up", &["implement"]),
+        ]),
+        ..RunStarted::default()
+    };
+    seed_on_the_run(root, start.to_event().unwrap());
+    seed_run_events(
+        root,
+        &[
+            (
+                "DagRecorded",
+                r#"{"units":["plan","u","wrap-up"],"planning":["plan"],
+                    "needs":{"u":["plan"],"wrap-up":["u"]}}"#,
+            ),
+            ("UnitStarted", r#"{"id":"plan"}"#),
+            ("UnitIntegrated", r#"{"id":"plan"}"#),
+        ],
+    );
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = over_the_theater(&format!(
+        r#"
+        askedWorkflow.forEach(function(answer){{ answer(true, {workflow}); }}); await settle();
+        const WAITS = ["not started", "none yet"];
+        same(shown(), ["plan", [HEAD, [["plan", "integrated", "1"]]],
+          "implement", "Fans out into the pieces of the work, after plan.", [HEAD, [["u"].concat(WAITS)]],
+          "wrap-up", "After implement.", [HEAD, [["wrap-up"].concat(WAITS)]]], "the Theater");
+        const lines = document.getElementById("next").kids[0].kids.map(function(li){{ return li.kids[1].textContent; }});
+        same(lines, ["u is ready to build", "wrap-up runs once every piece lands: 0 of 1 landed"], "the rail");
+        tab("plan"); await settle();
+        same(document.getElementById("planPieces").kids.map(function(kid){{ return kid.textContent; }}), ["u"], "the Plan");
+        "#,
+        workflow = json_at(&served, WORKFLOW),
+    ));
+    let drive = format!(
+        "Object.assign(SNAPSHOT, {snapshot});\n{}",
+        over_the_served_core(state.path(), &drive),
+        snapshot = json_at(&served, "/api/console/snapshot"),
+    );
+    let claim = "the built dash draws a run in the workflow it recorded";
+    drive_page("#/theater", "UTC", true, &drive, claim);
+}
+
 /// WHEN THE PAGE ASKS FOR THE WORKFLOW, which the Theater and what is next share (spec 323): as it
 /// opens, when a run starts and when a closed stream is recovered, whichever view is shown, and when the
 /// Theater is, and at no other event; and of two requests under way the later one's answer stands,
@@ -307,7 +473,7 @@ fn the_theater_follows_the_position_the_slider_shows() {
 fn the_page_asks_for_the_workflow_when_it_may_have_changed() {
     let drive = over_the_theater(
         r#"
-        theaterIs(function(given){ return { run: "started", unplaced: [],
+        theaterIs(function(given){ return { run: "started", workflow: "not-recorded", unplaced: [],
           stages: given.stages.map(function(stage){ return Object.assign({ pieces: [] }, stage); }) }; });
         const named = function(name){ return { stages: [{ name: name, needs: [], fans_out: false }] }; };
         const drawn = function(){ return shown()[1]; };

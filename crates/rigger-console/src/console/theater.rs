@@ -123,6 +123,7 @@ pub(super) fn has_none_to_come(unit: &Unit) -> bool {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::test_support::{ev, run_started};
 
     /// The stage `name`, which needs `needs`.
@@ -140,6 +141,116 @@ pub(super) mod tests {
         let mut read = vec![run_started("r1", &[])];
         read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
         theater(&read, 0, declared.to_vec()).expect("the records fold")
+    }
+
+    /// THE STAGES A RUN IS READ IN (spec 326): those its latest pin put in force, a workflow of no stage
+    /// among them, else those passed, and which of the two they are. Only stages that differ from those
+    /// the start recorded are a change since, one that recorded none differing from any, and a pin that
+    /// holds none, or whose mark cannot be read, leaves none on record. Nothing of an earlier run counts.
+    #[test]
+    fn a_run_is_read_in_the_stages_in_force_else_in_those_passed() {
+        use Workflow::{Changed, NotRecorded, Recorded};
+        type Stages<'a> = Option<&'a [DeclaredStage]>;
+        let one = |name: &str| vec![stage(name, &[], true)];
+        let gated = vec![DeclaredStage {
+            gates: vec!["tests".to_string()],
+            ..stage("first", &[], true)
+        }];
+        let marked = |event: Event, stages: Stages| {
+            event.with_meta(META_STAGES, serde_json::to_string(&stages).unwrap())
+        };
+        let start = || run_started("r1", &[]);
+        let other = || ev(TYPE_DECISION_MADE, r#"{"id":"d"}"#);
+        let started = |stages: Stages| marked(start(), stages);
+        let pinned = |stages: Stages| marked(other(), stages);
+        let (first, second) = (one("first"), one("second"));
+        let (first, second) = (Some(&first[..]), Some(&second[..]));
+        // (the case, the records, the stages the run is read in, which they are)
+        let rows = [
+            (
+                "no mark",
+                vec![start(), other()],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a start that holds none",
+                vec![started(None)],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a start with a mark, before the pin",
+                vec![started(first), other()],
+                one("first"),
+                Recorded,
+            ),
+            (
+                "at the pin",
+                vec![started(first), other(), pinned(second)],
+                one("second"),
+                Changed,
+            ),
+            (
+                "after the pin",
+                vec![started(first), other(), pinned(second), other()],
+                one("second"),
+                Changed,
+            ),
+            (
+                "a pin with the start's own stages",
+                vec![started(first), pinned(first)],
+                one("first"),
+                Recorded,
+            ),
+            (
+                "a change taken back",
+                vec![started(first), pinned(second), pinned(first)],
+                one("first"),
+                Recorded,
+            ),
+            (
+                "a pin that changed a stage's gates alone",
+                vec![started(first), pinned(Some(&gated))],
+                gated.clone(),
+                Changed,
+            ),
+            (
+                "a start that holds none, then a pin with stages",
+                vec![started(None), pinned(first)],
+                one("first"),
+                Changed,
+            ),
+            (
+                "a later pin that holds none",
+                vec![started(first), pinned(None)],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a mark that cannot be read",
+                vec![started(first), other().with_meta(META_STAGES, "{")],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a workflow of no stage",
+                vec![started(Some(&[]))],
+                vec![],
+                Recorded,
+            ),
+            (
+                "a second run with no mark",
+                vec![started(first), pinned(second), run_started("r2", &[])],
+                one("passed"),
+                NotRecorded,
+            ),
+        ];
+        for (case, records, stages, workflow) in rows {
+            let read = RunRead::current(&records, 0).expect("the records fold");
+            let read_in = in_force(&read, one("passed"));
+            assert_eq!(read_in, (stages, workflow), "{case}");
+        }
     }
 
     /// THE ORDER THEIR NEEDS GIVE: a stage comes after every stage it needs, those of equal place
