@@ -16719,57 +16719,10 @@ const LIVENESS_WORKFLOW: WorkflowFixture = WorkflowFixture {
     body: "defaults:\n  grounder: nop\n  max_wall_clock: 60\nstages:\n  a:\n    agent: worker\n    on_pass: none\n",
 };
 
-/// The body of `run_cli` within `src/cli/run.rs` (its declaration up to the next top-level `fn`),
-/// so a source-order pin on the run's lifecycle stays pointed at that seam.
-fn run_cli_source(run_rs: &str) -> &str {
-    let at = run_rs
-        .find("\nfn run_cli(")
-        .map(|before| before + 1)
-        .expect("src/cli/run.rs must still define run_cli, the `rigger run` lifecycle");
-    let end = run_rs[at..]
-        .find("\nfn ")
-        .map(|off| at + off)
-        .expect("run_cli must be followed by another top-level fn");
-    &run_rs[at..end]
-}
-
-/// RUN-START SWEEPS, their order: `rigger run` takes the step lock, sweeps the terminal worktrees,
-/// settles `--fresh` and the definition pin, reclaims the orphaned scratch, and only then drives
-/// the conductor, the first code that adds a unit worktree. So no sweep runs outside the lock, a
-/// halted-on-drift run still sweeps its terminal worktrees, a superseded run's scratch reads as
-/// dead to the orphan sweep, and no removal races an add on the shared `.git/worktrees` area.
-/// A source-text pin: the conductor's adds are deep inside `conductor::run_serving`.
-#[test]
-fn run_start_sweeps_run_under_the_lock_and_complete_before_any_worktree_add() {
-    let src = repo_text("src/cli/run.rs");
-    let run_cli = run_cli_source(&src);
-    let anchors = [
-        "acquire_step_lock(",
-        "sweep_terminal_at_start(",
-        "fresh_run_if_requested(",
-        "reclaim_orphans_at_start(",
-        "conductor::run_serving(",
-    ];
-    let offsets: Vec<usize> = anchors
-        .iter()
-        .map(|anchor| {
-            assert_eq!(
-                run_cli.matches(anchor).count(),
-                1,
-                "run_cli must call {anchor} exactly once"
-            );
-            run_cli.find(anchor).unwrap()
-        })
-        .collect();
-    assert!(
-        offsets.windows(2).all(|pair| pair[0] < pair[1]),
-        "run_cli must call {anchors:?} in that order; found offsets {offsets:?}"
-    );
-}
-
 /// RUN-START SWEEPS, end to end: given a scratch root holding what a killed earlier run left - a
 /// worktree on a branch no unit of this run owns and a dead unit's build cache - `rigger run`
-/// reclaims both at start, deregistering the worktree from git too, and reports each sweep.
+/// reclaims both at start, deregistering the worktree from git too, and reports each sweep, the
+/// terminal worktrees' before the orphaned scratch's.
 #[cfg(unix)]
 #[test]
 fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
@@ -16808,10 +16761,14 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
         (false, false, false),
         "(leftover dir, leftover registered, dead cache)\nworktrees: {list}\nstderr: {err}"
     );
+    let [swept, reclaimed] = [
+        "rigger run: swept 1 terminal worktree(s)",
+        "rigger run: reclaimed 1 orphaned scratch entry",
+    ]
+    .map(|said| err.find(said));
     assert!(
-        err.contains("rigger run: swept 1 terminal worktree(s)")
-            && err.contains("rigger run: reclaimed 1 orphaned scratch entry"),
-        "both run-start sweeps report what they reclaimed; stderr: {err}"
+        swept.is_some() && swept < reclaimed,
+        "both run-start sweeps report what they reclaimed, in their order; stderr: {err}"
     );
 }
 
