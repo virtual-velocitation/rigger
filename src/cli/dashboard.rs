@@ -625,7 +625,7 @@ fn dash_reap_idle_window() -> std::time::Duration {
 /// 5 round 2: cross-project agent liveness) - that project's OWN `.rigger/workflow.yml`
 /// configured workdir, read through the LIGHTWEIGHT [`config_store::read_scratch_workdir`] probe
 /// (never the full [`config::load`], which would additionally require a loadable agent fleet
-/// and a passing [`config::Config::validate`] just to learn one string field - a foreign
+/// and a passing [`config_store::Validate::validate`] just to learn one string field - a foreign
 /// project this singleton never launched has no business failing this scan over its own
 /// unrelated config shape), applied through the SAME read-only resolver every other
 /// scratch-touching command in this binary shares ([`rigger::worktree::scratch_root_path`], the

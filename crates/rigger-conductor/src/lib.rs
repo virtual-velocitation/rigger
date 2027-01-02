@@ -41,13 +41,12 @@ pub mod verdict_mac;
 // The modules the moved code names by their historical `crate::` paths.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_agent_host::driver;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_config::config;
-#[cfg(any(feature = "store", not(feature = "core")))]
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_config::config_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_domain::{
-    blocker, canary, failure, instructions, ledger, metrics, playbooks, retention, run, safety,
+    blocker, canary, config, failure, instructions, ledger, metrics, playbooks, retention, run,
+    safety,
 };
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::{spec, test_cases};

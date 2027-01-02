@@ -17,14 +17,14 @@ use common::fixtures::{
 };
 use rigger::conductor::STREAM;
 use rigger::conductor::{AgentDriver, AgentResult, Deps, Error, SpawnOpts};
-use rigger::config::{AgentDef, Config, Gate, Stage};
+use rigger::config::{AgentDef, Config, Gate, Stage, Workflow};
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore};
 use rigger::gate::ExecRunner;
 use rigger::run::workflow::workflows_of;
 use rigger::run::{Definition, RunStart};
 use rigger::wave::recorded_workflow;
-use rigger_domain::agent::{HelperCopy, SpawnHost};
+use rigger_domain::agent::{HelperCopy, RunDefinition, SpawnHost};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -346,6 +346,7 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
             criteria: Vec::new(),
             log: &log,
             check_emit: &rigger::contextgraph::check_emit,
+            definition: &rigger_config::config_store::ProjectDefinition,
             spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
@@ -448,6 +449,7 @@ fn a_run_that_lands_a_changed_workflow_reads_it_after_the_one_it_started_with() 
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &rigger::contextgraph::check_emit,
+            definition: &rigger_config::config_store::ProjectDefinition,
             spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
@@ -528,6 +530,7 @@ fn a_landing_re_pins_the_run_to_the_helpers_its_own_host_reads() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &rigger::contextgraph::check_emit,
+            definition: &rigger_config::config_store::ProjectDefinition,
             spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: SpawnHost {
                 read_helpers: helpers_of_the_double,
@@ -547,5 +550,63 @@ fn a_landing_re_pins_the_run_to_the_helpers_its_own_host_reads() {
         let expected = if re_pins { held() } else { started.clone() };
         assert_eq!(pin, expected, "{case}");
         assert_eq!(pin != started, re_pins, "{case}");
+    }
+}
+
+/// A definition answering a next hash at each read, and recording what it is asked.
+struct AskedDefinition {
+    hashes: Mutex<Vec<Option<&'static str>>>,
+    asked: Mutex<Vec<&'static str>>,
+}
+
+impl RunDefinition for AskedDefinition {
+    fn hash(&self, _dir: &str, _helpers: &[HelperCopy]) -> Option<String> {
+        self.asked.lock().unwrap().push("hash");
+        self.hashes.lock().unwrap().remove(0).map(str::to_string)
+    }
+
+    fn workflow(&self, _dir: &str) -> Option<Workflow> {
+        self.asked.lock().unwrap().push("workflow");
+        None
+    }
+}
+
+/// GIVEN a run pinned to a definition, WHEN it lands a unit, THEN the hash is read before the move
+/// and after it, and the workflow only where both hashes were read.
+#[test]
+fn a_move_reads_the_workflow_only_where_the_hash_was_read_on_both_sides_of_it() {
+    for (before, after, asked) in [
+        (
+            Some("pin"),
+            Some("moved"),
+            &["hash", "hash", "workflow"][..],
+        ),
+        (Some("pin"), None, &["hash", "hash"]),
+        (None, Some("moved"), &["hash", "hash"]),
+    ] {
+        let dir = temp_git_project_with_commit();
+        let repo = dir.path();
+        let store = Store::open(":memory:").unwrap();
+        rigger::run_store::ensure_started_pinned(&store, &[], "pin", false, "", "", "").unwrap();
+        let driver = LandingDriver {
+            file: "unit-a.rs",
+            text: "fn work() {}\n",
+        };
+        let definition = AskedDefinition {
+            hashes: Mutex::new(vec![before, after]),
+            asked: Mutex::default(),
+        };
+        let deps = Deps {
+            definition: &definition,
+            ..common::fixtures::bare_deps(&store, &driver, &ExecRunner, repo.to_str().unwrap())
+        };
+        let agents = ["worker", "lens", "judge"];
+        let cfg = config(repo, repo, &agents, "exit 0", vec![unit("unit-a", &[])]);
+        run(&cfg, &deps).unwrap();
+        assert_eq!(
+            *definition.asked.lock().unwrap(),
+            asked,
+            "{before:?} then {after:?}"
+        );
     }
 }

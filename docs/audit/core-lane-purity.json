@@ -2,7 +2,6 @@
   "spec": "93",
   "criterion": "1 - THE CORE LANE IS PURE",
   "core_modules": [
-    "crates/rigger-config/src/config.rs",
     "crates/rigger-console/src/console/mod.rs",
     "crates/rigger-console/src/console/map.rs",
     "crates/rigger-console/src/console/theater.rs",

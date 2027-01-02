@@ -119,7 +119,7 @@ impl RunCtx<'_> {
     /// so a deferred gate ([`run_deferred_gates`](Self::run_deferred_gates)), an agent-spawn
     /// build (every `SpawnOpts.env`) and every other gate can never derive two disagreeing copies.
     ///
-    /// A refused declaration is caught by `Config::validate` at run start for the ordinary CLI
+    /// A refused declaration is caught by `Config::check` at run start for the ordinary CLI
     /// entry points (`config::load` calls it before `self.cfg` can exist), but [`run`] is a
     /// `pub` library entry point too: a caller that builds a `Config` by hand and passes it
     /// straight to [`run`] never goes through `config::load`. This function therefore

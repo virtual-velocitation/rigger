@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{AgentDef, Config, LaterRounds, RegenerateRule, ReviewStep, Stage};
+#[cfg(test)]
 use crate::config_store;
 use crate::contextgraph::{self, Graph, OpenGraph, RecordFold};
 #[cfg(test)]
@@ -104,7 +105,8 @@ pub use rigger_domain::agent::{
     SpawnHost, SpawnOpts, TreeDuty, STORE_FAULT_MARKER, TYPE_UNIT_PROPOSED,
 };
 use rigger_domain::agent::{
-    in_producer_output, HostModel, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
+    in_producer_output, HostModel, RunDefinition, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER,
+    PARKED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
@@ -3051,6 +3053,8 @@ pub struct Deps<'a> {
     pub spawn_host: SpawnHost,
     /// What the files of the run's spawns say: whether one is halted, and how one is named.
     pub spawn_markers: &'a dyn SpawnMarkers,
+    /// The definition the run's checkout holds, read before and after each move of its branch.
+    pub definition: &'a dyn RunDefinition,
     /// The project's code store, asked to advance right after every landed merge; None advances
     /// nothing. The store follows the desk's `HEAD`, which a landing on the item does not move:
     /// the advance takes up a desk `HEAD` that moved meanwhile, and the landing itself reaches
@@ -3402,7 +3406,7 @@ fn drive(
         pending_landing: Mutex::new(pending_landing),
         landed: Mutex::new(landed),
         // The failure taxonomy is built ONCE here from the same validated config the run
-        // loads (its regexes were compiled and classes checked at `Config::validate`), so
+        // loads (its regexes were compiled and classes checked at `Config::check`), so
         // every gate-failure classification this run makes reads one rule set.
         taxonomy: cfg
             .workflow
@@ -4104,7 +4108,7 @@ impl RunCtx<'_> {
     }
 
     /// The definition the run holds now, hashed exactly as a launch of this run hashes it
-    /// ([`config_store::definition_hash`] over the directory the config was loaded from, which
+    /// ([`RunDefinition::hash`] over the directory the config was loaded from, which
     /// for a run `rigger run` drives in a repository is its checkout, the item's tree, folding
     /// the helpers the run's host reads in that checkout), or None where there is no checkout or no on-disk
     /// project to hash, or a file of it cannot be read: a move then re-pins nothing and the next
@@ -4114,16 +4118,14 @@ impl RunCtx<'_> {
             return None;
         }
         let helpers = (self.deps.spawn_host.read_helpers)(Path::new(&self.deps.repo))?;
-        config_store::definition_hash(&self.cfg.dir, &helpers).ok()
+        self.deps.definition.hash(&self.cfg.dir, &helpers)
     }
 
     /// The workflow of the definition [`Self::checkout_definition`] hashes, as a re-pin records it
     /// (spec 220): read afresh, since the config the run was loaded with is from before the move, and
     /// empty where the checkout holds none that parses, which its re-pin then leaves unrecorded.
     fn checkout_workflow(&self) -> String {
-        let read = config_store::load_project_workflow(Path::new(&self.cfg.dir));
-        read.ok()
-            .flatten()
+        (self.deps.definition.workflow(&self.cfg.dir))
             .map(|workflow| recorded_workflow(&workflow))
             .unwrap_or_default()
     }
@@ -5300,7 +5302,7 @@ impl RunCtx<'_> {
         let Some(author) = self.cfg.workflow.defaults.declared_test_author() else {
             return Ok(None);
         };
-        // A load refuses a declared id no agent defines (`Config::validate`); a config that never
+        // A load refuses a declared id no agent defines (`Config::check`); a config that never
         // went through one fails here, before any spawn, as an unknown review agent does.
         let sdet_def = self.stage_agent(st, ROLE_SDET_AUTHOR, author, attempt)?;
         // The SDET-author spawn is part of the IMPLEMENT lifecycle stage (the build seam), reached
