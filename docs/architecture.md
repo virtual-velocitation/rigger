@@ -1078,9 +1078,9 @@ top of this document gives the full design; this is its shape.
 - **Test views.** Test code is held in the snapshot and filtered by one `tests` option on every
   reader (CLI `--tests`, MCP `tests`, dash `tests=`): `exclude` (the default), `include`, `only`.
   A read that hides tests reports how many it hid.
-- **The project walk** (`crates/rigger-grounder/src/ingest.rs`) still lowers the tree into
-  per-file batches keyed `<prefix>/<file>@<hash>#<i>` (`gc` code, `gd` design, `gw` workflow) for
-  the offline passes that read them; the log records none of it.
+- **An older store's derived events** are per-file batches keyed `<prefix>/<file>@<hash>#<i>`
+  (`gc` code, `gd` design, `gw` workflow), which `crates/rigger-domain/src/ingest.rs` reads; the
+  log records none any more.
 
 **Moving an older store to this shape** is fold rule 7. `rigger setup` advances the code store,
 then refolds `graph.db` from the record events alone into a shadow beside it and compares the
@@ -1534,8 +1534,8 @@ removal.
   context-graph projector), `rigger-os` (process spawn, the reaper, the build budget and the
   files of a spawn),
   `rigger-worktree` (per-unit worktrees and landing), `rigger-gates` (the gate
-  runner), `rigger-agent-host` (the agent hosts), `rigger-grounder` (the grounders and the source
-  ingest) and `rigger-config` (the operator's `.rigger/` tree) implement the interfaces.
+  runner), `rigger-agent-host` (the agent hosts), `rigger-grounder` (the grounders and the extraction
+  of a source file to facts) and `rigger-config` (the operator's `.rigger/` tree) implement the interfaces.
 - Ring 4, delivery: `rigger-console` (the console fold shared by `rigger status` and the
   console page), `rigger-servers` (the HTTP dashboard and the MCP server) and `rigger-console-wasm` (the
   console's WebAssembly ABI) present the run.

@@ -143,6 +143,8 @@ pub mod liveness {
     };
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_domain::ingest;
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::matters;
 /// The classes of event (spec 107): the perception and episodic type lists and the ledger entry.
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -157,8 +159,6 @@ pub use rigger_domain::safety;
 pub use rigger_domain::sidecar;
 pub use rigger_domain::sleep_hold;
 pub use rigger_domain::spec_path;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use rigger_grounder::ingest;
 /// The combined lookup engine `rigger graph --lookup` and `rigger_graph`'s `lookup` answer through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_grounder::lookup;
