@@ -895,8 +895,8 @@ fn the_memory_holds_what_the_ranked_list_holds_newest_first() {
 
 /// WHAT THE MEMORY GIVES BESIDE THE PEER'S LINE (spec 304): the places a record names as it writes
 /// them, a lesson's or a finding's file after what it is about; and, of a record a decision
-/// superseded, that decision's id and whether a listed record carries it, which an obligation's
-/// does not unless another record has the same id. A record historical for another reason, and
+/// superseded, that decision's id and whether a listed record carries it, which the operator's
+/// obligation's does not unless another record has the same id. A record historical for another reason, and
 /// one in force, name no such decision.
 #[test]
 fn the_memory_gives_each_records_places_and_what_replaced_it() {

@@ -86,8 +86,7 @@ reuses that verdict for the same commit instead of running the gate again.
   where the project's test helpers live and reused when it exists; when a second test home needs
   one the first already spells, it moves to the shared home and both call it, no assertion or
   expected value changed. Duplication you did not write is the tree's debt: your hand-over names
-  it and you do not lift it; record it once as a `DecisionMade` naming the files and saying that
-  its fix is owed, which the orchestrator makes an obligation. A lift's call-site
+  it and you do not lift it; it is a fault you did not cause (below). A lift's call-site
   rewrite does not make a statement yours.
   Check: each shape you add was looked up where the project's test helpers live, and each
   behaviour your tests check over several values reads as one table.
@@ -124,6 +123,28 @@ reuses that verdict for the same commit instead of running the gate again.
   half-edited. Check: no job you started is still running and `git status --porcelain` is empty
   when you end your turn.
 
+## A fault you did not cause
+
+A fault that is no part of your piece - code that was wrong before it, a rule the tree breaks,
+duplication you did not write - is neither mended in your piece nor passed over. Record it once, as a
+`DecisionMade` that names its files in `governs` and carries `owed`:
+
+{"id":"<new-short-id>","summary":"<the fault, and the principle or promise it breaks>","governs":["<file>"],"owed":{"owner":"orchestrator","reason":"<why it is to be mended>","closes":"<what closes it>"}}
+
+It is then an obligation: `rigger owed` lists it until a decision closes it, whatever becomes of your
+piece or your run.
+
+- **One thing alone stops you from recording it**: a peer record of that fault, for those files, whose
+  line in the peers listing reads `LIVE, owed`. A lesson, a decision without `owed` and a closed
+  obligation do not. In doubt, record it: a second record costs one closing, and a missed one is owed by
+  nobody.
+- **It stays yours** for each attempt of your role on your piece in this run, until the orchestrator
+  restates it. Found mended, it is closed by a decision of another id that names it in `supersedes`. You
+  can neither state again nor close anybody else's. A fault that is back after its obligation was closed
+  is recorded under a new id.
+- **What your piece was asked to do is never owed this way.** It is built, or your account says under
+  `not_done` that it was not. A reviewer who meets an obligation for it treats the criterion as unmet.
+
 ## When you review
 
 A change is reviewed in one of two ways, and your task says which. In a review of steps the
@@ -153,9 +174,8 @@ promise the code does not keep. If you can show neither, the point is a preferen
 is pedantic. An unmet criterion counts only where it is this piece's own, and where several pieces
 share one, only for the part this piece was given. Code the change broke is its builder's to mend,
 in any file and in any round, however many rounds missed it. Code that was already wrong before the
-change does not stop it, unless this piece cannot meet its criterion without mending it: record it
-once as a `DecisionMade` naming the file and the principle or promise it breaks and saying that its
-fix is owed, which the orchestrator makes an obligation, and leave it out of the review. Where a
+change does not stop it, unless this piece cannot meet its criterion without mending it: it is a
+fault the change did not cause (above), so record it as that and leave it out of the review. Where a
 piece of this run that has already landed made it wrong, that is a point for the decider.
 
 In a meeting a point is mended where it is raised. Every real flaw is said there: wrong code, a

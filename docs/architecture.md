@@ -1199,8 +1199,12 @@ flowchart LR
 **Live awareness, concretely.** Each `rigger peers` call, and each MCP `rigger_peers` call,
 is one read of the run's peer records (`sidecar::Sidecar::read`): the current run's events
 from its boundary and every run's carried-over decisions, lessons and findings. The read leaves
-out every obligation, a decision carrying `owed`, but an orchestrator's ask, a message too (below): what is
-owed is the operator's ledger, never a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
+out every obligation opened at a terminal, a decision carrying `owed`, but an orchestrator's ask, a message too
+(below). One an agent of a run opened is its decision like any other (`telling::is_listed`): while it is open the
+newest record by which an agent states it is in force and its line says that it is owed, whatever the operator
+restates (`obligations::Ledger::agents_open`, `RankedPeer::owed`), and once closed it reads as any record a later one
+replaced. Who may write which obligation is the emit guard's to say, in one place for every emit surface
+(`obligations::refuse_emit`): the operator any, an agent one of its own run, piece and role. The read leaves out every question about a spec too, a decision carrying `question`,
 whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, but a line of the
 owner's passed on as his, which is listed as any word of his, and
 every claim that one holds a piece, a decision carrying `claim`, which read with their question. A by-id show of each still resolves it, from the graph while the graph

@@ -46,7 +46,6 @@ skill, a hook) is specified and tested as behavior: given a state, when the oper
 then the observable outcome, in a periphery test named for the behavior and exercising the
 real surface, never the internals.
 
-When you find a violation you did not cause, record it as a `DecisionMade` naming the file and
-the principle and saying that its fix is owed; do not extend it. An agent in a run cannot open an
-obligation, so the orchestrator makes your record one it owes. A recorded violation is not a fixed
+When you find a violation you did not cause, do not extend it: record it as the working discipline
+says under "A fault you did not cause", naming the principle. A recorded violation is not a fixed
 one, and a list of allowed exceptions is never added to.
