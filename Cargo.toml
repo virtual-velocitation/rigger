@@ -64,6 +64,7 @@ just_underscores_and_digits = "deny"
 misnamed_getters = "deny"
 wrong_self_convention = "deny"
 # Nothing fails silently.
+map_err_ignore = "deny"
 unused_result_ok = "deny"
 # A count is no measure of simplicity.
 too_many_arguments = "allow"

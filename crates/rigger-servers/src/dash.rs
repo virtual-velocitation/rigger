@@ -5416,7 +5416,7 @@ fn query_param<'a>(target: &'a str, key: &str) -> Option<&'a str> {
 /// The place on the log that query parameter `key` of `target` gives, or why what it gives is none.
 fn place_param(target: &str, key: &str) -> Result<Option<Position>, String> {
     let place = query_param(target, key).map(str::parse).transpose();
-    place.map_err(|_| format!("dash: `{key}` names a place on the log by its number"))
+    place.map_err(|e| format!("dash: `{key}` names a place on the log by its number: {e}"))
 }
 
 /// What the meeting `target` asks for is on: the spec `spec`, or the attempt `attempt` of the piece `piece` of
@@ -12008,15 +12008,18 @@ mod tests {
     /// WHAT A REQUEST ASKS OF THE MESSAGES (spec 321): the page its one parameter names, the newest with none,
     /// and of several the first of an id, a place to read after and one to read before; beside any of them the
     /// place the record is read as of. A place that is no number is refused whichever page is answered,
-    /// naming its parameter.
+    /// naming its parameter and why.
     #[test]
     fn a_request_for_the_messages_names_a_page_and_a_moment() {
         let ending = |id: &str| Sought::EndingWith(id.to_string());
-        let refused = |key: &str| {
+        let refused = |key: &str, given: &str| {
+            let why = given.parse::<Position>().unwrap_err();
             Err(format!(
-                "dash: `{key}` names a place on the log by its number"
+                "dash: `{key}` names a place on the log by its number: {why}"
             ))
         };
+        let too_large = format!("{}0", Position::MAX);
+        let past_any_place = format!("?at={too_large}");
         for (query, asks) in [
             ("", Ok((Sought::Newest, None))),
             ("?at=0", Ok((Sought::Newest, Some(0)))),
@@ -12025,10 +12028,11 @@ mod tests {
             ("?id=message-%41", Ok((ending("message-A"), None))),
             ("?before=1&after=2", Ok((Sought::After(2), None))),
             ("?before=1&after=2&id=m&at=3", Ok((ending("m"), Some(3)))),
-            ("?before=", refused("before")),
-            ("?after=1.5", refused("after")),
-            ("?at=-1", refused("at")),
-            ("?id=m&before=x", refused("before")),
+            ("?before=", refused("before", "")),
+            ("?after=1.5", refused("after", "1.5")),
+            ("?at=-1", refused("at", "-1")),
+            (&past_any_place, refused("at", &too_large)),
+            ("?id=m&before=x", refused("before", "x")),
         ] {
             let target = format!("{MESSAGES_ROUTE}{query}");
             assert_eq!(messages_asked(&target), asks, "{query}");

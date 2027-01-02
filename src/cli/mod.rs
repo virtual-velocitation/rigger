@@ -4316,8 +4316,10 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
             }
             "--interval" => {
                 let v = args.get(i + 1).ok_or("watch: --interval expects seconds")?;
-                interval_secs = v.parse::<u64>().map_err(|_| {
-                    format!("watch: --interval expects an integer number of seconds, got {v:?}")
+                interval_secs = v.parse::<u64>().map_err(|e| {
+                    format!(
+                        "watch: --interval expects an integer number of seconds, got {v:?}: {e}"
+                    )
                 })?;
                 i += 2;
             }
@@ -14995,6 +14997,24 @@ mod tests {
             parse_watch_args,
             &[&["--interval", "soon"], &["--interval"], &["--bogus"]],
         );
+    }
+
+    /// A NUMBER IS REFUSED WITH ITS REASON: one that is no integer and one too large each name
+    /// what the number is refused for, by `watch` and by `ground`.
+    #[test]
+    fn a_number_an_argument_cannot_hold_is_refused_with_the_reason() {
+        for given in ["soon", "99999999999999999999999"] {
+            let why = given.parse::<u64>().unwrap_err().to_string();
+            let args = |words: [&str; 2]| words.map(String::from);
+            let refusals = [
+                parse_watch_args(&args(["--interval", given])).map(|_| ()),
+                graph::cmd_ground(&args(["a query", given])),
+            ];
+            for refused in refusals {
+                let refused = refused.unwrap_err().to_string();
+                assert!(refused.ends_with(&why), "{refused}");
+            }
+        }
     }
 
     /// The headline scenario (spec 69, Done-when "a test proves THE WATCHDOG"): a store
