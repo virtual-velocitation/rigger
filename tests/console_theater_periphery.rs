@@ -311,7 +311,7 @@ fn the_theater_follows_the_position_the_slider_shows() {
 }
 
 /// `event` as the page's feed marks a pin of the run's definition that put `stages` in force.
-fn marked(event: Event, stages: &[DeclaredStage]) -> Event {
+pub(crate) fn marked(event: Event, stages: &[DeclaredStage]) -> Event {
     event.with_meta(META_STAGES, json!(stages).to_string())
 }
 

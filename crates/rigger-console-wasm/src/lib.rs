@@ -1490,8 +1490,13 @@ mod dispatch_tests {
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
         let started = |is_recorded: bool, is_being_made: bool, pieces: serde_json::Value| {
+            let of_pieces = pieces.as_array().unwrap().iter();
+            let rows: Vec<_> = of_pieces
+                .map(|piece| json!({"piece": piece["id"], "cells": []}))
+                .collect();
             json!({"run": "started", "workflow": "not-recorded", "is_recorded": is_recorded,
-                "is_being_made": is_being_made, "pieces": pieces})
+                "is_being_made": is_being_made, "pieces": pieces,
+                "gates": {"columns": [], "rows": rows}})
         };
         let u = json!({"id": "u", "needs": [], "column": 0, "row": 0});
         let not_started = json!({"run": "not-started"});

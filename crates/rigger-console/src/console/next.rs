@@ -421,14 +421,14 @@ pub(super) mod tests {
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::ledger::{
         STATUS_ANSWERED, STATUS_FIRST_CHECKS_START, TYPE_DAG_RECORDED, TYPE_MANUAL_REVIEW,
-        TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-        TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+        TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
+        TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
     use crate::run::{RunHeld, RunReleased};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
-        a_harm, a_question, answering, claiming, ended_unmerged, ev_value, of_unit, raising,
-        requested_spawn, run_started, unit_status, verdict_at_the_end,
+        a_harm, a_question, answering, claiming, ended_unmerged, ev_value, failed, of_unit,
+        raising, requested_spawn, run_started, unit_status, verdict_at_the_end,
     };
     use serde_json::json;
 
@@ -450,21 +450,12 @@ pub(super) mod tests {
         of_unit(TYPE_UNIT_INTEGRATED, unit)
     }
 
-    fn escalated(unit: &str) -> Event {
+    pub(in crate::console) fn escalated(unit: &str) -> Event {
         of_unit(TYPE_UNIT_ESCALATED, unit)
     }
 
     fn paused(unit: &str) -> Event {
         of_unit(TYPE_MANUAL_REVIEW, unit)
-    }
-
-    /// The failure that ends the attempt of `unit` numbered `attempt` from 0, the second its last.
-    fn failed(unit: &str, attempt: u32) -> Event {
-        let failed = json!({
-            "id": unit, "attempts": attempt + 1, "attempt": attempt, "cause": "reject",
-            "max_retries": 2,
-        });
-        ev_value(TYPE_UNIT_FAILED, failed)
     }
 
     fn resumed(unit: &str) -> Event {

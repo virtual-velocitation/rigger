@@ -1,13 +1,14 @@
 //! The pieces of a run as the Plan draws them (spec 326): each in its column and its row, with the pieces
-//! it needs, and how far its plan is. The page draws this answer and works out nothing of it. `core`, like
+//! it needs, how far its plan is, and how each gate last ended for each. The page draws this answer and works out nothing of it. `core`, like
 //! the module above it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use super::gates::{gates, Gates};
 use super::next::{is_planned, units_of, Place};
-use super::theater::{in_force, DeclaredStage, InWorkflow};
+use super::theater::{in_force, DeclaredStage, InWorkflow, Workflow};
 use super::RunRead;
 use crate::cycle::columns_by_needs;
 use crate::eventstore::Event;
@@ -22,6 +23,8 @@ pub struct Plan {
     pub is_being_made: bool,
     /// The run's pieces, by id.
     pub pieces: Vec<Placed>,
+    /// How each gate last ended for each of them.
+    pub gates: Gates,
 }
 
 /// A piece in its place.
@@ -45,16 +48,20 @@ pub fn plan(
 ) -> Result<InWorkflow<Plan>, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
     let (stages, workflow) = in_force(&read, declared);
-    let ids: BTreeSet<String> = (units_of(&read, stages).into_iter())
+    let of_their_stage = stages.iter().find(|stage| stage.fans_out);
+    let of_their_stage = of_their_stage.map_or(Vec::new(), |stage| stage.gates.clone());
+    let declared = (workflow != Workflow::NotRecorded).then_some(of_their_stage);
+    // Each piece with the attempt it is at.
+    let attempts: BTreeMap<String, Option<u32>> = (units_of(&read, stages).into_iter())
         .filter(|(place, _)| *place == Place::Piece)
-        .map(|(_, piece)| piece.id)
+        .map(|(_, piece)| (piece.id, piece.attempt))
         .collect();
     let needs_of = |id: &String| {
         let needs = read.run.needs.get(id).into_iter().flatten();
-        needs.filter(|need| ids.contains(*need)).cloned().collect()
+        (needs.filter(|need| attempts.contains_key(*need)).cloned()).collect()
     };
     let needs: BTreeMap<String, Vec<String>> =
-        ids.iter().map(|id| (id.clone(), needs_of(id))).collect();
+        (attempts.keys().map(|id| (id.clone(), needs_of(id)))).collect();
     let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
     let pieces = (columns_by_needs(&needs, |needs| needs).into_iter())
         .map(|(id, column)| {
@@ -72,6 +79,7 @@ pub fn plan(
         is_recorded: is_plan_recorded(read.events.iter()),
         is_being_made: !is_planned(&read.run),
         pieces,
+        gates: gates(&read, declared, &attempts)?,
     };
     Ok(InWorkflow { workflow, answer })
 }
@@ -121,6 +129,7 @@ mod tests {
             is_recorded,
             is_being_made,
             pieces,
+            gates: Gates::default(),
         };
         // (the moment, the records by then, the stages, what is answered)
         type Row = (&'static str, Vec<Event>, Vec<DeclaredStage>, Plan);
@@ -219,7 +228,12 @@ mod tests {
             ),
         ];
         for (moment, read, declared, want) in rows {
-            assert_eq!(plan(&read, 0, declared).unwrap().answer, want, "{moment}");
+            // The gates are held by the tests of their own module.
+            let answer = Plan {
+                gates: Gates::default(),
+                ..plan(&read, 0, declared).unwrap().answer
+            };
+            assert_eq!(answer, want, "{moment}");
         }
     }
 

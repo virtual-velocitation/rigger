@@ -1,22 +1,29 @@
 //! Periphery tests for spec 326: what a person reads in the console's Plan tab. The served page's own
 //! script is run under node, over the stand-in browser of `console_page`, for the boxes and the arrows
-//! it draws of an answer of the core, the words that stand there at each moment of a run, and that
-//! both follow the slider. What the core answers the page there is its own reading
-//! (`rigger::console::plan`) of the records each case names; one test has the records from the built dash
-//! and the answer from the core it serves.
+//! it draws of an answer of the core, the words that stand there at each moment of a run, the table of how
+//! each gate last ended for each piece, and that all of it follows the slider. What the core answers the page
+//! there is its own reading (`rigger::console::plan`) of the records each case names; the tests of the built
+//! dash have the records from it and the answer from the core it serves.
 //!
-//! NOT OWNED HERE: which pieces, needs, columns and rows a run has (`rigger-console`'s `plan.rs` tests).
+//! NOT OWNED HERE: which pieces, needs, columns and rows a run has, and what each gate's cell is
+//! (`rigger-console`'s `plan.rs` and `gates.rs` tests).
 
 use crate::common;
 use crate::console_next_periphery::WORKFLOW;
-use crate::console_page::{drive_page, over_the_served_core, started, three_stages};
+use crate::console_page::{
+    answered, drive_page, over_the_served_core, stage, started, three_stages,
+};
+use crate::console_theater_periphery::marked;
 
 use common::cli::{
     dash_over, json_at, rigger_file, seed_on_the_run, start_run, temp_store_project,
 };
-use common::fixtures::{ev_value, of_unit};
+use common::fixtures::{ev_value, failed, gate_record, of_unit, run_started};
+use rigger::conductor::TYPE_UNIT_PROPOSED;
 use rigger::console::plan::plan;
+use rigger::console::theater::DeclaredStage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::eventstore::Event;
 use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED};
 use serde_json::json;
 
@@ -153,6 +160,99 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
     drive_page("#/plan", "UTC", true, &drive, claim);
 }
 
+/// `drive` with `table`, how each gate last ended for each piece: the headings of the columns, then each row's
+/// cells, each as its lines, or null while there is no table; `gatesSaid`, the words over it, or null while
+/// nothing is said of gates; and `UNRECORDED` and `NOT_RUN`, two of those.
+fn over_the_gates(drive: &str) -> String {
+    format!(
+        r##"
+        const gatesSaid = function(){{ return at("planGates").hidden ? null
+          : at("planGatesSaid").kids.map(function(p){{ return p.textContent; }}); }};
+        const table = function(){{
+          if (at("planGates").hidden || at("planGatesTable").hidden) return null;
+          const [head, body] = at("planGatesTable").kids[0].kids, lines = function(cell){{
+            return cell.kids.map(function(line){{ return line.textContent; }}); }};
+          return [head.kids[0].kids.map(function(th){{ same(th.getAttribute("scope"), "col", "a heading"); return th.textContent; }})]
+            .concat(body.kids.map(function(row){{ return row.kids.map(lines); }})); }};
+        const UNRECORDED = "The run's own workflow was not recorded, so which gates it declares for a piece is not known: those a proposal names and those that ran are shown.";
+        const NOT_RUN = "\"not run\" means that this run's record holds no run of the gate for the piece.";
+        {drive}"##
+    )
+}
+
+/// HOW EACH GATE LAST ENDED FOR EACH PIECE, under the graph: a heading for each gate and a row for each piece,
+/// each cell in words, a tick or a cross beside those of a run with the attempt where it was an earlier one and
+/// that it ran on the merged tree, text of the record that holds markup shown as text; over it what "not run"
+/// means, and, where the run's own workflow was not recorded, that it was not. With no gate to show it says so
+/// and draws no table, and with no piece or no plan to read there is neither.
+#[test]
+fn the_plan_says_how_each_gate_last_ended_for_each_piece() {
+    let gated = vec![DeclaredStage {
+        gates: vec!["tests".to_string(), "late".to_string()],
+        ..stage("implement", &[], true)
+    }];
+    let start = || run_started("r1", &[]);
+    let planned = || {
+        let plan = json!({"units": ["<b>a</b>", "b", "c"], "deferred": ["late"]});
+        ev_value(TYPE_DAG_RECORDED, plan)
+    };
+    let ran =
+        |key: &str, gate: &str, pass: bool| gate_record(key, json!({"gate": gate, "pass": pass}));
+    let verdicts = || {
+        vec![
+            ran("<b>a</b>/gate:tests#0", "tests", false),
+            failed("<b>a</b>", 0),
+            ran("b/gate:tests#0", "tests", true),
+            ran("b/postmerge-gate:<i>x</i>#0", "<i>x</i>", false),
+        ]
+    };
+    let of = |read: Vec<Event>| answered(plan, &read, gated.clone());
+    let drive = over_the_plan(&over_the_gates(&format!(
+        r#"
+        const AT_THE_END = ["at the run's end"], UNDECLARED = ["not declared"];
+        const RECORDED = [["Piece", "tests", "late", "<i>x</i>"],
+          [["<b>a</b>"], ["✗ failed", "attempt 1"], AT_THE_END, UNDECLARED],
+          [["b"], ["✓ passed"], AT_THE_END, ["✗ failed", "on the merged tree"]],
+          [["c"], ["not run"], AT_THE_END, UNDECLARED]];
+        const BY_RUNS = [["Piece", "<i>x</i>", "tests"],
+          [["<b>a</b>"], ["not run"], ["✗ failed", "attempt 1"]],
+          [["b"], ["✗ failed", "on the merged tree"], ["✓ passed"]],
+          [["c"], ["not run"], ["not run"]]];
+        const NO_GATE = "No gate is on record for any piece of the run.";
+        // (what the run is at, what the core answers, the words, the table)
+        const cases = [
+          ["gates of a recorded workflow", {recorded}, [NOT_RUN], RECORDED],
+          ["no workflow on record", {unrecorded}, [UNRECORDED, NOT_RUN], BY_RUNS],
+          ["nor a gate", {no_gate}, [UNRECORDED, NO_GATE], null],
+          ["a workflow that declares none", {none_declared}, [NO_GATE], null],
+          ["no piece", {no_piece}, null, null],
+          ["the recorded workflow again", {recorded}, [NOT_RUN], RECORDED],
+          ["a run that cannot be read", {{ error: "why" }}, null, null],
+        ];
+        let answer = {{ run: "none" }};
+        planIs(function(){{ return answer; }});
+        await settle();
+        askedWorkflow.forEach(function(given){{ given(true, {{ stages: [] }}); }}); await settle();
+        same([gatesSaid(), table()], [null, null], "no run");
+        for (const [what, answered, words, drawn] of cases) {{
+          answer = answered; tab("theater"); tab("plan"); await settle();
+          same(gatesSaid(), words, what + ": the words");
+          same(table(), drawn, what);
+        }}
+        "#,
+        recorded = of([vec![marked(start(), &gated), planned()], verdicts()].concat()),
+        unrecorded = of([vec![start(), planned()], verdicts()].concat()),
+        no_gate = of(vec![start(), planned()]),
+        none_declared = of(vec![
+            marked(start(), &[stage("implement", &[], true)]),
+            planned()
+        ]),
+        no_piece = of(vec![marked(start(), &gated)]),
+    )));
+    let claim = "the Plan says how each gate last ended for each piece";
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
 /// THE TIME SLIDER moves the Plan: it is drawn at the moment the slider is at, however it got there, in
 /// the workflow the page already has and with no request of its own. Live, it follows each event.
 #[test]
@@ -229,6 +329,39 @@ fn the_plan_says_why_the_run_was_not_read_and_nothing_before_that_is_known() {
     }
 }
 
+/// `drive` on the console the built dash serves of a run whose records are `records`, which a decision made
+/// before the run stands before: the page over the core the dash serves, its snapshot read and the
+/// workflow's request answered as the dash answers it. `opening`, run before the page reads its first
+/// answer, may hold back some of the snapshot.
+fn over_the_built_dash(records: Vec<Event>, opening: &str, drive: &str, claim: &str) {
+    let project = temp_store_project();
+    let root = project.path();
+    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
+    let before = json!({"id": "d-0", "summary": "before the run"});
+    seed_on_the_run(root, ev_value(TYPE_DECISION_MADE, before));
+    start_run(root, "r1", "specs/x.md");
+    for event in records {
+        seed_on_the_run(root, event);
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = over_the_plan(&format!(
+        r#"
+        askedWorkflow.forEach(function(answer){{ answer(true, {workflow}); }}); await settle();
+        {drive}"#,
+        workflow = json_at(&served, "/api/console/workflow"),
+    ));
+    let drive = format!(
+        r#"Object.assign(SNAPSHOT, {snapshot});
+        {opening}
+        {}"#,
+        over_the_served_core(state.path(), &drive),
+        snapshot = json_at(&served, "/api/console/snapshot"),
+    );
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
 /// THE PLAN OF A RUN ON THE RECORD (spec 326), given a run that planned, had its plan judged and planned
 /// again, WHEN its console is open on the Plan, THEN the built dash's page draws, by the core it serves,
 /// the pieces of the plan that stands, without the units that plan and the closing stage; AND once a
@@ -237,12 +370,6 @@ fn the_plan_says_why_the_run_was_not_read_and_nothing_before_that_is_known() {
 /// none.
 #[test]
 fn the_built_dash_draws_the_plan_that_stood_at_each_moment_of_a_run() {
-    let project = temp_store_project();
-    let root = project.path();
-    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
-    let before = json!({"id": "d-0", "summary": "before the run"});
-    seed_on_the_run(root, ev_value(TYPE_DECISION_MADE, before));
-    start_run(root, "r1", "specs/x.md");
     let first = json!({
         "units": ["plan", "plan-critique", "a", "b", "c", "checkin"],
         "planning": ["plan", "plan-critique"],
@@ -254,59 +381,82 @@ fn the_built_dash_draws_the_plan_that_stood_at_each_moment_of_a_run() {
         "planning": ["plan", "plan-critique"],
         "needs": {"c": ["b"], "d": ["b", "c"], "checkin": ["b", "c", "d"]},
     });
-    for event in [
+    let records = vec![
         ev_value(TYPE_DAG_RECORDED, first),
         of_unit(TYPE_UNIT_INTEGRATED, "plan"),
         of_unit(TYPE_UNIT_INTEGRATED, "plan-critique"),
         ev_value(TYPE_DAG_RECORDED, second),
-    ] {
-        seed_on_the_run(root, event);
-    }
-
-    let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
-    let drive = over_the_plan(&format!(
-        r#"
-        askedWorkflow.forEach(function(answer){{ answer(true, {workflow}); }}); await settle();
-        const FIRST = {{ size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["a", "c"], ["b", "c"]] }};
-        const SECOND = {{ size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "c"], ["b", "d"], ["c", "d"]] }};
-        const stands = function(words, graph, when){{ same([said(), drawn()], [words, graph], when); }};
+    ];
+    let opening = "const replanned = SNAPSHOT.events.pop(); \
+        SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;";
+    let drive = r#"
+        const FIRST = { size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["a", "c"], ["b", "c"]] };
+        const SECOND = { size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "c"], ["b", "d"], ["c", "d"]] };
+        const stands = function(words, graph, when){ same([said(), drawn()], [words, graph], when); };
         stands([], FIRST, "live");
-        source.on.event({{ data: JSON.stringify(replanned) }});
+        source.on.event({ data: JSON.stringify(replanned) });
         stands([], SECOND, "planned again");
-        const planned = SNAPSHOT.events.findIndex(function(e){{ return e.type === "DagRecorded"; }});
+        const planned = SNAPSHOT.events.findIndex(function(e){ return e.type === "DagRecorded"; });
         // (the record the slider is at, counted from the first plan's, the words, the graph)
-        for (const [from, words, graph] of [[2, [], FIRST], [1, [MAKING], FIRST], [0, [MAKING], FIRST], [-1, [NO_PLAN], null]]) {{
-          slide(SNAPSHOT.events[planned + from].position); stands(words, graph, "stepped back to " + from); }}
+        for (const [from, words, graph] of [[2, [], FIRST], [1, [MAKING], FIRST], [0, [MAKING], FIRST], [-1, [NO_PLAN], null]]) {
+          slide(SNAPSHOT.events[planned + from].position); stands(words, graph, "stepped back to " + from); }
         same(SNAPSHOT.events[0].type, "RunStarted", "the first record sent");
         slide(SNAPSHOT.events[0].position - 1); stands([NOT_STARTED], null, "before the run");
         key("End"); stands([], SECOND, "live again");
-        "#,
-        workflow = json_at(&served, "/api/console/workflow"),
-    ));
-    let drive = format!(
-        r#"Object.assign(SNAPSHOT, {snapshot});
-        const replanned = SNAPSHOT.events.pop(); SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;
-        {}"#,
-        over_the_served_core(state.path(), &drive),
-        snapshot = json_at(&served, "/api/console/snapshot"),
-    );
+        "#;
     let claim = "the built dash draws the plan that stood";
-    drive_page("#/plan", "UTC", true, &drive, claim);
+    over_the_built_dash(records, opening, drive, claim);
 }
 
-/// THE GRAPH IS SCROLLED BY THE KEYBOARD: it can be reached with it, and the two keys that scroll it
-/// sideways are kept from the page, which would step the run by them; every other key goes on to the page.
+/// HOW EACH GATE LAST ENDED, OF A RUN ON THE RECORD (spec 326), given a piece whose own gate passed and one
+/// whose gate failed on the merged tree after it passed, a proposal that adds a gate the plan leaves to the
+/// run's end, and no recorded workflow, WHEN its console is open on the Plan, THEN the built dash's page
+/// says each in its cell, by the core it serves, with the records it sends: the proposal, the plan's gates
+/// at the run's end and each verdict under its key; AND stepped back before the last verdict, as it stood.
 #[test]
-fn the_keys_that_scroll_the_graph_do_not_step_the_run() {
+fn the_built_dash_says_how_each_gate_last_ended_for_each_piece() {
+    let plan = json!({"units": ["plan", "a", "b"], "planning": ["plan"], "deferred": ["late"]});
+    let proposal = json!({"id": "a", "criterion": "x", "gates": ["ok", "late"]});
+    let ran = |key: &str, pass: bool| gate_record(key, json!({"gate": "ok", "pass": pass}));
+    let records = vec![
+        ev_value(TYPE_UNIT_PROPOSED, proposal),
+        ev_value(TYPE_DAG_RECORDED, plan),
+        of_unit(TYPE_UNIT_INTEGRATED, "plan"),
+        ran("a/gate:ok#0", true),
+        ran("b/gate:ok#0", true),
+        ran("b/postmerge-gate:ok#0", false),
+    ];
+    let drive = over_the_gates(
+        r#"
+        const AT_THE_END = ["at the run's end"];
+        const of = function(b){ return [["Piece", "late", "ok"],
+          [["a"], AT_THE_END, ["✓ passed"]], [["b"], AT_THE_END, b]]; };
+        const LIVE = of(["✗ failed", "on the merged tree"]);
+        same([gatesSaid()[0], table()], [UNRECORDED, LIVE], "live");
+        slide(SNAPSHOT.events[SNAPSHOT.events.length - 2].position);
+        same(table(), of(["✓ passed"]), "before the last verdict");
+        key("End"); same(table(), LIVE, "live again");
+        "#,
+    );
+    let claim = "the built dash says how each gate last ended for each piece";
+    over_the_built_dash(records, "", &drive, claim);
+}
+
+/// THE GRAPH AND THE TABLE ARE SCROLLED BY THE KEYBOARD: each can be reached with it, and the two keys that
+/// scroll it sideways are kept from the page, which would step the run by them; every other key goes on to the
+/// page.
+#[test]
+fn the_keys_that_scroll_the_graph_or_the_table_do_not_step_the_run() {
     let drive = over_the_plan(
         r#"
         await settle();
-        const reaches = function(key){ let on = true;
-          at("planGraph").fire("keydown", { key: key, stopPropagation: function(){ on = false; } }); return on; };
-        same(["ArrowLeft", "ArrowRight", "End", " ", "5"].map(reaches), [false, false, true, true, true], "what reaches the page");
+        for (const id of ["planGraph", "planGatesTable"]) {
+          const reaches = function(key){ let on = true;
+            at(id).fire("keydown", { key: key, stopPropagation: function(){ on = false; } }); return on; };
+          same(["ArrowLeft", "ArrowRight", "End", " ", "5"].map(reaches), [false, false, true, true, true], id + ": what reaches the page");
+        }
         "#,
     );
-    let claim = "the keys that scroll the graph are its own";
+    let claim = "the keys that scroll the graph and the table are their own";
     drive_page("#/plan", "UTC", true, &drive, claim);
 }

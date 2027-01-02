@@ -522,6 +522,24 @@ fn unit_of_gate_key_strips_a_retry_ordinal() {
     );
 }
 
+/// The domain reads back from the key of each kind of gate record the conductor mints whose run it is: the
+/// unit and the attempt of a verdict, by its tree, and nothing of a skip (spec 326).
+#[test]
+fn the_keys_of_gate_runs_are_read_back_as_they_are_minted() {
+    for (kind, is_on_merged_tree) in [
+        (GateKey::Verdict, Some(false)),
+        (GateKey::PostMergeVerdict, Some(true)),
+        (GateKey::Skip, None),
+        (GateKey::PostMergeSkip, None),
+    ] {
+        let key = gate_key(kind, "u1", 2, 1, "test");
+        let read = ledger::run_of_gate_key(&key);
+        let read = read.map(|run| (run.unit, run.attempt, run.is_on_merged_tree));
+        let want = is_on_merged_tree.map(|merged| ("u1", 2, merged));
+        assert_eq!(read, want, "{key}");
+    }
+}
+
 /// A minimal `UnitStarted` event carrying `criterion_id` - the exact additive shape
 /// `start_and_run_stage` now stamps (spec 88, ADOPTION KEYS ON THE CRITERION).
 fn started_with_criterion(id: &str, criterion_id: &str) -> Event {
