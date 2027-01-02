@@ -40,10 +40,11 @@ use store_courier::run_bare_result;
 
 /// A well-formed but unreachable server address CARRYING CREDENTIALS: nothing listens on this
 /// loopback port, so the eager connect (fail-fast) is refused immediately, and the userinfo
-/// (`spy:hunter2`) is the credential that must NEVER survive to any output path.
-const CREDENTIALED_UNREACHABLE: &str = "kurrentdb://spy:hunter2@127.0.0.1:65533?tls=false";
-/// The username half of the credential in [`CREDENTIALED_UNREACHABLE`].
-const SECRET_USER: &str = "spy";
+/// (`spy-user:hunter2`) is the credential that must NEVER survive to any output path.
+const CREDENTIALED_UNREACHABLE: &str = "kurrentdb://spy-user:hunter2@127.0.0.1:65533?tls=false";
+/// The username half of the credential in [`CREDENTIALED_UNREACHABLE`], with a hyphen because the random
+/// name of a temporary project, whose path the permission warning prints, holds letters and digits alone.
+const SECRET_USER: &str = "spy-user";
 /// The password half of the credential in [`CREDENTIALED_UNREACHABLE`].
 const SECRET_PASSWORD: &str = "hunter2";
 
