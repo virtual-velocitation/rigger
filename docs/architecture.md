@@ -572,9 +572,11 @@ and no commit, no landing and no end or reset of a run ends one. A file's is fol
 from the commit it was recorded at (`names_since`), and a group's or a concept's is of the part it shares four
 fifths of its members with, by the rule above; where git cannot tell, it is of the path, or the members, as
 recorded. A path the main line renamed its file away from stands for that file by the name it has now
-(`called_now`): a read by it gives the file's corrections, and a correction by it is recorded under that name,
-unless the checkout holds files at both, the one at the old path being another's that has not landed. The first
-rename that line gets to a path he corrected brings the very file he meant, which his checkout had there before.
+(`called_now`), unless another file has come there that has not landed (`is_anothers`): the checkout asked from,
+a linked worktree or the main one, holds files at both paths, or it holds none at the old one and he has corrected
+that other file. What a read by the path gives, the name a correction by it is recorded under and the correction
+an acceptance by it ends are so of the same one file, and the other keeps its own. The first rename that line gets
+to a path he corrected brings the very file he meant, which his checkout had there before.
 A read gives a correction as what the part is for, the owner's and "not reviewed" since he wrote it, and beside
 it the account that would stand without it, which is the one he corrected or was written without sight of his
 words. Those that ended are listed with the accounts replaced, each with how it ended, and one that fits no part
