@@ -108,8 +108,8 @@ fn an_opened_run_shows_its_brief_above_its_account() {
               ["summary", ["piece", "a", "integrated", "1"], ["piece", "b", "integrated", "3"], ["piece", "c", "integrated", "3"],
                 ["at-work", "0"]],
               ["closing", ["written", "adjudicator", "Every view is drawn.", "What was asked.", "All of it.", "Nothing."]],
-              ["landed", ["landed", "a", "a is drawn.", at(50), "c-a", "0"],
-                ["landed", "c", "c is drawn.", at(60), "c-c", "1", "left-undone"], ["landed", "b", "b is drawn.", at(61), "c-b", "2"]],
+              ["landed", ["landed", "a", "a is drawn", at(50), "c-a", "0"],
+                ["landed", "c", "c is drawn", at(60), "c-c", "1", "left-undone"], ["landed", "b", "b is drawn", at(61), "c-b", "2"]],
               ["rejected", ["reject", "critique", "1", "no piece draws the list"], ["reject", "b", "1", "the list is empty", "1"],
                 ["reject", "c", "1", "the view is blank"], ["reject", "b", "2", "the count is still off"]],
               ["decisions", ["decision", "d-list", "planner", {words}, "d-table"],
@@ -151,7 +151,7 @@ fn a_piece_not_landed_keeps_its_account() {
           ["accounts", ["account", "a", "a is drawn."], ["account", "b", "b is drawn.", "the legend"],
             ["account", "c", "c is drawn."]], "each whole");
         same(drawn().find(function(block){{ return block[0] === "landed"; }}),
-          ["landed", ["landed", "a", "a is drawn.", at(42), "0"], ["landed", "c", "c is drawn.", at(44), "0"]],
+          ["landed", ["landed", "a", "a is drawn", at(42), "0"], ["landed", "c", "c is drawn", at(44), "0"]],
           "what landed");"#
     ));
     let claim = "a piece not landed keeps its account";
@@ -175,8 +175,8 @@ fn a_landed_piece_with_no_account_is_told_by_what_was_asked() {
     let drive = over_a_brief(&format!(
         r#"await settle(); await answer(true, {brief});
         same(drawn().find(function(block){{ return block[0] === "landed"; }}), ["landed",
-          ["landed", "a", "a is drawn.", at(42), "0"],
-          ["landed-asked", "b", "The beta view is drawn.", at(43), "0123456", "0"],
+          ["landed", "a", "a is drawn", at(42), "0"],
+          ["landed-asked", "b", "The beta view is drawn", at(43), "0123456", "0"],
           ["landed", "c", at(44), "0"]], "what landed");"#
     ));
     let claim = "a landed piece with no account";

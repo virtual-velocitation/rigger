@@ -1,7 +1,9 @@
 //! The count-and-byte budget rule a bounded reply is cut by: [`within_budget`], and the
 //! [`Budget`] admission rule it walks by; and the one line a record's words are told on
 //! ([`one_line`], [`normalize_ws`], [`unbroken`], and its first sentence, [`first_sentence`]) or a
-//! list is ([`escaped_list`]).
+//! list is ([`escaped_list`]); and the words of a reply without its verdict line ([`words_of`]).
+
+use serde_json::{Map, Value};
 
 use crate::prompt_surface::debug_escaped;
 
@@ -29,6 +31,13 @@ pub fn first_sentence(text: &str) -> String {
         line.truncate(at + 1);
     }
     line
+}
+
+/// The words of `text`: its lines that are not a JSON object, as the line a verdict is read from is.
+pub fn words_of(text: &str) -> String {
+    let is_words = |line: &&str| serde_json::from_str::<Map<String, Value>>(line).is_err();
+    let words: Vec<&str> = text.lines().filter(is_words).collect();
+    words.join("\n").trim().to_string()
 }
 
 /// `text` on one line: its whitespace collapsed ([`normalize_ws`]), and clipped at [`LINE_BYTES`],
@@ -121,7 +130,7 @@ impl Budget {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_sentence, within_budget};
+    use super::{first_sentence, within_budget, words_of};
     use std::cell::Cell;
 
     #[test]
@@ -158,6 +167,23 @@ mod tests {
         ];
         for (case, text, sentence) in rows {
             assert_eq!(first_sentence(text), sentence, "{case}");
+        }
+    }
+
+    /// A reply's words are what stands beside its verdict line, paragraphs kept; a line that is no JSON object,
+    /// a list among them, is words.
+    #[test]
+    fn the_words_of_a_reply_leave_out_its_verdict_line() {
+        const LINE: &str = r#"{"verdict":"approve"}"#;
+        for (text, words) in [
+            (
+                format!("I read it.\n\nIt holds.\n\n{LINE}\n"),
+                "I read it.\n\nIt holds.",
+            ),
+            (LINE.to_string(), ""),
+            ("It holds.\n[1]".to_string(), "It holds.\n[1]"),
+        ] {
+            assert_eq!(words_of(&text), words);
         }
     }
 
