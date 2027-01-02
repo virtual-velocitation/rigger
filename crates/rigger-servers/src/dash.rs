@@ -46,7 +46,7 @@ use serde::Serialize;
 
 use crate::console::agents::{self, about_agent, AgentPage};
 use crate::console::brief::{brief, is_a_decision, Brief};
-use crate::console::theater::DeclaredStage;
+use crate::console::theater::{DeclaredStage, META_STAGES};
 use crate::console::unix_seconds;
 use crate::contextgraph::{
     CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, KIND_FINDING,
@@ -102,6 +102,7 @@ use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_domain::run::workflow::pins_definition;
 use rigger_domain::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_grounder::lookup::Parts;
@@ -1734,7 +1735,7 @@ impl RunsView {
 }
 
 /// The `/api/console/workflow` body (spec 302): the workflow the project declares, as much of it as
-/// the Theater draws a run in, its stages in the order of their names.
+/// the page is sent ([`DeclaredStage`]), its stages in the order of their names.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct WorkflowView {
     pub stages: Vec<DeclaredStage>,
@@ -1749,13 +1750,14 @@ impl WorkflowView {
     }
 }
 
-/// The stages of a workflow, `stages` by name, as a run is drawn in them, in the order of their names.
+/// The stages of a workflow, `stages` by name, as the page is sent them, in the order of their names.
 fn declared(stages: &BTreeMap<String, Stage>) -> Vec<DeclaredStage> {
     let template = first_stage_named(stages, is_fan_out_template);
     let declared = stages.iter().map(|(name, stage)| DeclaredStage {
         name: name.clone(),
         needs: stage.needs.clone(),
         fans_out: template.as_ref() == Some(name),
+        gates: stage.gates.clone(),
     });
     declared.collect()
 }
@@ -4108,12 +4110,17 @@ fn is_console_event(e: &Event) -> bool {
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
 /// which it says who asked a question (spec 231), and `to_the_owner`, rigger's mark of one raised at a
 /// terminal, by which it says whose the question is (spec 241), and `base`, the one a run's start
-/// recorded ([`run::META_BASE`]), which the page's Run card shows (spec 325), and a decision's `nanos`, those past its
+/// recorded ([`run::META_BASE`]), which the page's Run card shows (spec 325), and `contradiction`, what a later
+/// review took a landing back for ([`ledger::META_CONTRADICTION`]), by which the Plan counts that failure among its
+/// piece's rejects (spec 326), and a decision's `nanos`, those past its
 /// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
 /// handing over as `rigger status` does. A record that is a decision of its run ([`is_a_decision`]) and whose
-/// body reads carries `decision`, its id, which the Run card counts and names (spec 325): the one mark here
-/// that the record does not itself carry. The verdict of a gate at the run's end
-/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312), and so does
+/// body reads carries `decision`, its id, which the Run card counts and names (spec 325). A record that pins
+/// the run's definition, its start among them ([`pins_definition`]), carries the stages in force from there
+/// ([`META_STAGES`], spec 326), as [`declared`] makes them from what it recorded, `null` where that was none or
+/// cannot be read, and never the recorded text. Those two are the marks here that the record does not itself
+/// carry in that form. A gate's verdict carries its `replay_key`, by which the page's fold knows the one at
+/// the run's end (spec 312) and whose and of which tree each other is (spec 326), and so does
 /// the mark of a piece that ended unmerged, which names its attempt in that key alone (spec 323).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
@@ -4151,6 +4158,7 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("actor", crate::contextgraph::META_ACTOR),
         ("to_the_owner", questions::META_TO_THE_OWNER),
         ("base", run::META_BASE),
+        ("contradiction", ledger::META_CONTRADICTION),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
@@ -4166,13 +4174,20 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
     {
         wire["decision"] = serde_json::json!(decision.id);
     }
+    if pins_definition(e) {
+        let stages = stages_of(std::slice::from_ref(e)).map(|stages| declared(&stages));
+        // A list of names and flags always serializes.
+        if let Ok(stages) = serde_json::to_string(&stages) {
+            wire[META_STAGES] = serde_json::json!(stages);
+        }
+    }
     let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
-    let is_read_by_it = |key: &&String| match e.type_.as_str() {
-        crate::contextgraph::TYPE_GATE_VERDICT => ledger::deferred_gate_of(key).is_some(),
+    let is_read_by_it = match e.type_.as_str() {
+        crate::contextgraph::TYPE_GATE_VERDICT => true,
         ledger::TYPE_UNIT_STATUS => wire["data"]["status"] == ledger::STATUS_ENDED_UNMERGED,
         _ => false,
     };
-    if let Some(key) = key.filter(is_read_by_it) {
+    if let Some(key) = key.filter(|_| is_read_by_it) {
         wire["replay_key"] = serde_json::json!(key);
     }
     wire
@@ -7606,7 +7621,8 @@ mod tests {
     /// question, answer or claim from the run's own, and the actor stamped on it, by which the page names
     /// who asked as `rigger status` does (spec 231), and the mark of a question raised at a terminal, by which
     /// the page lists it as the owner's (spec 241), and the base on a run's start, which the page's Run card
-    /// shows (spec 325). None a record does not name is sent.
+    /// shows (spec 325), and the contradiction on the failure that took a landing back, by which the page
+    /// counts it among its piece's rejects (spec 326). None a record does not name is sent.
     #[test]
     fn console_event_wire_carries_each_stamp_the_page_reads_that_a_record_names() {
         let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
@@ -7616,74 +7632,177 @@ mod tests {
         let of_the_owner = decided().with_meta(questions::META_TO_THE_OWNER, "true");
         let start = || ev(run::TYPE_RUN_STARTED, r#"{"run":"r1"}"#);
         let on_a_base = start().with_meta(run::META_BASE, "main");
+        let taken_back = ev(ledger::TYPE_UNIT_FAILED, r#"{"id":"u"}"#)
+            .with_meta(ledger::META_CONTRADICTION, "the list is empty");
         for (case, e, want) in [
             (
                 "of a run",
                 of_a_run,
-                [Some("r1"), Some("/work/a"), Some("host"), None, None, None],
+                [
+                    Some("r1"),
+                    Some("/work/a"),
+                    Some("host"),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
             ),
             (
                 "of a clone alone",
                 of_a_clone,
-                [None, Some("/work/a"), None, None, None, None],
+                [None, Some("/work/a"), None, None, None, None, None],
             ),
             (
                 "of an agent",
                 of_an_agent,
-                [None, None, None, Some("rust-engineer"), None, None],
+                [None, None, None, Some("rust-engineer"), None, None, None],
             ),
             (
                 "of a question raised at a terminal",
                 of_the_owner,
-                [None, None, None, None, Some("true"), None],
+                [None, None, None, None, Some("true"), None, None],
             ),
             (
                 "a start on a base",
                 on_a_base,
-                [None, None, None, None, None, Some("main")],
+                [None, None, None, None, None, Some("main"), None],
             ),
-            ("a start with no base", start(), [None; 6]),
-            ("from before the stamps", decided(), [None; 6]),
+            (
+                "a landing taken back",
+                taken_back,
+                [
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some("the list is empty"),
+                ],
+            ),
+            ("a start with no base", start(), [None; 7]),
+            ("from before the stamps", decided(), [None; 7]),
         ] {
             let v = console_event_wire(&e, "");
-            let said = ["run", "clone", "host", "actor", "to_the_owner", "base"];
+            let said = [
+                "run",
+                "clone",
+                "host",
+                "actor",
+                "to_the_owner",
+                "base",
+                "contradiction",
+            ];
             let said = said.map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
         }
     }
 
-    /// `console_event_wire` carries the replay key of an end-of-run gate's verdict (spec 312), which
-    /// rigger-console-wasm's `WireEvent` restores so the page's fold knows the pass a run is done by, and of
-    /// the mark of a piece that ended unmerged (spec 323), by which it knows the attempt that did, and of no
-    /// other record.
+    /// `console_event_wire` carries the replay key of every gate verdict that has one (specs 312 and
+    /// 326), a piece's own, the merged tree's, a skip's and the run's end's alike, which rigger-console-wasm's
+    /// `WireEvent` restores so the page knows whose and of which tree a verdict is, and of the mark of a piece
+    /// that ended unmerged (spec 323), by which it knows the attempt that did, and of no other record.
     #[test]
-    fn console_event_wire_carries_the_replay_key_of_the_two_records_the_page_reads_by_it() {
+    fn console_event_wire_carries_the_replay_key_of_a_verdict_and_of_an_end_unmerged() {
         use crate::test_support::unit_status;
         let verdict = || ev(crate::contextgraph::TYPE_GATE_VERDICT, r#"{"gate":"late"}"#);
         let landed = || ev("UnitIntegrated", r#"{"id":"u"}"#);
-        let of_the_end = "deferred/gate:late~reverify1";
-        for (case, e, key, want) in [
-            ("at the run's end", verdict(), of_the_end, Some(of_the_end)),
-            ("of a piece", verdict(), "u/gate:late#0", None),
-            ("no verdict", landed(), of_the_end, None),
+        for (case, e, key, sent) in [
+            (
+                "at the run's end",
+                verdict(),
+                "deferred/gate:late~reverify1",
+                true,
+            ),
+            ("of a piece", verdict(), "u/gate:late#0", true),
+            (
+                "on the merged tree",
+                verdict(),
+                "u/postmerge-gate:late#0",
+                true,
+            ),
+            ("a skip", verdict(), "u/gate-skip:late#0", true),
+            ("no verdict", landed(), "deferred/gate:late", false),
             (
                 "ended unmerged",
                 unit_status("u", ledger::STATUS_ENDED_UNMERGED),
                 "u/ended-unmerged#1",
-                Some("u/ended-unmerged#1"),
+                true,
             ),
             (
                 "another status",
                 unit_status("u", "verified"),
                 "u/verified#1",
-                None,
+                false,
             ),
         ] {
             let e = e.with_meta(crate::eventstore::META_REPLAY_KEY, key);
             let v = console_event_wire(&e, "");
             let said = v.get("replay_key").cloned();
-            assert_eq!(said, want.map(|key| serde_json::json!(key)), "{case}: {v}");
+            let want = sent.then(|| serde_json::json!(key));
+            assert_eq!(said, want, "{case}: {v}");
+        }
+        let v = console_event_wire(&verdict(), "");
+        assert_eq!(v.get("replay_key"), None, "a verdict with no key: {v}");
+    }
+
+    /// `console_event_wire` marks each record that pins the run's definition, its start among them,
+    /// with the stages in force from there, as [`declared`] makes them, their gates in declared order,
+    /// or with `null` where none is on record (spec 326), and marks no other record. The recorded
+    /// workflow's own text is sent with none.
+    #[test]
+    fn console_event_wire_marks_each_pinning_record_with_the_stages_it_put_in_force() {
+        use rigger_console::console::theater::META_STAGES;
+        use rigger_domain::run::workflow::RecordedStage;
+        let recorded = |stages: Vec<(&str, Stage)>| {
+            let stages = stages.into_iter().map(|(name, stage)| RecordedStage {
+                name: name.to_string(),
+                stage,
+                test_author: String::new(),
+            });
+            serde_json::to_string(&stages.collect::<Vec<_>>()).unwrap()
+        };
+        let stage = |needs: &[&str], strategy: &str, gates: &[&str]| Stage {
+            agent: "worker".to_string(),
+            needs: needs.iter().map(|need| need.to_string()).collect(),
+            strategy: strategy.to_string(),
+            gates: gates.iter().map(|gate| gate.to_string()).collect(),
+            ..Stage::default()
+        };
+        let first = recorded(vec![
+            ("implement", stage(&["plan"], "fan-out", &["tests", "fmt"])),
+            ("plan", stage(&[], "", &[])),
+        ]);
+        let later = recorded(vec![("only", stage(&[], "", &["clippy"]))]);
+        let of_first = r#"[{"name":"implement","needs":["plan"],"fans_out":true,"gates":["tests","fmt"]},{"name":"plan","needs":[],"fans_out":false,"gates":[]}]"#;
+        let of_later = r#"[{"name":"only","needs":[],"fans_out":false,"gates":["clippy"]}]"#;
+        let start = || ev(run::TYPE_RUN_STARTED, r#"{"run":"r1"}"#);
+        let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"d"}"#);
+        let pin = || decided().with_meta(run::META_DEFINITION, "h2");
+        let carrying = |e: Event, workflow: &str| run::carrying_workflow(e, workflow);
+        for (case, e, want) in [
+            ("a start", carrying(start(), &first), Some(of_first)),
+            ("a later pin", carrying(pin(), &later), Some(of_later)),
+            ("a start with no workflow", start(), Some("null")),
+            ("a pin with no workflow", pin(), Some("null")),
+            (
+                "a text that cannot be read",
+                carrying(pin(), "not a workflow"),
+                Some("null"),
+            ),
+            ("no pin", decided(), None),
+            (
+                "no pin, though it holds one",
+                carrying(decided(), &first),
+                None,
+            ),
+        ] {
+            let v = console_event_wire(&e, "");
+            let said = v.get(META_STAGES).map(|said| said.as_str().unwrap_or(""));
+            assert_eq!(said, want, "{case}: {v}");
+            assert_eq!(v.get(run::META_WORKFLOW), None, "{case}: {v}");
         }
     }
 

@@ -4,7 +4,7 @@
 
 use crate::common::cli::rigger_file;
 pub use crate::common::cli::{dash_over, json_at};
-use crate::common::fixtures::at;
+use crate::common::fixtures::{at, ev, run_started};
 use crate::common::served::{
     get_raw, header_value, node_harness_claims_on, page_blocks, served_console_body, split_response,
 };
@@ -12,12 +12,13 @@ use crate::vm_harness::vm_harness;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
 use rigger::code_view::Compared;
 use rigger::composed::Label;
+use rigger::console::theater::DeclaredStage;
 use rigger::dash::GraphLabel;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, Event, EventStore, Filter, Position};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -218,6 +219,8 @@ fn page_elements(page: &str) -> Value {
 /// its lower edge stands on the screen, 0 until then, and the `top` its upper one, below everything until
 /// then. `document.fonts` is told by a driver that fonts have come, and
 /// an element whose size the page watches, by its `resized`, that it has another.
+/// An element of a drawing is made in the namespace its `svg` has, under its name as written, and has its
+/// class by attribute alone.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with, under the status `snapshotStatus`. `fetched` is the address of every
@@ -265,9 +268,11 @@ const downloads = [], __files = new Map();
 const URL = {
   createObjectURL: function(file){ const url = "blob:" + __files.size; __files.set(url, file); return url; },
   revokeObjectURL: function(url){ __files.delete(url); } };
+const SVG_SPACE = "http://www.w3.org/2000/svg";
 const __ALL = __PAGE__.map(function(e){
   const el = new El(e[0]); el.id = e[1]; el.view = e[2]; el.within = e[3]; el.hidden = e[4]; el.said = e[5];
   if (e[2]) el.attrs["data-view"] = e[2];
+  if (e[0] === "svg") el.namespaceURI = SVG_SPACE;
   return el;
 });
 const __TABS = __ALL.filter(function(e){ return e.view && e.tagName === "BUTTON"; });
@@ -275,6 +280,9 @@ const __KEYS = new El("document");
 const document = {
   documentElement: new El("html"), activeElement: null, fonts: new El("fonts"),
   createElement: function(tag){ return new El(tag); },
+  createElementNS: function(space, tag){ if (space !== SVG_SPACE) throw new Error("no such namespace: " + space);
+    const el = new El(tag); el.namespaceURI = space; el.tagName = tag;
+    Object.defineProperty(el, "className", { value: "", writable: false }); return el; },
   getElementById: function(id){ return __ALL.find(function(e){ return e.id === id; }) || null; },
   querySelector: function(sel){
     const m = sel.match(/^(nav\.tabs button|section\.view)\[data-view="(.*)"\]$/);
@@ -468,6 +476,16 @@ pub fn over_the_served_core(state: &Path, drive: &str) -> String {
     over_a_real_core(&instantiate, "source !== null", drive)
 }
 
+/// What the script reads the snapshot the dash at `served` sends by, from a file in the folder `state`: a
+/// prompt of a driven run holds backticks, which the harness's own text cannot.
+pub fn the_snapshot_sent(state: &Path, served: &str) -> String {
+    let snapshot = state.join("snapshot.json");
+    let sent = json_at(served, "/api/console/snapshot").to_string();
+    std::fs::write(&snapshot, sent).unwrap();
+    let path = json!(snapshot);
+    format!(r#"JSON.parse(process.mainModule.require("fs").readFileSync({path}, "utf8"))"#)
+}
+
 /// `drive` once `loaded` holds, the page's core being the real one `instantiate` answers with.
 fn over_a_real_core(instantiate: &str, loaded: &str, drive: &str) -> String {
     // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
@@ -508,6 +526,47 @@ pub fn over_the_palette(drive: &str) -> String {
         await settle();
         {drive}"##
     )
+}
+
+/// The stage `name`, which needs `needs`.
+pub fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
+    DeclaredStage {
+        name: name.to_string(),
+        needs: needs.iter().map(|need| need.to_string()).collect(),
+        fans_out,
+        gates: Vec::new(),
+    }
+}
+
+/// A workflow of three stages, the last of them first by name: the stage `one` runs once, the
+/// middle one fans out, and `checkin` runs once after it.
+pub fn three_stages(one: &str) -> Vec<DeclaredStage> {
+    vec![
+        stage("checkin", &["implement"], false),
+        stage("implement", &[one], true),
+        stage(one, &[], false),
+    ]
+}
+
+/// What reads a run for a view of the core: its records, the remediation bound and the stages.
+type View<T> = fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
+
+/// What the core answers of a run of `records` in the stages `declared`, by its view `of`.
+pub fn started<T: Serialize>(
+    of: View<T>,
+    records: &[(&str, &str)],
+    declared: Vec<DeclaredStage>,
+) -> Value {
+    let mut read = vec![run_started("r1", &[])];
+    read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
+    answered(of, &read, declared)
+}
+
+/// What the core answers of the run `read`, which the page passes the stages `declared`, by its view `of`.
+pub fn answered<T: Serialize>(of: View<T>, read: &[Event], declared: Vec<DeclaredStage>) -> Value {
+    let mut answer = json!(of(read, 0, declared).expect("the records fold"));
+    answer["run"] = json!("started");
+    answer
 }
 
 /// The route the page asks for the meetings on specs and pieces.

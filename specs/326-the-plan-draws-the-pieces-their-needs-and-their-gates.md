@@ -329,8 +329,9 @@ that nothing else stands in the view.
   | any other, `not started` among them | the neutral line and surface |
 
 - The drawing's sizes serve: a box of 230 by 64, a column every 330 and a row every 120. The live
-  run above is then about 3,200 px wide and three boxes high. An arrow that skips a column may pass
-  behind a box. The graph's and the table's scrolling boxes can be reached by the keyboard.
+  run above is then about 3,200 px wide and three boxes high. An arrow that skips a column runs
+  between two rows, behind no box. The graph's and the table's scrolling boxes can be reached by the
+  keyboard.
 - The tie, on that run: seven pieces are left on its longest chain and two such chains share the
   first six. They end in `c12-path-why` and `c13-units`, so the first is marked. Ids compare as
   text, so `c10` comes before `c2`.

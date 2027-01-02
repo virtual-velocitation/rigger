@@ -12,10 +12,10 @@ use serde_json::Value;
 use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    is_verdict_at_the_end, scope_of_gate_record, RunState, Status, STATUS_ANSWERED,
-    STATUS_DOOR_CHECKS_START, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW,
-    TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
-    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    is_plan_recorded, is_verdict_at_the_end, scope_of_gate_record, RunState, Status,
+    STATUS_ANSWERED, STATUS_DOOR_CHECKS_START, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED,
+    TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::metrics::GateRow;
 use crate::questions::{asked_before, waiting};
@@ -141,7 +141,7 @@ pub enum Told {
 /// The story `events` tell, one run's in log order from its start.
 pub fn story_of(events: &[Event]) -> Story {
     let mut story = Story {
-        plan_recorded: events.iter().any(|e| e.type_ == TYPE_DAG_RECORDED),
+        plan_recorded: is_plan_recorded(events),
         ..Story::default()
     };
     let mut teller = Teller {

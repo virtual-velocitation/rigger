@@ -15,7 +15,6 @@ use crate::run::{
     TYPE_RUN_STARTED,
 };
 use crate::run_at::RunAtMap;
-#[cfg(any(feature = "store", not(feature = "core")))]
 use crate::spawn::attempt_of;
 
 /// Status of a unit of work, over its lifecycle
@@ -848,6 +847,9 @@ pub const CAUSE_GATE_PREFIX: &str = "gate:";
 pub const META_CONTRADICTION: &str = "contradiction";
 
 // Run-event types the conductor emits (folded here into run state).
+/// The event a planning stage's agent emits to add a unit to the run DAG at
+/// runtime (the living-DAG / spawnUnit mechanic).
+pub const TYPE_UNIT_PROPOSED: &str = "UnitProposed";
 pub const TYPE_UNIT_STARTED: &str = "UnitStarted";
 pub const TYPE_UNIT_STATUS: &str = "UnitStatus";
 pub const TYPE_UNIT_FAILED: &str = "UnitFailed";
@@ -1138,6 +1140,11 @@ pub fn recorded_dag(events: &[Event]) -> Result<DagRecorded, serde_json::Error> 
     }
 }
 
+/// Whether `events` hold a plan, one that does not decode included.
+pub fn is_plan_recorded<'a>(events: impl IntoIterator<Item = &'a Event>) -> bool {
+    (events.into_iter()).any(|e| e.type_ == TYPE_DAG_RECORDED)
+}
+
 /// What [`deferred_gate_verdict_key`] puts before the gate's id.
 pub(crate) const DEFERRED_GATE_PREFIX: &str = "deferred/gate:";
 
@@ -1167,7 +1174,7 @@ pub fn deferred_gate_of(key: &str) -> Option<&str> {
 
 /// Whether `key` is that of a verdict of `gate`, the gate the verdict's body names, at the run's end: a
 /// verdict of a unit named `deferred` is none ([`deferred_gate_of`]).
-pub(crate) fn is_verdict_at_the_end(key: &str, gate: &str) -> bool {
+pub fn is_verdict_at_the_end(key: &str, gate: &str) -> bool {
     deferred_gate_of(key) == Some(gate)
 }
 
@@ -1192,7 +1199,6 @@ pub fn scope_of_gate_record(key: &str) -> Option<&str> {
 /// gate verdict ran under so the composition root can ask whether the candidate config
 /// still declares that gate (a post-merge or skip key carries no `/gate:` infix, so it
 /// yields `None` and is left as recorded).
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn unit_of_gate_key(key: &str) -> Option<&str> {
     key.split_once("/gate:").map(|(unit, _)| unit)
 }
@@ -1202,10 +1208,44 @@ pub fn unit_of_gate_key(key: &str) -> Option<&str> {
 /// one owner of the `#{attempt}~retry{n}` tail, so neither a `#` in the unit portion nor an infra rerun's
 /// retry ordinal is mis-read as the attempt. A key with no `/gate:` infix (a skip or post-merge key) or no
 /// `#` yields `None`.
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn gate_key_attempt(key: &str) -> Option<u32> {
     let (_, run) = key.split_once("/gate:")?;
+    attempt_in(run)
+}
+
+/// The attempt in the `#{attempt}~retry{n}` tail of a gate-run key's run segment, none where it has no tail.
+fn attempt_in(run: &str) -> Option<u32> {
     run.contains('#').then(|| attempt_of(run))
+}
+
+/// Whose run of a gate a verdict's replay key names, at which attempt and on which tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GateRun<'a> {
+    pub unit: &'a str,
+    /// The attempt it ran under, from 0. A rerun and a check made again are of the same one.
+    pub attempt: u32,
+    /// Whether it ran on the tree the unit's work was merged into, and not on the unit's own.
+    pub is_on_merged_tree: bool,
+}
+
+/// The run whose verdict `key` is the replay key of: of the unit's own gate ([`unit_of_gate_key`],
+/// [`gate_key_attempt`]), or of its gate on the merged tree (`{unit}/postmerge-gate:{gate}#{attempt}`).
+/// `None` for the key of any other gate record, one at the run's end among them, whose key says no attempt.
+/// For a gate whose own name ends as an attempt does, [`is_verdict_at_the_end`] tells that one from a run of a
+/// unit named `deferred`.
+pub fn run_of_gate_key(key: &str) -> Option<GateRun<'_>> {
+    let (unit, attempt, is_on_merged_tree) = match unit_of_gate_key(key) {
+        Some(unit) => (unit, gate_key_attempt(key)?, false),
+        None => {
+            let (unit, run) = key.split_once("/postmerge-gate:")?;
+            (unit, attempt_in(run)?, true)
+        }
+    };
+    Some(GateRun {
+        unit,
+        attempt,
+        is_on_merged_tree,
+    })
 }
 
 /// The cause a failure on the gate `gate` is told by.
@@ -1648,7 +1688,9 @@ mod tests {
     use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
     use crate::eventstore::META_REPLAY_KEY;
     use crate::run::current_run;
-    use crate::test_support::{asking_about, at, dated, ev, ev_value, run_at, run_at_map};
+    use crate::test_support::{
+        asking_about, at, dated, ev, ev_value, gate_record, run_at, run_at_map,
+    };
 
     #[test]
     fn projects_unit_lifecycle() {
@@ -2575,6 +2617,43 @@ mod tests {
         );
     }
 
+    /// WHOSE RUN A GATE RECORD'S KEY NAMES (spec 326): the unit, the attempt and the tree, of a run of the
+    /// unit's own gate and of one on the merged tree, run again or checked again at the same attempt
+    /// included; no other kind of gate record names one, nor does a key that says no attempt.
+    #[test]
+    fn a_gate_records_key_names_whose_run_it_is_at_which_attempt_and_on_which_tree() {
+        let own = |unit, attempt| Some((unit, attempt, false));
+        let merged = |unit, attempt| Some((unit, attempt, true));
+        // (the key, the unit, the attempt and whether it ran on the merged tree)
+        type Row = (&'static str, Option<(&'static str, u32, bool)>);
+        let rows: [Row; 19] = [
+            ("u/gate:test#0", own("u", 0)),
+            ("u/gate:test#2~retry1", own("u", 2)),
+            ("u/gate:test~reverify3#1", own("u", 1)),
+            ("a/b/gate:x/y:z#4", own("a/b", 4)),
+            ("u/gate:a#7#1", own("u", 1)),
+            ("deferred/gate:late#0", own("deferred", 0)),
+            ("u/postmerge-gate:test#0", merged("u", 0)),
+            ("u/postmerge-gate:test#2~retry1", merged("u", 2)),
+            ("u/postmerge-gate:test~reverify3#1", merged("u", 1)),
+            ("u/gate:test", None),
+            ("u/postmerge-gate:test", None),
+            ("u/gate-skip:test#0", None),
+            ("u/postmerge-gate-skip:test#0", None),
+            ("u/gate-verb:test@abc#0", None),
+            ("checkin/first-gate:test#0", None),
+            ("u/gates-settled:00ff", None),
+            ("deferred/gate:late", None),
+            ("deferred/gate:late~reverify1", None),
+            ("u/implementer#0", None),
+        ];
+        for (key, want) in rows {
+            let run = run_of_gate_key(key);
+            let run = run.map(|run| (run.unit, run.attempt, run.is_on_merged_tree));
+            assert_eq!(run, want, "{key}");
+        }
+    }
+
     /// A RUN IS DONE, AND OFFERED, ONLY WITH A PASS OF EACH GATE IT DEFERS SINCE ITS LAST LANDING
     /// (specs 206 and 312): with every unit landed, both wait for the pass of every gate the latest
     /// `DagRecorded` defers. Only the deferred gate's own verdict is that pass, whether it was run once
@@ -2587,9 +2666,7 @@ mod tests {
             let body = serde_json::json!({"units": ["u1"], "deferred": deferred});
             ev_value(TYPE_DAG_RECORDED, body)
         };
-        let verdict = |key: &str, body: serde_json::Value| {
-            ev_value(crate::contextgraph::TYPE_GATE_VERDICT, body).with_meta("replay_key", key)
-        };
+        let verdict = gate_record;
         let ran = |key: &str, gate: &str, pass: bool| {
             verdict(key, serde_json::json!({"gate": gate, "pass": pass}))
         };

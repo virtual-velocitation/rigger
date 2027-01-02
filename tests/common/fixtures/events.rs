@@ -242,11 +242,13 @@ pub fn of_unit(type_: &str, unit: &str) -> Event {
 /// The verdict of `gate` at its run's end.
 pub fn verdict_at_the_end(gate: &str, pass: bool) -> Event {
     let key = rigger_domain::ledger::deferred_gate_verdict_key(gate);
-    ev_value(
-        rigger_domain::contextgraph::TYPE_GATE_VERDICT,
-        serde_json::json!({"gate": gate, "pass": pass}),
-    )
-    .with_meta(rigger_domain::eventstore::META_REPLAY_KEY, key)
+    gate_record(&key, serde_json::json!({"gate": gate, "pass": pass}))
+}
+
+/// The `GateVerdict` that says `body` under the replay key `key`.
+pub fn gate_record(key: &str, body: serde_json::Value) -> Event {
+    ev_value(rigger_domain::contextgraph::TYPE_GATE_VERDICT, body)
+        .with_meta(rigger_domain::eventstore::META_REPLAY_KEY, key)
 }
 
 /// The `UnitStatus` of `unit` that says `status`.
@@ -255,6 +257,15 @@ pub fn unit_status(unit: &str, status: &str) -> Event {
         rigger_domain::ledger::TYPE_UNIT_STATUS,
         serde_json::json!({"id": unit, "status": status}),
     )
+}
+
+/// The failure that ends the attempt of `unit` numbered `attempt` from 0, the second its last.
+pub fn failed(unit: &str, attempt: u32) -> Event {
+    let failed = serde_json::json!({
+        "id": unit, "attempts": attempt + 1, "attempt": attempt, "cause": "reject",
+        "max_retries": 2,
+    });
+    ev_value(rigger_domain::ledger::TYPE_UNIT_FAILED, failed)
 }
 
 /// The mark of a drive done with `unit` at `attempt` though its work did not merge, which names that
