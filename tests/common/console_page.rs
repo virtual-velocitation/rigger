@@ -4,7 +4,7 @@
 
 use crate::common::cli::rigger_file;
 pub use crate::common::cli::{dash_over, json_at};
-use crate::common::fixtures::at;
+use crate::common::fixtures::{at, ev, run_started};
 use crate::common::served::{
     get_raw, header_value, node_harness_claims_on, page_blocks, served_console_body, split_response,
 };
@@ -12,12 +12,13 @@ use crate::vm_harness::vm_harness;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
 use rigger::code_view::Compared;
 use rigger::composed::Label;
+use rigger::console::theater::DeclaredStage;
 use rigger::dash::GraphLabel;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, Event, EventStore, Filter, Position};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -515,6 +516,38 @@ pub fn over_the_palette(drive: &str) -> String {
         await settle();
         {drive}"##
     )
+}
+
+/// The stage `name`, which needs `needs`.
+pub fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
+    DeclaredStage {
+        name: name.to_string(),
+        needs: needs.iter().map(|need| need.to_string()).collect(),
+        fans_out,
+    }
+}
+
+/// A workflow of three stages, the last of them first by name: the stage `one` runs once, the
+/// middle one fans out, and `checkin` runs once after it.
+pub fn three_stages(one: &str) -> Vec<DeclaredStage> {
+    vec![
+        stage("checkin", &["implement"], false),
+        stage("implement", &[one], true),
+        stage(one, &[], false),
+    ]
+}
+
+/// What the core answers of a run of `records` in the stages `declared`, by its view `of`.
+pub fn started<T: Serialize>(
+    of: fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>,
+    records: &[(&str, &str)],
+    declared: Vec<DeclaredStage>,
+) -> Value {
+    let mut read = vec![run_started("r1", &[])];
+    read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
+    let mut answer = json!(of(&read, 0, declared).expect("the records fold"));
+    answer["run"] = json!("started");
+    answer
 }
 
 /// The route the page asks for the meetings on specs and pieces.

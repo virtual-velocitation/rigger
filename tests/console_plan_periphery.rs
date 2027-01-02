@@ -9,36 +9,16 @@
 
 use crate::common;
 use crate::console_next_periphery::WORKFLOW;
-use crate::console_page::{drive_page, over_the_served_core};
+use crate::console_page::{drive_page, over_the_served_core, started, three_stages};
 
 use common::cli::{
     dash_over, json_at, rigger_file, seed_on_the_run, start_run, temp_store_project,
 };
-use common::fixtures::{ev, ev_value, of_unit, run_started};
+use common::fixtures::{ev_value, of_unit};
 use rigger::console::plan::plan;
-use rigger::console::theater::DeclaredStage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED};
-use serde_json::{json, Value};
-
-/// A workflow that plans in a stage of its own, builds the pieces and closes with a check-in.
-fn stages() -> Vec<DeclaredStage> {
-    serde_json::from_value(json!([
-        {"name": "checkin", "needs": ["implement"], "fans_out": false},
-        {"name": "implement", "needs": ["plan"], "fans_out": true},
-        {"name": "plan", "needs": [], "fans_out": false},
-    ]))
-    .unwrap()
-}
-
-/// What the core answers of a run of `records` in the stages `declared`.
-fn started(records: &[(&str, &str)], declared: Vec<DeclaredStage>) -> Value {
-    let mut read = vec![run_started("r1", &[])];
-    read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
-    let mut answer = json!(plan(&read, 0, declared).expect("the records fold"));
-    answer["run"] = json!("started");
-    answer
-}
+use serde_json::json;
 
 /// `drive` with `said`, the words over the graph, and `drawn`, the graph: the size it takes, each box as
 /// its text, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
@@ -139,8 +119,8 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
         await settle();
         same([said(), drawn()], [[], null], "nothing is said before the workflow's answer");
         for (const [what, [ok, body], stages, answered, words, graph] of cases) {{
-          tab("plan");
           answer = answered;
+          tab("theater"); tab("plan"); // the Theater is what asks anew
           askedWorkflow[askedWorkflow.length - 1](ok, body); await settle();
           same(said(), words, what + ": the words");
           same(drawn(), graph, what);
@@ -148,21 +128,26 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
           same(failures("plan").filter(function(text){{ return text.startsWith("This view failed"); }}), [], what);
         }}
         "#,
-        stages = json!(stages()),
-        whole = started(&[planned, landed], stages()),
-        making = started(&[planned], stages()),
-        circle = started(&[circle], stages()),
+        stages = json!(three_stages("plan")),
+        whole = started(plan, &[planned, landed], three_stages("plan")),
+        making = started(plan, &[planned], three_stages("plan")),
+        circle = started(plan, &[circle], three_stages("plan")),
         unplanned = started(
+            plan,
             &[
                 ("UnitStarted", r#"{"id":"v"}"#),
                 ("UnitStarted", r#"{"id":"u"}"#)
             ],
-            stages()
+            three_stages("plan")
         ),
-        empty = started(&[], stages()),
-        only_planning = started(&[no_piece], stages()),
-        holds_none = started(&[no_piece, landed], stages()),
-        no_workflow = started(&[("DagRecorded", r#"{"units":["checkin","u"]}"#)], vec![]),
+        empty = started(plan, &[], three_stages("plan")),
+        only_planning = started(plan, &[no_piece], three_stages("plan")),
+        holds_none = started(plan, &[no_piece, landed], three_stages("plan")),
+        no_workflow = started(
+            plan,
+            &[("DagRecorded", r#"{"units":["checkin","u"]}"#)],
+            vec![]
+        ),
     ));
     let claim = "the Plan draws the pieces of the run and their needs";
     drive_page("#/plan", "UTC", true, &drive, claim);
@@ -198,13 +183,50 @@ fn the_plan_follows_the_position_the_slider_shows() {
         for (const [what, move, stands] of moves) {{ move(); await settle(); same(shown(), stands, what); }}
         same(askedWorkflow.length, requests, "no move asks for the workflow");
         "#,
-        none = started(&[], stages()),
-        first = started(&[first], stages()),
-        second = started(&[first, second], stages()),
-        stages = json!(stages()),
+        none = started(plan, &[], three_stages("plan")),
+        first = started(plan, &[first], three_stages("plan")),
+        second = started(plan, &[first, second], three_stages("plan")),
+        stages = json!(three_stages("plan")),
     ));
     let claim = "the Plan follows the slider";
     drive_page("#/plan?at=1", "UTC", true, &drive, claim);
+}
+
+/// WHILE THE PAGE OPENS the Plan says nothing of the run, and once the run is read or could not be, it draws
+/// it or says that read's own reason, with no graph, whichever of the run and the workflow came first and
+/// where the tab is opened only afterwards.
+#[test]
+fn the_plan_says_why_the_run_was_not_read_and_nothing_before_that_is_known() {
+    let no_store = "The current run could not be read: dash: <b>no store</b>";
+    // (whether the core loads, whether the store can be read, whether the workflow is answered first, what
+    // the Plan says in the end)
+    let cases = [
+        (true, true, true, "No plan is recorded yet."),
+        (true, true, false, "No plan is recorded yet."),
+        (true, false, true, no_store),
+        (true, false, false, no_store),
+        (false, true, true, "The current run could not be read: down"),
+    ];
+    for (boots, is_store_read, is_workflow_first, want) in cases {
+        let drive = over_the_plan(&format!(
+            r#"
+            if (!{is_store_read}) snapshotRefused = "dash: <b>no store</b>";
+            planIs(function(){{ return {empty}; }});
+            const heard = [], answer = function(){{ askedWorkflow[0](true, {{ stages: [] }}); }};
+            const hear = async function(){{ for (let i = 0; i < 60; i++) {{ await null;
+              if (JSON.stringify(said()) !== JSON.stringify(heard[heard.length - 1])) heard.push(said()); }} }};
+            if ({is_workflow_first}) answer();
+            await hear();
+            if (!{is_workflow_first}) {{ answer(); await hear(); }}
+            same([heard, drawn()], [[[], [{want}]], null], "as the page opens");
+            tab("fleet"); tab("plan"); same([said(), drawn()], [[{want}], null], "opened afterwards");
+            "#,
+            empty = started(plan, &[], vec![]),
+            want = json!(want),
+        ));
+        let claim = format!("the Plan says {want:?}, the workflow first: {is_workflow_first}");
+        drive_page("#/plan", "UTC", boots, &drive, &claim);
+    }
 }
 
 /// THE PLAN OF A RUN ON THE RECORD (spec 326), given a run that planned, had its plan judged and planned

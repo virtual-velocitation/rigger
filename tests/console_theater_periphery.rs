@@ -7,13 +7,13 @@
 //! the records each case names, or of those the built dash sends of a real project.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at};
+use crate::console_page::{dash_over, drive_page, json_at, stage, started, three_stages};
 
 use common::cli::{
     init_event_log, rigger_file, run_rigger_ok, seed_run_events, start_run, temp_rigger_project,
 };
 use common::fixtures::{
-    a_harm, a_question, claiming, ev, ev_at, on_piece, raising, run_started, subdirectory_of,
+    a_harm, a_question, claiming, ev_at, on_piece, raising, subdirectory_of,
     temp_git_project_with_commit, waiting_on, STAGE_KEYS_LISTED,
 };
 use common::git::{nested_worktree, relocated_worktree};
@@ -25,34 +25,6 @@ use std::path::{Path, PathBuf};
 
 /// The route the page asks for the project's workflow.
 const WORKFLOW: &str = "/api/console/workflow";
-
-/// The stage `name`, which needs `needs`.
-fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
-    DeclaredStage {
-        name: name.to_string(),
-        needs: needs.iter().map(|need| need.to_string()).collect(),
-        fans_out,
-    }
-}
-
-/// A workflow of three stages, the last of them first by name: the stage `one` runs once, the
-/// middle one fans out, and `checkin` runs once after it.
-fn three_stages(one: &str) -> Vec<DeclaredStage> {
-    vec![
-        stage("checkin", &["implement"], false),
-        stage("implement", &[one], true),
-        stage(one, &[], false),
-    ]
-}
-
-/// What the core answers of a run of `records` in the stages `declared`.
-fn started(records: &[(&str, &str)], declared: Vec<DeclaredStage>) -> Value {
-    let mut read = vec![run_started("r1", &[])];
-    read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
-    let mut answer = json!(theater(&read, 0, declared).expect("the records fold"));
-    answer["run"] = json!("started");
-    answer
-}
 
 /// GIVEN a project whose workflow file is written, changed, broken and gone, WHEN its one dash is
 /// asked for the workflow each time, THEN it answers what the file says at that moment: every stage
@@ -266,11 +238,11 @@ fn the_theater_draws_the_run_in_the_projects_workflow_or_says_why_it_does_not() 
         no_fan_out_stages = json!(no_fan_out),
         two_needs = of(&two_needs),
         two_needs_stages = json!(two_needs),
-        in_whole = started(&records, whole.clone()),
-        in_no_fan_out = started(&records, no_fan_out.clone()),
-        in_none = started(&records, vec![]),
-        empty = started(&[], two_needs.clone()),
-        nothing = started(&[], vec![]),
+        in_whole = started(theater, &records, whole.clone()),
+        in_no_fan_out = started(theater, &records, no_fan_out.clone()),
+        in_none = started(theater, &records, vec![]),
+        empty = started(theater, &[], two_needs.clone()),
+        nothing = started(theater, &[], vec![]),
         u2 = waiting("u2"),
         checkin = waiting("checkin"),
     ));
@@ -310,19 +282,19 @@ fn the_theater_follows_the_position_the_slider_shows() {
         for (const [what, move, stands] of moves) {{ move(); await settle(); same(shown(), stands, what); }}
         same(askedWorkflow.length, requests, "no move asks for the workflow");
         "#,
-        one = started(&one, fan()),
-        two = started(&two, fan()),
-        three = started(&three, fan()),
+        one = started(theater, &one, fan()),
+        two = started(theater, &two, fan()),
+        three = started(theater, &three, fan()),
         stages = json!(fan()),
     ));
     let claim = "the Theater follows the slider";
     drive_page("#/theater?at=1", "UTC", true, &drive, claim);
 }
 
-/// WHEN THE PAGE ASKS FOR THE WORKFLOW, which the Theater, the Plan and what is next share (specs 323 and
-/// 326): as it opens, when a run starts and when a closed stream is recovered, whichever view is shown, and
-/// when the Theater or the Plan is, and at no other event; and of two requests under way the later one's
-/// answer stands, whichever comes in last.
+/// WHEN THE PAGE ASKS FOR THE WORKFLOW, which the Theater and what is next share (spec 323): as it
+/// opens, when a run starts and when a closed stream is recovered, whichever view is shown, and when the
+/// Theater is, and at no other event; and of two requests under way the later one's answer stands,
+/// whichever comes in last.
 #[test]
 fn the_page_asks_for_the_workflow_when_it_may_have_changed() {
     let drive = over_the_theater(
@@ -347,10 +319,9 @@ fn the_page_asks_for_the_workflow_when_it_may_have_changed() {
         same(drawn(), "newer", "and an older answer does not take its place");
         tab("theater"); askedWorkflow[4](true, named("newest")); await settle();
         same(drawn(), "newest", "the tab clicked again asks again");
-        tab("fleet"); push("UnitStarted"); same(askedWorkflow.length, 5, "the Theater left");
-        tab("plan"); push("UnitStarted"); same(askedWorkflow.length, 6, "the Plan is shown");
-        tab("fleet"); source.readyState = 2; source.onerror(); await settle();
-        same(askedWorkflow.length, 7, "a closed stream is recovered");
+        tab("plan"); push("UnitStarted"); same(askedWorkflow.length, 5, "the Theater left");
+        source.readyState = 2; source.onerror(); await settle();
+        same(askedWorkflow.length, 6, "a closed stream is recovered");
         "#,
     );
     let claim = "the page asks for the workflow when it may have changed";
