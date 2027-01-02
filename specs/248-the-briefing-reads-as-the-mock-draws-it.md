@@ -221,9 +221,8 @@ with decisions of both kinds, before the work is marked complete on the list. Th
 - The notices of what could not be read or is not on record: the page never passes a gap over.
 - The summary's clause for each piece: spec 323 settled it, and it says where each one stands.
 - The headline's words: they say the same as the drawing's.
-- The "why" clause of a What happens next entry, which the drawing has and the page does not. It is still owed:
-  the rail and the Briefing draw the same entries, so one change gives it to both, and the work list carries it
-  as item G52. The rows of the list that wait for the Briefing to read as drawn stay open until it lands too.
+- A clause after a What happens next entry: the drawing's entries have none (its change row D1), and neither
+  does the page.
 - What `rigger status`, `rigger peers`, the story and the Feed print.
 - A title for a piece, which no record holds.
 - The Knowledge view, which the same request names: it is spec 244's.
