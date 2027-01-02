@@ -951,8 +951,9 @@ fn console_snapshot_base_prefers_the_runs_persisted_base_over_the_served_default
 
 /// THE SNAPSHOT's `asked_before` (spec 202): the records of questions from before the run the
 /// provider's [`dash::Questions`] holds reach a console tab over the real socket in the feed's own
-/// wire shape, a claim's spawn stamp and each decision's nanoseconds included, so the page's fold reads
-/// them before the run's; a run with none serves an empty list.
+/// wire shape, a claim's spawn stamp, each decision's nanoseconds and the mark of a decision of its run
+/// (spec 325) included, so the page's fold reads them before the run's; a run with none serves an empty
+/// list.
 #[test]
 #[serial(dash_console_stream_periphery)]
 fn the_snapshot_carries_the_records_of_questions_from_before_the_run_in_the_feeds_wire_shape() {
@@ -971,9 +972,9 @@ fn the_snapshot_carries_the_records_of_questions_from_before_the_run_in_the_feed
             vec![question, claim],
             serde_json::json!([
                 {"type": "DecisionMade", "data": {"id": "q-1"}, "position": 1, "recorded_at": 100,
-                 "nanos": 1},
+                 "nanos": 1, "decision": "q-1"},
                 {"type": "DecisionMade", "data": {"id": "c-1"}, "position": 3, "recorded_at": 300,
-                 "nanos": 3, "spawn": "u/implementer#0"},
+                 "nanos": 3, "spawn": "u/implementer#0", "decision": "c-1"},
             ]),
         ),
     ] {
