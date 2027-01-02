@@ -15,12 +15,16 @@ use crate::console_page::{drive_page, over_the_served_core, started, three_stage
 use common::cli::{
     dash_over, json_at, rigger_file, seed_on_the_run, start_run, temp_store_project,
 };
-use common::fixtures::{ev_value, of_unit};
+use common::fixtures::{ev_value, failed, of_unit, requested_spawn, unit_status};
 use rigger::console::plan::{self, Plan};
 use rigger::console::theater::DeclaredStage;
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::Event;
-use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED};
+use rigger::ledger::{
+    META_CONTRADICTION, REVIEW_ONLY_NO_ARTIFACT, TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED,
+};
+use rigger::spawn::{SpawnEvent, SpawnResult};
 use serde_json::json;
 
 /// What the core answers of the Plan of `read`, of no launch record.
@@ -312,6 +316,39 @@ fn the_plan_says_why_the_run_was_not_read_and_nothing_before_that_is_known() {
     }
 }
 
+/// `drive` on the console the built dash serves of a run whose records are `records`, which a decision made
+/// before the run stands before: the page over the core the dash serves, its snapshot read and the
+/// workflow's request answered as the dash answers it. `opening`, run before the page reads its first
+/// answer, may hold back some of the snapshot.
+fn over_the_built_dash(records: Vec<Event>, opening: &str, drive: &str, claim: &str) {
+    let project = temp_store_project();
+    let root = project.path();
+    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
+    let before = json!({"id": "d-0", "summary": "before the run"});
+    seed_on_the_run(root, ev_value(TYPE_DECISION_MADE, before));
+    start_run(root, "r1", "specs/x.md");
+    for event in records {
+        seed_on_the_run(root, event);
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = over_the_plan(&format!(
+        r#"
+        askedWorkflow.forEach(function(answer){{ answer(true, {workflow}); }}); await settle();
+        {drive}"#,
+        workflow = json_at(&served, "/api/console/workflow"),
+    ));
+    let drive = format!(
+        r#"Object.assign(SNAPSHOT, {snapshot});
+        {opening}
+        {}"#,
+        over_the_served_core(state.path(), &drive),
+        snapshot = json_at(&served, "/api/console/snapshot"),
+    );
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
 /// THE PLAN OF A RUN ON THE RECORD (spec 326), given a run that planned, had its plan judged and planned
 /// again, WHEN its console is open on the Plan, THEN the built dash's page draws, by the core it serves,
 /// the pieces of the plan that stands, without the units that plan and the closing stage; AND once a
@@ -320,12 +357,6 @@ fn the_plan_says_why_the_run_was_not_read_and_nothing_before_that_is_known() {
 /// none.
 #[test]
 fn the_built_dash_draws_the_plan_that_stood_at_each_moment_of_a_run() {
-    let project = temp_store_project();
-    let root = project.path();
-    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
-    let before = json!({"id": "d-0", "summary": "before the run"});
-    seed_on_the_run(root, ev_value(TYPE_DECISION_MADE, before));
-    start_run(root, "r1", "specs/x.md");
     let first = json!({
         "units": ["plan", "plan-critique", "a", "b", "c", "checkin"],
         "planning": ["plan", "plan-critique"],
@@ -337,45 +368,89 @@ fn the_built_dash_draws_the_plan_that_stood_at_each_moment_of_a_run() {
         "planning": ["plan", "plan-critique"],
         "needs": {"c": ["b"], "d": ["b", "c"], "checkin": ["b", "c", "d"]},
     });
-    for event in [
+    let records = vec![
         ev_value(TYPE_DAG_RECORDED, first),
         of_unit(TYPE_UNIT_INTEGRATED, "plan"),
         of_unit(TYPE_UNIT_INTEGRATED, "plan-critique"),
         ev_value(TYPE_DAG_RECORDED, second),
-    ] {
-        seed_on_the_run(root, event);
-    }
-
-    let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
-    let drive = over_the_plan(&format!(
-        r#"
-        askedWorkflow.forEach(function(answer){{ answer(true, {workflow}); }}); await settle();
-        const FIRST = {{ size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["a", "c"], ["b", "c"]] }};
-        const SECOND = {{ size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "c"], ["b", "d"], ["c", "d"]] }};
-        const stands = function(words, graph, when){{ same([said(), drawn()], [words, graph], when); }};
+    ];
+    let opening = "const replanned = SNAPSHOT.events.pop(); \
+        SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;";
+    let drive = r#"
+        const FIRST = { size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["a", "c"], ["b", "c"]] };
+        const SECOND = { size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "c"], ["b", "d"], ["c", "d"]] };
+        const stands = function(words, graph, when){ same([said(), drawn()], [words, graph], when); };
         stands([], FIRST, "live");
-        source.on.event({{ data: JSON.stringify(replanned) }});
+        source.on.event({ data: JSON.stringify(replanned) });
         stands([], SECOND, "planned again");
-        const planned = SNAPSHOT.events.findIndex(function(e){{ return e.type === "DagRecorded"; }});
+        const planned = SNAPSHOT.events.findIndex(function(e){ return e.type === "DagRecorded"; });
         // (the record the slider is at, counted from the first plan's, the words, the graph)
-        for (const [from, words, graph] of [[2, [], FIRST], [1, [MAKING], FIRST], [0, [MAKING], FIRST], [-1, [NO_PLAN], null]]) {{
-          slide(SNAPSHOT.events[planned + from].position); stands(words, graph, "stepped back to " + from); }}
+        for (const [from, words, graph] of [[2, [], FIRST], [1, [MAKING], FIRST], [0, [MAKING], FIRST], [-1, [NO_PLAN], null]]) {
+          slide(SNAPSHOT.events[planned + from].position); stands(words, graph, "stepped back to " + from); }
         same(SNAPSHOT.events[0].type, "RunStarted", "the first record sent");
         slide(SNAPSHOT.events[0].position - 1); stands([NOT_STARTED], null, "before the run");
         key("End"); stands([], SECOND, "live again");
-        "#,
-        workflow = json_at(&served, "/api/console/workflow"),
-    ));
-    let drive = format!(
-        r#"Object.assign(SNAPSHOT, {snapshot});
-        const replanned = SNAPSHOT.events.pop(); SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;
-        {}"#,
-        over_the_served_core(state.path(), &drive),
-        snapshot = json_at(&served, "/api/console/snapshot"),
-    );
+        "#;
     let claim = "the built dash draws the plan that stood";
-    drive_page("#/plan", "UTC", true, &drive, claim);
+    over_the_built_dash(records, opening, drive, claim);
+}
+
+/// EACH BOX OF A RUN ON THE RECORD SAYS HOW ITS PIECE STANDS (spec 326), given a piece whose landing a
+/// later review took back, one rebuilt after its adjudicator's reject, one landed from an earlier run, one
+/// ready and one that waits, WHEN its console is open on the Plan, THEN the built dash's page says each, by
+/// the core it serves: the records it sends carry the contradiction, the adjudicator's answer and each
+/// landing's commit that the box is read from; AND stepped back before the landing was taken back, the piece
+/// stands landed at its commit.
+#[test]
+fn the_built_dash_says_how_each_piece_stands() {
+    let plan = json!({
+        "units": ["plan", "a", "b", "c", "d", "e"],
+        "planning": ["plan"],
+        "needs": {"e": ["a", "c", "d"]},
+    });
+    let judge = "b/adjudicator#0";
+    let landed_before = json!({
+        "id": "c", "commit": REVIEW_ONLY_NO_ARTIFACT,
+        "landed_from": {"unit": "c", "run": "r0", "spec": "specs/x.md", "commit": "fedcba9876"},
+    });
+    let records = vec![
+        ev_value(TYPE_DAG_RECORDED, plan),
+        of_unit(TYPE_UNIT_INTEGRATED, "plan"),
+        of_unit(TYPE_UNIT_STARTED, "a"),
+        of_unit(TYPE_UNIT_STARTED, "b"),
+        requested_spawn(judge),
+        SpawnResult::ok(judge, "done").to_event().unwrap(),
+        failed("b", 0),
+        unit_status("b", "green"),
+        ev_value(TYPE_UNIT_INTEGRATED, landed_before),
+        ev_value(
+            TYPE_UNIT_INTEGRATED,
+            json!({"id": "a", "commit": "0123456789"}),
+        ),
+        failed("a", 0).with_meta(META_CONTRADICTION, "the list is empty"),
+    ];
+    let drive = r#"
+        const stands = function(){ return boxes().map(function(box){
+          return [box.kids[1].textContent, box.className, box.getAttribute("aria-label")]; }); };
+        // The boxes of b to e, the last of which waits for what is given.
+        const rest = function(on){ return [
+          ["building · 1 reject", "piece is-building", "b; building (attempt 2); 1 reject"],
+          ["integrated · fedcba9", "piece is-integrated", "c; integrated; commit fedcba9"],
+          ["not started · ready to build", "piece is-not-started", "d; not started; ready to build"],
+          ["not started · waits for " + on, "piece is-not-started",
+            "e; not started; waits for " + on + "; needs a, c, d"],
+        ]; };
+        const TAKEN_BACK = [["reject-recurrence · 1 reject", "piece is-reject-recurrence",
+          "a; reject-recurrence #1/2 (reject); 1 reject"]].concat(rest("a, d"));
+        const LANDED = [["integrated · 0123456", "piece is-integrated", "a; integrated; commit 0123456"]]
+          .concat(rest("d"));
+        same(stands(), TAKEN_BACK, "live");
+        slide(SNAPSHOT.events[SNAPSHOT.events.length - 2].position);
+        same(stands(), LANDED, "before its landing was taken back");
+        key("End"); same(stands(), TAKEN_BACK, "live again");
+        "#;
+    let claim = "the built dash says how each piece stands";
+    over_the_built_dash(records, "", drive, claim);
 }
 
 /// THE GRAPH IS SCROLLED BY THE KEYBOARD: it can be reached with it, and the two keys that scroll it

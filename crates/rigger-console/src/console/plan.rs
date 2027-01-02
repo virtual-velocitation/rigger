@@ -133,8 +133,8 @@ fn rejects_and_commits(
 mod tests {
     use super::super::next::next;
     use super::super::next::tests::{
-        answered, asked, defect, escalated, failed, landed, paused, plan as planned,
-        plan_without_a, planned as approved_then, ready, started, waits, workflow,
+        answered, asked, defect, escalated, landed, paused, plan as planned, plan_without_a,
+        planned as approved_then, ready, started, waits, workflow,
     };
     use super::super::theater::theater;
     use super::*;
@@ -145,7 +145,7 @@ mod tests {
     use crate::progress::{RunStamped, SpawnLaunched};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
-        a_harm, a_question, at, claiming, ev, ev_value, raising, run_started, unit_status,
+        a_harm, a_question, at, claiming, ev, ev_value, failed, raising, run_started, unit_status,
     };
     use serde_json::json;
 
