@@ -2403,6 +2403,16 @@ mod tests {
         )
     }
 
+    /// The mark that nobody ruled on the lane of `id` at `attempt`, whose builder's last turn left `files`
+    /// with no answer.
+    fn unanswered_at(id: &str, attempt: u32, files: &[&str]) -> Event {
+        let data = serde_json::json!({
+            "id": id, "status": STATUS_SPECULATION_UNJUDGED, "attempt": attempt,
+            "missing": {"line": false, "account": null, "files": files},
+        });
+        ev(TYPE_UNIT_STATUS, &data.to_string())
+    }
+
     /// The builder's change in the meeting at `attempt`, as the gates started on it.
     fn changed_in_the_room(id: &str, attempt: u32) -> Event {
         mark_of(id, "checks-start", attempt)
@@ -2671,6 +2681,19 @@ mod tests {
                     failed_at("p", 1, "gate:test"),
                 ],
                 vec![(0, Failed(None)), (1, Failed(None))],
+                0,
+            ),
+            (
+                "two lanes nobody ruled on, the first over a file nobody answered for",
+                2,
+                vec![
+                    unanswered_at("p", 0, &["change.rs"]),
+                    unanswered_at("p", 1, &[]),
+                ],
+                vec![
+                    (0, Failed(Some("unanswered".to_string()))),
+                    (1, Failed(None)),
+                ],
                 0,
             ),
             (

@@ -1141,6 +1141,17 @@ fn rigger_stats_says_what_the_meetings_of_a_run_did() {
             vec![(0, Failed(None)), (1, Settled)],
         ),
         (
+            "two lanes, the first leaving a file unanswered through every ask and the second settled",
+            Play {
+                tells: &silent,
+                is_raced: true,
+                ..mended
+            },
+            "1 approved / 0 rejected",
+            "2 held: 1 settled (0 changed by the builder), 0 went to the decider; 7.0 turns each",
+            vec![(0, Failed(Some("unanswered".to_string()))), (1, Settled)],
+        ),
+        (
             "two lanes that both settled, the first then red at the door",
             Play {
                 is_raced: true,

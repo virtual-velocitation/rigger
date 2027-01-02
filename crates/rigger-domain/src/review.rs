@@ -6938,14 +6938,32 @@ mod tests {
         }
     }
 
-    /// WHY AN ATTEMPT FAILED that a lane's mark ended, which names no cause: every gate red on its last change,
-    /// and none where that change, or no change, left one red. A failure that names its cause keeps it.
+    /// WHY AN ATTEMPT FAILED that a lane's mark ended: that files were left unanswered for, where the mark names
+    /// them, whatever an earlier change left red; else every gate red on its last change, and none where that
+    /// change, or no change, left one red. A failure that names its cause keeps it.
     #[test]
     fn a_lane_nobody_ruled_on_failed_on_the_gates_red_on_its_last_change() {
         let unjudged = || status(ledger::STATUS_SPECULATION_UNJUDGED, 1);
+        let unanswered = || {
+            let data = json!({
+                "id": "u", "status": ledger::STATUS_SPECULATION_UNJUDGED, "attempt": 1,
+                "missing": {"files": ["change.rs"]},
+            });
+            ev_value(ledger::TYPE_UNIT_STATUS, data)
+        };
         let red = |gate| ran(gate, Some("no"));
         // (the case, what follows the first exchange, the cause)
-        let rows: [(&str, Vec<Event>, Option<&str>); 6] = [
+        let rows: [(&str, Vec<Event>, Option<&str>); 8] = [
+            (
+                "a file is unanswered for, and no change was checked",
+                vec![unanswered()],
+                Some("unanswered"),
+            ),
+            (
+                "a file is unanswered for after a red change",
+                vec![changed("c1"), red("fmt"), unanswered()],
+                Some("unanswered"),
+            ),
             (
                 "two gates of three are red",
                 vec![
