@@ -549,7 +549,12 @@ pub fn started<T: Serialize>(
 ) -> Value {
     let mut read = vec![run_started("r1", &[])];
     read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
-    let mut answer = json!(of(&read, 0, declared).expect("the records fold"));
+    answered(of, &read, declared)
+}
+
+/// What the core answers of the run `read`, which the page passes the stages `declared`, by its view `of`.
+pub fn answered<T: Serialize>(of: View<T>, read: &[Event], declared: Vec<DeclaredStage>) -> Value {
+    let mut answer = json!(of(read, 0, declared).expect("the records fold"));
     answer["run"] = json!("started");
     answer
 }

@@ -82,7 +82,7 @@ view("plan", function (page) {
 
   // What is said over the graph, or in its place.
   function wordsOver(now) {
-    var words = [page.workflowUnread()];
+    var words = [page.workflowUnread(now)];
     if (now.is_being_made) words.push("The plan is still being made.");
     if (now.is_recorded) {
       if (!now.pieces.length) words.push("The plan on record holds no piece.");

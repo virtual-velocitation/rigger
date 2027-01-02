@@ -281,7 +281,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let events = read_run_events(root);
     // What is next as the rail is told it, which the run's brief is held to.
     let answered = |read: &[Event]| {
-        let next = json!(next(read, &[], 3, declared.clone()).expect("the log folds"));
+        let next = next(read, &[], 3, declared.clone()).expect("the log folds");
+        let next = json!(next.answer);
         let run = OpenedRun {
             events: read.to_vec(),
             archive: Archive::Read,
@@ -395,6 +396,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     steps.sort_by_key(|(position, ..)| *position);
     for (_, _, want) in &mut steps {
         want["run"] = json!("started");
+        want["workflow"] = json!("recorded");
     }
     let drive = format!(
         r#"{RAIL}
@@ -757,13 +759,14 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
 /// EACH FORM OF THE ANSWER reads as itself on the rail: a state of the run with no line, two states at
 /// once, the lines the run above has none of, where each unit stands where there is neither, and, in
 /// words of its own each, a run with nothing of any of these, no run, one that had not started, one that
-/// is not read, with why, and lines given though the workflow could not be read, with why. Words of the
+/// is not read, with why, and lines given though no workflow is on record and today's could not be read, with why. Words of the
 /// record that hold markup show as text.
 #[test]
 fn the_rail_says_each_form_of_the_answer() {
     let of = |next: Next| {
         let mut answer = json!(next);
         answer["run"] = json!("started");
+        answer["workflow"] = json!("not-recorded");
         answer
     };
     let states = |states: Vec<State>| Next {

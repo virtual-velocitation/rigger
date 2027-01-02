@@ -1,6 +1,7 @@
 //! The Theater's reading of a run (spec 302): its pieces, each with its state and its attempt, in
-//! the stages of the workflow the project declares. It reads the run as [`super::fold`] does, so a
-//! piece stands here as `rigger status` says it does. `core`, like the module above it.
+//! the stages of a workflow; and in which workflow every view reads a run (spec 326). It reads the run as
+//! [`super::fold`] does, so a piece stands here as `rigger status` says it does. `core`, like the module
+//! above it.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +11,7 @@ use super::RunRead;
 use crate::cycle::in_order_of_needs;
 use crate::eventstore::Event;
 use crate::ledger::{Status, Unit};
+use crate::run::TYPE_RUN_STARTED;
 
 /// A stage of a workflow, as much of it as the page is sent: in the server's answer of the one the
 /// project declares, which the page hands [`theater`], and in the mark of a record that pins a run's
@@ -29,6 +31,48 @@ pub struct DeclaredStage {
 /// the stages it put in force (spec 326), as the JSON of an `Option<Vec<DeclaredStage>>`: `null`
 /// where none is on record. No other record has it. The dash writes it and the core restores it.
 pub const META_STAGES: &str = "stages";
+
+/// Which workflow a run is read in ([`in_force`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Workflow {
+    /// The one in force, whose stages are those the run's start recorded.
+    Recorded,
+    /// The one in force, a later pin's, whose stages are not those the start recorded, if it did.
+    Changed,
+    /// The one passed, since none is on record.
+    NotRecorded,
+}
+
+/// What a view answers of a run, beside which workflow it reads the run in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InWorkflow<T> {
+    pub workflow: Workflow,
+    #[serde(flatten)]
+    pub answer: T,
+}
+
+/// The stages the run `read` is read in, by which every view of the page reads it, and which workflow's
+/// they are: those the latest record that pins its definition put in force ([`META_STAGES`]), or `passed`
+/// where that one holds none, or cannot be read, or there is none.
+pub(super) fn in_force(
+    read: &RunRead,
+    passed: Vec<DeclaredStage>,
+) -> (Vec<DeclaredStage>, Workflow) {
+    let mark_of = |event: &Event| {
+        let mark = event.meta.get(META_STAGES)?;
+        Some(serde_json::from_str::<Option<Vec<DeclaredStage>>>(mark).unwrap_or_default())
+    };
+    let Some(stages) = read.events.iter().rev().find_map(mark_of).flatten() else {
+        return (passed, Workflow::NotRecorded);
+    };
+    let start = read.events.iter().find(|e| e.type_ == TYPE_RUN_STARTED);
+    let workflow = match start.and_then(mark_of).flatten() {
+        Some(started_with) if started_with == stages => Workflow::Recorded,
+        _ => Workflow::Changed,
+    };
+    (stages, workflow)
+}
 
 /// A run drawn in the workflow it is handed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -57,18 +101,23 @@ pub struct Piece {
     pub attempt: Option<u32>,
 }
 
-/// The current run of `read`, a run-stream read as [`super::fold`] takes it, in the stages
-/// `declared`: a piece named for a stage in that stage, and every other in the one that fans out.
+/// The current run of `read`, a run-stream read as [`super::fold`] takes it, in the stages in force, or
+/// in `declared` where none is on record ([`in_force`]): a piece named for a stage in that stage, and every
+/// other in the one that fans out.
 pub fn theater(
     read: &[Event],
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
-) -> Result<Theater, serde_json::Error> {
+) -> Result<InWorkflow<Theater>, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
-    Ok(placed(&read, declared))
+    let (stages, workflow) = in_force(&read, declared);
+    Ok(InWorkflow {
+        workflow,
+        answer: placed(&read, stages),
+    })
 }
 
-/// The run `read` in the stages `declared`, as [`theater`] draws it.
+/// The run `read` in the stages `declared`, whichever are in force.
 pub(super) fn placed(read: &RunRead, declared: Vec<DeclaredStage>) -> Theater {
     let declared: BTreeMap<String, DeclaredStage> = (declared.into_iter())
         .map(|stage| (stage.name.clone(), stage))
@@ -123,6 +172,7 @@ pub(super) fn has_none_to_come(unit: &Unit) -> bool {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::test_support::{ev, run_started};
 
     /// The stage `name`, which needs `needs`.
@@ -139,7 +189,118 @@ pub(super) mod tests {
     fn drawn(records: &[(&str, &str)], declared: &[DeclaredStage]) -> Theater {
         let mut read = vec![run_started("r1", &[])];
         read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
-        theater(&read, 0, declared.to_vec()).expect("the records fold")
+        let drawn = theater(&read, 0, declared.to_vec());
+        drawn.expect("the records fold").answer
+    }
+
+    /// THE STAGES A RUN IS READ IN (spec 326): those its latest pin put in force, a workflow of no stage
+    /// among them, else those passed, and which of the two they are. Only stages that differ from those
+    /// the start recorded are a change since, one that recorded none differing from any, and a pin that
+    /// holds none, or whose mark cannot be read, leaves none on record. Nothing of an earlier run counts.
+    #[test]
+    fn a_run_is_read_in_the_stages_in_force_else_in_those_passed() {
+        use Workflow::{Changed, NotRecorded, Recorded};
+        type Stages<'a> = Option<&'a [DeclaredStage]>;
+        let one = |name: &str| vec![stage(name, &[], true)];
+        let gated = vec![DeclaredStage {
+            gates: vec!["tests".to_string()],
+            ..stage("first", &[], true)
+        }];
+        let marked = |event: Event, stages: Stages| {
+            event.with_meta(META_STAGES, serde_json::to_string(&stages).unwrap())
+        };
+        let start = || run_started("r1", &[]);
+        let other = || ev(TYPE_DECISION_MADE, r#"{"id":"d"}"#);
+        let started = |stages: Stages| marked(start(), stages);
+        let pinned = |stages: Stages| marked(other(), stages);
+        let (first, second) = (one("first"), one("second"));
+        let (first, second) = (Some(&first[..]), Some(&second[..]));
+        // (the case, the records, the stages the run is read in, which they are)
+        let rows = [
+            (
+                "no mark",
+                vec![start(), other()],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a start that holds none",
+                vec![started(None)],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a start with a mark, before the pin",
+                vec![started(first), other()],
+                one("first"),
+                Recorded,
+            ),
+            (
+                "at the pin",
+                vec![started(first), other(), pinned(second)],
+                one("second"),
+                Changed,
+            ),
+            (
+                "after the pin",
+                vec![started(first), other(), pinned(second), other()],
+                one("second"),
+                Changed,
+            ),
+            (
+                "a pin with the start's own stages",
+                vec![started(first), pinned(first)],
+                one("first"),
+                Recorded,
+            ),
+            (
+                "a change taken back",
+                vec![started(first), pinned(second), pinned(first)],
+                one("first"),
+                Recorded,
+            ),
+            (
+                "a pin that changed a stage's gates alone",
+                vec![started(first), pinned(Some(&gated))],
+                gated.clone(),
+                Changed,
+            ),
+            (
+                "a start that holds none, then a pin with stages",
+                vec![started(None), pinned(first)],
+                one("first"),
+                Changed,
+            ),
+            (
+                "a later pin that holds none",
+                vec![started(first), pinned(None)],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a mark that cannot be read",
+                vec![started(first), other().with_meta(META_STAGES, "{")],
+                one("passed"),
+                NotRecorded,
+            ),
+            (
+                "a workflow of no stage",
+                vec![started(Some(&[]))],
+                vec![],
+                Recorded,
+            ),
+            (
+                "a second run with no mark",
+                vec![started(first), pinned(second), run_started("r2", &[])],
+                one("passed"),
+                NotRecorded,
+            ),
+        ];
+        for (case, records, stages, workflow) in rows {
+            let read = RunRead::current(&records, 0).expect("the records fold");
+            let read_in = in_force(&read, one("passed"));
+            assert_eq!(read_in, (stages, workflow), "{case}");
+        }
     }
 
     /// THE ORDER THEIR NEEDS GIVE: a stage comes after every stage it needs, those of equal place
