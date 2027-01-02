@@ -3,21 +3,28 @@
 //! ([`rigger::run::workflow::workflows_of`]) as the project's workflow file changes under it, by an
 //! edit from outside the run or by the run's own landing. A landing of a workflow that does not load
 //! is driven through the conductor in `tests/run_branch_move_repin_periphery.rs`.
+//!
+//! What the built dash sends the page of such a run (spec 326), the stages in force from each pin and
+//! each verdict's key, is held here too.
 
 use crate::common;
 use common::cli::{
-    assert_stopped_at_the_grounder, definition_of, escalate_solo_unit, read_run_events,
-    run_on_arms, run_rigger, run_starts, stopping_at_the_grounder, with_run_store, write_scaffold,
-    write_workflow_fixture, NO_SPEC_ITEM, REVIEWLESS_GIT_UNIT_WORKFLOW, UNISOLATED_WORKER,
+    assert_stopped_at_the_grounder, dash_over, definition_of, escalate_solo_unit, json_at,
+    read_run_events, run_on_arms, run_rigger, run_starts, stopping_at_the_grounder, with_run_store,
+    write_scaffold, write_workflow_fixture, NO_SPEC_ITEM, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    UNISOLATED_WORKER,
 };
 use common::default_scratch_root;
 use common::fixtures::{commit_definitions, item_tree, temp_git_project_with_commit, write_files};
+use common::served::{next_frame, open_stream};
 
 use std::path::Path;
 
 use rigger::config::Stage;
-use rigger::run::workflow::{workflows_of, RecordedStage};
+use rigger::eventstore::META_REPLAY_KEY;
+use rigger::run::workflow::{pins_definition, workflows_of, RecordedStage};
 use rigger::run::{current_run, effective_definition};
+use serde_json::{json, Value};
 
 /// The one-stage workflow of the run's start with a stage after it, whose name comes first, and
 /// another remediation bound.
@@ -100,6 +107,64 @@ fn a_run_reads_the_workflow_it_started_with_and_each_it_went_on_under() {
 
     drives(root, &["run", "--fresh"]);
     assert_eq!(read(), changed, "a start afresh");
+}
+
+/// THE PAGE IS SENT WHAT DROVE THE RUN (spec 326): given a run `rigger run` recorded, started under
+/// one workflow and gone on under a changed one, when the built dash is asked for its records, by the
+/// snapshot and by the stream, then each record that pins the definition carries the stages it put in
+/// force with their gates, no other record does, and every gate verdict carries the key the log holds
+/// for it.
+#[test]
+fn the_built_dash_sends_the_page_the_workflow_in_force_and_each_verdicts_key() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    escalate_solo_unit(root);
+    let tree = item_tree(root, &default_scratch_root(root), NO_SPEC_ITEM);
+    write_files(&tree, &[(".rigger/workflow.yml", CHANGED)]);
+    commit_definitions(&tree);
+    drives(root, &["run", "--rebase-definition"]);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let sent = snapshot["events"].as_array().unwrap();
+    let mut stream = open_stream(served.parse().unwrap(), 0);
+    let streamed: Vec<Value> = (sent.iter())
+        .map(|_| serde_json::from_str(&next_frame(&mut stream, "event").data).unwrap())
+        .collect();
+    assert_eq!(&streamed, sent, "the stream sends what the snapshot does");
+
+    let stored = read_run_events(root);
+    let log = current_run(&stored);
+    let pins: Vec<u64> = (log.iter())
+        .filter(|e| pins_definition(e))
+        .map(|e| e.position)
+        .collect();
+    let (marked, marks): (Vec<u64>, Vec<Value>) = (sent.iter())
+        .filter_map(|e| {
+            let stages = serde_json::from_str(e.get("stages")?.as_str().unwrap()).unwrap();
+            Some((e["position"].as_u64().unwrap(), stages))
+        })
+        .unzip();
+    assert_eq!(marked, pins, "the marked records are the pins");
+    let solo = json!({"name": "solo", "needs": [], "fans_out": false, "gates": ["red"]});
+    let again = json!({"name": "again", "needs": ["solo"], "fans_out": false, "gates": []});
+    assert_eq!(marks, [json!([solo]), json!([again, solo])]);
+
+    let logged: Vec<(u64, &str)> = (log.iter())
+        .filter(|e| e.type_ == "GateVerdict")
+        .map(|e| (e.position, e.meta[META_REPLAY_KEY].as_str()))
+        .collect();
+    let wired: Vec<(u64, &str)> = (sent.iter())
+        .filter(|e| e["type"] == "GateVerdict")
+        .map(|e| {
+            let key = e["replay_key"].as_str().unwrap_or("");
+            (e["position"].as_u64().unwrap(), key)
+        })
+        .collect();
+    assert_eq!(wired, logged);
+    let keys: Vec<&str> = logged.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys, ["solo/gate:red#0"]);
 }
 
 /// A workflow whose defaults reach its stages in every way the driver applies them.
