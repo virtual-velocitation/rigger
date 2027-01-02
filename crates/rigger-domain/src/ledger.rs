@@ -741,7 +741,7 @@ pub const REVIEW_BRANCHES: &str = "rigger/review/";
 /// component that starts or ends with either). Empty input - a no-spec workflow run, or a
 /// legacy `RunStarted` that predates this field - yields an empty stem.
 ///
-/// `pub(crate)` (spec 88 round 3): [`crate::conductor::prior_criterion_unit`] reuses this
+/// The conductor's `prior_criterion_unit` (spec 88 round 3) reuses this
 /// SAME stemming authority to derive the spec identity it scopes cross-run adoption matching
 /// to (`adv-u88c2-r2-criterion-id-unscoped-crosses-specs`) - one canonical spec-path-to-
 /// identity derivation, never a second parallel normalization that could drift from

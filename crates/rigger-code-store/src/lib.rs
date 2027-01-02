@@ -1,4 +1,4 @@
-//! rigger's owned stores: the binary [`format`] every store file is written in, the [`code`]
+//! rigger's owned stores: the binary [`format`](mod@format) every store file is written in, the [`code`]
 //! store, which holds one immutable snapshot of the tree's facts per stamp, the [`published`]
 //! read of a store file and the one scoped [`walk`] of a project's files.
 //!

@@ -1,6 +1,7 @@
-//! The ingest fold rules: the replay-key vocabulary of the derived index and the
-//! latest-generation lookup both ingest sinks ask; and the store whose every append also folds
-//! what it appended into the graph.
+//! The replay-key vocabulary of the derived index, the code and doc events an older log holds, with
+//! the readers of it: no new such event is recorded ([`crate::retention::DERIVED_TYPES`]), and the
+//! record fold folds one to nothing, the code graph ([`crate::code_graph`]) being made from the
+//! tree. And the store whose every append also folds what it appended into the graph.
 
 use crate::contextgraph::{fold_loss_clause, wired, Fold, RecordFold};
 use crate::eventstore::{
@@ -13,8 +14,10 @@ use crate::run::stamp::Stamp;
 /// owns.
 pub use crate::eventstore::META_REPLAY_KEY;
 
-/// The DERIVED INDEX event types: the re-derivable projection of the project's own sources that
-/// a recorded log keys `<prefix>/<file>@<hash>#<i>`, and the ONLY types eligible for project-scoped suppression.
+/// The DERIVED INDEX event types: what was extracted from the project's own sources, which an older
+/// log keys `<prefix>/<file>@<hash>#<i>`. The store refuses a new one
+/// ([`crate::retention::DERIVED_TYPES`]) and the record fold folds one to nothing; what the code
+/// graph holds of the sources is made from the tree ([`crate::code_graph`]).
 ///
 /// This is a code-owned discriminator, not a string convention, and it is what makes the
 /// fail-safe direction a property of the code: a reader's key comparison is reached only by an
@@ -22,8 +25,7 @@ pub use crate::eventstore::META_REPLAY_KEY;
 /// [`PERCEPTION_TYPES`](crate::retention::PERCEPTION_TYPES), which adds the ledger entry that
 /// stands for a batch of them - so no domain event can be dropped by that path however its replay
 /// key happens to look. Domain events legitimately repeat (two identical review findings mean the
-/// finding was raised twice); these four do not - a file's content hash does not change because a
-/// new run started, so re-recording an unchanged file's batch records nothing new.
+/// finding was raised twice).
 pub const DERIVED_INDEX_TYPES: [&str; 4] = [
     crate::contextgraph::TYPE_CODE_ENTITY_EXTRACTED,
     crate::contextgraph::TYPE_EDGE_INFERRED,
@@ -41,14 +43,14 @@ pub fn is_derived_index_type(type_: &str) -> bool {
 /// BATCH IDENTITY - which file's batch this is - , the byte range of that batch's CONTENT
 /// GENERATION)`, both indexing `key`. `None` when the key is not that shape.
 ///
-/// This is THE parser of that form: the suppression predicate below cuts its
+/// This is THE parser of that form: every reader below cuts its
 /// identity and generation from it. A reader that re-spells the format instead is not a style
 /// problem: a hand-rolled copy of this split had drifted by one byte at the identity boundary while
 /// the assertion written to catch that drift stayed green over both spellings, because it only
 /// asked whether SOME split was found.
 ///
 /// The identity deliberately carries the `<prefix>` segment, so one file's code (`gc`) and design
-/// (`gd`) batches are two independent identities that never overwrite each other's generation -
+/// (`gd`) batches are two independent identities, each with its own generations -
 /// and it is read as the WHOLE key's leading span, never by sniffing the prefix's VALUE.
 /// The prefix was the minting caller's choice, so a value sniff would rest on an unenforced
 /// cross-module naming habit; the shape (a `/`, an `@`, and a `#<digits>` tail) is what the key
@@ -86,12 +88,8 @@ pub fn derived_key_parts(key: &str) -> Option<(&str, &str)> {
 /// its replay key by the one key parser ([`derived_key_parts`]); `None` for an
 /// event of any other type and for one whose key is absent or not that shape.
 ///
-/// This is the fold's GENERATION RULE (spec 101): the graph models the project's CURRENT state, so
-/// when a newer generation of an identity folds, every fact the prior generation asserted for that
-/// file and the newer one does not re-assert is retired, and a node no live generation asserts,
-/// no other event asserted and no live edge touches is retired with it. An event this answers
-/// `None` for is outside the rule and folds as it always has (the fail-safe direction: nothing is
-/// retired on a generation nobody can name).
+/// No fold asks it: the record fold folds such an event to nothing. It says of a recording an older
+/// log holds which file's batch it is of and at which content.
 pub fn derived_generation(e: &Event) -> Option<(&str, &str)> {
     if !is_derived_index_type(&e.type_) {
         return None;
@@ -104,8 +102,7 @@ pub fn derived_generation(e: &Event) -> Option<(&str, &str)> {
 /// A recording is a keyed derived row or the ledger entry that stands for a batch (spec 107), and
 /// either names its generation in its replay key. TYPE FIRST: a newest match outside
 /// [`PERCEPTION_TYPES`](crate::retention::PERCEPTION_TYPES) answers no generation, as does one
-/// whose replay key does not parse - the fail-safe direction, since a batch with no recorded
-/// generation re-emits.
+/// whose replay key does not parse.
 pub fn latest_generation(
     store: &dyn EventStore,
     stream: &str,
@@ -124,7 +121,7 @@ pub fn latest_generation(
         .map(|(_, generation)| generation.to_string()))
 }
 
-/// The graph's side of [`batch_is_current`] (spec 107): what `graph.db` answers for an identity.
+/// The graph's side of [`batch_is_current`] (spec 107): what the graph answers for an identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphSide<'a> {
     /// The graph owes its rebuild, so its answer is not asked.
@@ -136,8 +133,7 @@ pub enum GraphSide<'a> {
 /// Whether a batch is CURRENT (spec 107): a pure predicate over the log's latest generation of
 /// the batch's identity (`logged`), the graph's side (`graph`) and the batch's own `generation`,
 /// true only when both sides hold that generation. A graph that owes its rebuild is answered
-/// from the log side alone. A batch that is current records no ledger entry; this alone decides
-/// the ledger write.
+/// from the log side alone. Nothing records a batch, so no write waits on it.
 pub fn batch_is_current(logged: Option<&str>, graph: GraphSide, generation: &str) -> bool {
     let holds = |side: Option<&str>| side == Some(generation);
     holds(logged)
@@ -154,8 +150,8 @@ pub fn batch_is_current(logged: Option<&str>, graph: GraphSide, generation: &str
 /// It exists so no consumer has to re-spell the policy as loose parameters. Every field of it is a
 /// per-type or per-key rule that a caller would otherwise pass positionally: two strings can be
 /// handed over in the wrong order, a list can drift apart one call site at a time, and neither
-/// says anything about which recording's date the projection holds. One value, built HERE beside the key authority that builds the key form and
-/// beside the fold facts the partition is derived from, is what keeps every consumer on one story.
+/// says anything about which recording's date a compaction keeps. One value, built HERE beside the
+/// parser of the key form, is what keeps every consumer on one story.
 ///
 /// Its consumers are the compacting prune (`rigger reset --derived`) and the derived-duplication
 /// measurement.
@@ -171,13 +167,12 @@ pub fn derived_index_identity() -> crate::eventstore::ContentIdentity {
 }
 
 /// The derived index types whose recordings RE-ASSERT a fact that was already true, rather than
-/// SUPERSEDING the subject's prior recording - the ones whose EARLIEST recorded valid-time is the
-/// one the graph holds, and which a compaction must therefore carry onto the recording it keeps.
+/// SUPERSEDING the subject's prior recording - the ones whose EARLIEST recorded valid-time says
+/// since when the fact has held, which a compaction must therefore carry onto the recording it keeps.
 ///
-/// Derived, never listed: the partition comes from the single fold fact
+/// Derived, never listed: the partition comes from the one statement of it,
 /// [`crate::contextgraph::refold_supersedes_prior_edges`], filtered over
-/// [`DERIVED_INDEX_TYPES`] - so a FIFTH derived type added above is placed by the fold that
-/// projects it, and no second hand-written list can drift from it.
+/// [`DERIVED_INDEX_TYPES`], so no second hand-written list can drift from it.
 pub fn reasserted_derived_types() -> Vec<&'static str> {
     DERIVED_INDEX_TYPES
         .into_iter()
@@ -188,10 +183,8 @@ pub fn reasserted_derived_types() -> Vec<&'static str> {
 /// The log's side of perception as a PURE REFERENCE over a slice of the log: each batch
 /// identity with its latest recorded generation, derived from the events handed in.
 ///
-/// Neither ingest sink reads a slice to decide what it records (spec 101): both ask
-/// [`latest_generation`], answered by the store's group lookup. This is the reference that
-/// lookup is held to - the lookup's contract test asserts it answers what this answers on the same
-/// log. The rule, in the order it is applied:
+/// This is the reference [`latest_generation`], answered by the store's group lookup, is held to:
+/// the two answer the same on the same log. The rule, in the order it is applied:
 ///
 /// 1. **Type first.** Only a recording of perception is eligible
 ///    ([`PERCEPTION_TYPES`](crate::retention::PERCEPTION_TYPES)): a keyed derived row or the
@@ -200,14 +193,12 @@ pub fn reasserted_derived_types() -> Vec<&'static str> {
 ///    could never have its lifecycle key mistaken for a project fact.
 /// 2. **Then the whole key.** A recording's key is parsed for its batch identity and content
 ///    generation ([`derived_key_parts`]); a key that is not that shape names no generation and is
-///    passed over (the fail-safe direction - it re-emits).
+///    passed over.
 /// 3. **Latest per file, never ever-recorded.** The stream is read in append order, so the last
 ///    generation seen is the identity's latest recording. A file's earlier generations are
-///    deliberately absent: content REVERTED to a generation the file has since moved past differs
-///    from its latest recording, so it must record again.
+///    deliberately absent.
 ///
-/// This is project-scoped ON PURPOSE: perception is of the project's files, not of a run, so a
-/// NEW run inherits it and an unchanged file records nothing on every subsequent run forever.
+/// This is project-scoped ON PURPOSE: perception is of the project's files, not of a run.
 pub fn project_scoped_latest_generations(
     prior: &[Event],
 ) -> std::collections::HashMap<String, String> {
@@ -220,8 +211,6 @@ pub fn project_scoped_latest_generations(
         .collect()
 }
 
-/// [`batch_is_current`]'s whole truth table: the log's latest generation and the graph's side
-/// against one batch generation.
 /// Exactly the events `appended` reports the store placed, each stamped with the position the
 /// store issued for it (see [`FoldingStore::append_and_fold`]) and with `stream`, the stream it
 /// was appended to, so a fold of the copy reads it as the log does (spec 124, THE APPENDER):
@@ -301,7 +290,7 @@ where
     O: Fn() -> Result<G, crate::contextgraph::Error> + Send + Sync,
     G: std::ops::Deref<Target = dyn RecordFold + 'g>,
 {
-    /// THE APPEND-THEN-FOLD BODY of every event but a ledger entry: append `events` to `stream` under the caller's `expected`
+    /// THE APPEND-THEN-FOLD BODY: append `events` to `stream` under the caller's `expected`
     /// revision in ONE store append, then fold exactly what the store placed, at the positions it
     /// issued, through ONE [`Fold::of_batch`], at the transaction cadence
     /// [`RecordFold::apply_batch`] states - the batched fold spec 49 needs, rather than one fold
@@ -325,7 +314,7 @@ where
     /// its content was first recorded.
     ///
     /// Every batched append-then-fold is this body - every run event through
-    /// [`EventStore::append`] below, the offline graph passes and `rigger reset --runs` through
+    /// [`EventStore::append`] below, `rigger reset --runs` through
     /// this method - so the batching and the fold can never diverge between them. Two
     /// single-event folds are not this body: `rigger emit`
     /// (`mcpserver::emit_event`) and `rigger result` (`fold_recorded_result`) each append their one
@@ -520,12 +509,8 @@ mod current_tests {
     }
 }
 
-/// The suppression predicate's OWN contract, at the unit level: which recorded keys it hands a
-/// sink, given a stream. Both lanes compile it: the predicate
-/// reads recorded events, it does not walk a tree. The two SEAM-level proofs BELONG to their own
-/// criteria and are not in this tree yet: that a prior run's non-ingest key never suppresses this
-/// run's keyed emit is criterion 2's, and that a reverted file survives the full suppression stack
-/// is criterion 3's.
+/// The key readers' OWN contract, at the unit level: which recorded keys and generations they name,
+/// given a stream. Both lanes compile them: they read recorded events, they do not walk a tree.
 #[cfg(test)]
 mod dedup_tests {
     use super::{derived_key_parts, META_REPLAY_KEY};

@@ -8,10 +8,10 @@
 //! under its historical path.
 
 pub mod eventstore;
-/// What a clone chose to listen to (spec 223), written and listed: see that module's own doc.
+// What a clone chose to listen to (spec 223), written and listed: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod listening_store;
-/// The one advisory lock-file guard every rigger lock is held through: see that module's own doc.
+// The one advisory lock-file guard every rigger lock is held through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lockfile;
 /// Messages between the orchestrators of a project's clones (spec 216), sent from this machine: see that
@@ -21,13 +21,13 @@ pub mod message_store;
 /// The domain's rules for what a spawn says of its progress: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod progress_store;
-/// The move of a project's record from its local file onto a server (spec 217): see that module's
-/// own doc.
+// The move of a project's record from its local file onto a server (spec 217): see that module's
+// own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod record_move;
-/// Machine-global instance registry (spec 50): credential-free discovery metadata so a single
-/// machine-level dash can find every local project's runs (and any configured shared store)
-/// without a coordination protocol. Discovery only - never a source of truth, never a credential.
+// Machine-global instance registry (spec 50): credential-free discovery metadata so a single
+// machine-level dash can find every local project's runs (and any configured shared store)
+// without a coordination protocol. Discovery only - never a source of truth, never a credential.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod registry;
 /// A run started on this machine: see that module's own doc.
@@ -36,7 +36,7 @@ pub mod run_store;
 /// The domain's rules for a spawn's request and its result: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod spawn_store;
-/// The one opener every SQLite store connection goes through: see that module's own doc.
+// The one opener every SQLite store connection goes through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod sqlite;
 

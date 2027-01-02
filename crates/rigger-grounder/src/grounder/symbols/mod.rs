@@ -21,9 +21,9 @@ pub mod paths;
 /// (unit 2).
 pub mod registry;
 
-/// The `symbols` grounder (unit 4): the `Grounder` interface over the code store's view of the head,
-/// ranking a definition-name match above a reference above an incidental prose mention.
-/// The binary's `select_grounder` builds it over the project's code store.
+// The `symbols` grounder (unit 4): the `Grounder` interface over the code store's view of the head,
+// ranking a definition-name match above a reference above an incidental prose mention.
+// The binary's `select_grounder` builds it over the project's code store.
 pub mod grounder;
 
 use crate::grounder::symbols::model::{Lang, SymbolIndex};

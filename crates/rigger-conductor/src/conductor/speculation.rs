@@ -15,11 +15,11 @@ impl RunCtx<'_> {
     /// git refusing a content step on its work (`e`). The lane's tree and branch go at the group's
     /// outcome, and a group with no winner escalates, as the attempt that spends a single lane's bound
     /// does ([`Self::kept_at_the_bound`]), so the lane's work is kept first on the lane's own
-    /// kept ref ([`Worktree::keep_lane_aside`]): `rigger/kept/<unit>` for lane 0 and
+    /// kept ref ([`UnitTree::keep_lane_aside`]): `rigger/kept/<unit>` for lane 0 and
     /// `rigger/kept/<unit>-spec<lane>` for lane `lane`, as its branch is named. The refusal and
     /// the keep join the group's loss ([`LostLanes::refused`]): a group with no winner records
     /// and names each keep, and a lane that wins drops them. A keep git cannot make does not stop
-    /// the lanes that can still win: it is said through [`Deps::log`], naming the lane's tree, its
+    /// the lanes that can still win: it is said through [`Deps::log`](super::Deps::log), naming the lane's tree, its
     /// branch and the fault, and held as the group's [`LostLanes::keep_fault`], the lane's tree and
     /// branch staying with the group's losses. A win removes them with its other losers; a group
     /// with no winner holds the run on that fault, uncharged, every tree in place for the release,
@@ -210,7 +210,7 @@ impl RunCtx<'_> {
     /// exactly as the single-lane path; each candidate `lane > 0` gets a deterministic
     /// lane-suffixed sibling (`...-spec<lane>` dir AND branch) so the K candidates never share
     /// a worktree or a branch. Both derive purely from the unit id + lane (no per-process
-    /// uuid), so a resumed step recomputes the same path and [`Worktree::create`] ADOPTS the
+    /// uuid), so a resumed step recomputes the same path and [`Trees::create`](rigger_domain::worktree::Trees::create) ADOPTS the
     /// candidate's prior committed work rather than re-implementing it.
     pub(super) fn speculation_lane_worktree(
         &self,

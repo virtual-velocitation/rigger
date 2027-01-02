@@ -158,7 +158,7 @@ impl RunCtx<'_> {
     /// between the two marks that say so ([`ledger::STATUS_FIRST_CHECKS_START`]). A pass with an
     /// outage in it says nothing of the tree: it reruns uncharged under `infra`'s next retry ordinal,
     /// a red beside the outage or not, until the taxonomy's infra limit halts the step. What the last
-    /// pass found is on the log for the writer's prompt ([`red_gates_block`]). What a gate leaves
+    /// pass found is on the log for the writer's prompt ([`red_gates_block`](super::red_gates_block)). What a gate leaves
     /// uncommitted, or a driver that died in a pass left, is cleared; a gate's own commit stays.
     pub(super) fn run_first_gates(
         &self,

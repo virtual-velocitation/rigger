@@ -26,7 +26,7 @@
 //! questions are open ([`open`]), whose a question or an answer is as a person is shown it
 //! ([`recorder_of`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]) and for a person to answer ([`open_for_a_person`]), the one read of the log the fold needs
-//! ([`read_log`]), the one renderer of a question with its answers ([`line`]), whose texts
+//! ([`read_log`]), the one renderer of a question with its answers ([`line()`]), whose texts
 //! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
 //! list of what is owed ([`owed_line`]) and the one of what needs a person ([`owners_entry`]), and what an agent started on a spec is told of the
 //! questions asked about it ([`told`]), and one started on a piece that waited of those it went on
@@ -1200,7 +1200,7 @@ pub fn line(asked: &Asked) -> String {
     )
 }
 
-/// `answer` on its question's [`line`], with who and when, a line of the owner's passed on by when and in which
+/// `answer` on its question's [`line()`], with who and when, a line of the owner's passed on by when and in which
 /// clone he typed it ([`ANSWER_TYPED_IN`]): an "I don't know" through
 /// [`ANSWER_UNKNOWN_LINE`], a handing over to the owner with its reason through [`ANSWER_HANDED_LINE`],
 /// any other through [`ANSWER_LINE`], marked [`ANSWER_REPLACED`] when it is not the one that `stands`, whichever
@@ -1232,7 +1232,7 @@ fn answer_line(answer: &Answer, stands: Option<&Answer>) -> String {
     )
 }
 
-/// `claim` on its question's [`line`], through [`CLAIM_LINE`]: who made it, for which piece when it
+/// `claim` on its question's [`line()`], through [`CLAIM_LINE`]: who made it, for which piece when it
 /// is for one, when, its [`claim_state`] and its ground ([`ground_shown`]).
 fn claim_line(claim: &Claim) -> String {
     let piece = (claim.piece.as_deref())
@@ -1515,7 +1515,7 @@ fn piece_told(piece: &str, what: &[String], going: bool) -> String {
     fill(text, &[("piece", piece), ("what", &what.join(", for "))])
 }
 
-/// [`line`] on one line ([`unbroken`]), for a list of questions.
+/// [`line()`] on one line ([`unbroken`]), for a list of questions.
 pub fn one_line(asked: &Asked) -> String {
     unbroken(&line(asked))
 }

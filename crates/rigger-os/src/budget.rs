@@ -12,7 +12,7 @@
 //! no second reaper.
 //!
 //! Slots bound BUILDS, not agents: only an actual compiler invocation
-//! ([`crate::gate::ExecRunner::run`]) acquires a slot. A reviewer reading code or querying
+//! (`rigger_gates::gate::ExecRunner::run`) acquires a slot. A reviewer reading code or querying
 //! the graph never calls into this module at all, so it is never budget-gated.
 
 use std::fs::{self, File, OpenOptions, TryLockError};

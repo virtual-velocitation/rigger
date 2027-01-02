@@ -1,8 +1,8 @@
 //! The disk-touching half of [`crate::config`] (spec 93, criterion 1): loading agent
 //! definitions and the workflow from `.rigger/`, and [`Validate::validate`] (which also
 //! resolves every declared gate's `requires` on `PATH` via [`crate::gate`]). See
-//! `config.rs`'s own doc for the split rationale (mirrors [`crate::spawn`]/
-//! [`crate::spawn_store`]) - the plain value types and the pure parsing/lint functions
+//! `config.rs`'s own doc for the split rationale (mirrors [`rigger_domain::spawn`]/
+//! [`rigger_domain::spawn_store`]) - the plain value types and the pure parsing/lint functions
 //! stay there, always compiled, because [`Config`] and friends are part of the declared
 //! `core` surface (spec 93 Design: "config (parsing)").
 //!

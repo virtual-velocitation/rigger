@@ -8,8 +8,8 @@
 pub mod dash;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod mcpserver;
-/// The dash's prompt texts (spec 121): every tool and `inputSchema` property description the MCP
-/// server advertises, each one const whose doc comment opens with its class.
+// The dash's prompt texts (spec 121): every tool and `inputSchema` property description the MCP
+// server advertises, each one const whose doc comment opens with its class.
 pub mod prompt_surface;
 
 // The modules the moved code names by their historical `crate::` paths.

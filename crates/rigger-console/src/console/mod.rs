@@ -23,19 +23,19 @@
 /// [`brief`] is, whose rule says which of an agent's records are decisions.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod agents;
-/// A run's brief (spec 323): where it stands and what came of it, told from its records and its launch
-/// records alone. Gated as
-/// the domain's `telling` is, whose rule says which decisions are listed.
+// A run's brief (spec 323): where it stands and what came of it, told from its records and its launch
+// records alone. Gated as
+// the domain's `telling` is, whose rule says which decisions are listed.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod brief;
 /// The figures of a run (spec 325): which run it is and how big it is.
 pub mod figures;
-/// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
-/// semantic zoom, label placement). `core`, like this module itself - see [`map`]'s own doc.
+// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
+// semantic zoom, label placement). `core`, like this module itself - see `map`'s own doc.
 pub mod map;
 /// What is next in a run (spec 323): its state, its entries and the one at hand.
 pub mod next;
-/// The Theater's reading of a run (spec 302): its pieces in the stages of a declared workflow.
+// The Theater's reading of a run (spec 302): its pieces in the stages of a declared workflow.
 pub mod theater;
 
 use std::borrow::Cow;
@@ -60,13 +60,7 @@ pub type UnitStatuses = BTreeMap<String, &'static str>;
 /// and the statusline"): every [`AttentionEntry`] CURRENTLY outstanding, read
 /// fresh from the log on every call.
 ///
-/// This is deliberately a different computation from the push-side
-/// [`ledger::RunState::attention`] crossings: that field fires ONCE, on the
-/// transition a single live `conductor::run` call observed (spec 69's "once
-/// per threshold crossing", for a driver's narrator) and cannot be
-/// reconstructed from a static read of the log alone (`RunState::attention`'s
-/// own doc: "NOT folded from the log by `project`"). The dock instead answers
-/// "what, right now, still needs a human" - a snapshot an operator can read at
+/// It answers "what, right now, still needs a human" - a snapshot an operator can read at
 /// any time (a `rigger status` call, a page render, a replay scrub) and see
 /// exactly the same list until the condition resolves, never a one-shot
 /// notification that vanishes the moment it has been read once.

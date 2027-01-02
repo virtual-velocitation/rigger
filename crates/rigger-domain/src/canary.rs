@@ -3,13 +3,8 @@
 //! read to the last batch. This is the half [`crate::metrics::project_canary`] (a declared
 //! `core` module) actually needs - the corpus loader, the review-panel runner and every
 //! other piece that spawns agents or touches the event store lives in
-//! [`crate::canary_store`], the write half. See that module's own doc for the split
-//! rationale (mirrors [`crate::spawn`]/[`crate::spawn_store`]).
-//!
-//! `rigger canary` and its runner ([`crate::canary_store::run_canary`]) are unaffected -
-//! this split moves definitions, not behavior. `crate::canary_store` re-exports nothing
-//! back; every existing `canary::X` call site for a moved item was renamed to
-//! `canary_store::X` at the same time as this split landed.
+//! `rigger_conductor::canary_store`, the write half (the split mirrors
+//! [`crate::spawn`]/[`crate::spawn_store`]), whose `run_canary` `rigger canary` drives.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +14,7 @@ use crate::eventstore::Event;
 use crate::ledger::TYPE_UNIT_STATUS;
 
 /// The event stream the canary run's scored outcomes land on - the canary NAMESPACE. It
-/// is DISTINCT from [`conductor::STREAM`](crate::conductor::STREAM) (the run stream the
+/// is DISTINCT from [`run::STREAM`](crate::run::STREAM) (the run stream the
 /// operator metrics fold reads), so a canary run never perturbs a project's first-pass
 /// yield / review counts and `rigger stats --canary` reads only these scored outcomes.
 pub const STREAM: &str = "canary";
@@ -33,7 +28,7 @@ pub const STATUS_CANARY: &str = "canary";
 /// The status token that OPENS one canary run (batch) on the stream. `rigger canary`
 /// appends it before the batch's per-item outcomes, so `stats --canary` can scope its
 /// report to the LATEST canary run (the events from the last marker onward) rather than
-/// aggregating every historical run - mirroring how [`runscope::current_run`] scopes the
+/// aggregating every historical run - mirroring how [`run::current_run`](crate::run::current_run) scopes the
 /// run stream by its opening `RunStarted`.
 pub const STATUS_CANARY_RUN: &str = "canary-run";
 
@@ -172,7 +167,7 @@ fn bool_field(v: &Value, key: &str) -> bool {
 
 /// The run-level facts the MODEL PINNING criterion's scorecard header renders: what built
 /// this binary, what corpus content was scored, and what model id each review tier actually
-/// resolved to (sourced from [`crate::conductor::AgentResult::resolved_model`], never a
+/// resolved to (sourced from [`crate::agent::AgentResult::resolved_model`], never a
 /// configured alias) - so a pinned A/B arm is auditable from the scorecard alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CanaryHeader {
@@ -227,7 +222,7 @@ impl CanaryHeader {
 
 /// Scope `events` (a canary-stream read) to the LATEST canary run: the slice from the
 /// last [`STATUS_CANARY_RUN`] batch marker onward, or the whole slice when none is present
-/// (a legacy or marker-less store). Mirrors [`runscope::current_run`] for the run stream.
+/// (a legacy or marker-less store). Mirrors [`run::current_run`](crate::run::current_run) for the run stream.
 pub fn latest_run(events: &[Event]) -> &[Event] {
     match events.iter().rposition(is_batch_marker) {
         Some(i) => &events[i..],

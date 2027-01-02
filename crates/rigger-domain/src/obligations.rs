@@ -7,7 +7,7 @@
 //! `obligations::refuse_emit` texts, the one fold of what is owed ([`Ledger`], which says what
 //! closed each obligation), what it leaves open ([`open`], answering each [`Obligation`] with its
 //! age), the age bound a workflow declares ([`bound`]), the one judgment of an obligation past it
-//! ([`overdue`]), and the one renderer of an open obligation ([`line`]), whose texts are the domain
+//! ([`overdue`]), and the one renderer of an open obligation ([`line()`]), whose texts are the domain
 //! registry's `obligations::line` group. It is pure, reads no clock, and compiles in the `core`
 //! lane.
 

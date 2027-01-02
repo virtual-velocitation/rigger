@@ -435,11 +435,11 @@ impl Worktree {
         )))
     }
 
-    /// Reset THIS worktree's branch HARD to `sha`, discarding only what [`Self::integrate`]
+    /// Reset THIS worktree's branch HARD to `sha`, discarding only what [`Self::merge_into_worktree`]
     /// itself added since `sha` - never a unit's genuinely reviewed prior work (spec 88,
     /// criterion 1: a real merge CONFLICT is resolved in place and never reaches this call at
     /// all; the unit's approved rounds stay exactly as they are). The caller passes the
-    /// worktree's OWN tip from immediately before its `integrate` call, so this undoes exactly
+    /// worktree's OWN tip from immediately before its `merge_into_worktree` call, so this undoes exactly
     /// that call's abandoned merge attempt: a POST-MERGE re-gate going RED (spec 12, unit 5 -
     /// the merge was clean but semantically broken) or the implementer-respawn bound being
     /// exhausted with a real conflict still unresolved (spec 88, criterion 1's ONE
@@ -612,7 +612,7 @@ impl Worktree {
     /// This is the seam that makes a gate measure the COMMITTED artifact, not the
     /// dirty worktree (§3.2): the conductor commits BEFORE running a unit's gates,
     /// so `cargo test` (and every other gate) runs against exactly the tree the
-    /// subsequent [`Self::integrate`] merges. Without it a gate could pass on
+    /// subsequent [`Self::merge_into_worktree`] merges. Without it a gate could pass on
     /// uncommitted files that never reach the base - a false green.
     ///
     /// This runs [`commit_refusal`]'s refusal (spec 89, criterion 1: A
@@ -927,7 +927,7 @@ impl Worktree {
     /// `U`-status (unmerged) entry from `git diff --name-only --diff-filter=U`, sorted and
     /// deduplicated. Reads WORKTREE STATE directly - never the event log, never a git
     /// command's own exit code - so it answers identically whether called right after
-    /// [`Self::integrate`] left markers or on a crash-resumed step that never re-invokes
+    /// [`Self::merge_into_worktree`] left markers or on a crash-resumed step that never re-invokes
     /// `git merge` at all (spec 88, criterion 1: "the merge is worktree state, not log
     /// state"). Empty when nothing is unmerged.
     pub fn conflicting_paths(&self) -> Result<Vec<String>, Error> {
@@ -935,8 +935,8 @@ impl Worktree {
     }
 
     /// Whether this worktree currently has a merge IN PROGRESS (`MERGE_HEAD` resolves) -
-    /// true from the moment [`Self::integrate`] starts a real (non-"up to date") merge
-    /// until it is committed, whether or not it carries conflicts. [`Self::integrate`]
+    /// true from the moment [`Self::merge_into_worktree`] starts a real (non-"up to date") merge
+    /// until it is committed, whether or not it carries conflicts. [`Self::merge_into_worktree`]
     /// reads this to decide whether to invoke `git merge` again (never, once one is
     /// already in progress - git refuses and a re-invocation would error) or to read the
     /// worktree's current state instead - the crash-resume idempotency spec 88, criterion
@@ -3906,7 +3906,7 @@ fn patch_sections(patch: &str) -> Vec<&str> {
 /// is a genuine resolution or still the raw marker text (exactly what let the 2026-09-12
 /// incident's checkpoint treat a conflicted file as "resolved") - so an index-state check
 /// taken right before that same `add` cannot tell a still-broken path from one a caller
-/// (an implementer's edit, or [`crate::conductor`]'s `regenerate_conflicted_paths`
+/// (an implementer's edit, or the conductor's `regenerate_conflicted_paths`
 /// overwriting a registered-regenerable path) has ALREADY fixed on disk but not yet
 /// staged; both look identically "unmerged" at that instant. Content is the one signal
 /// that is true regardless of staging order.
@@ -4734,7 +4734,7 @@ pub fn commits_between(dir: &str, from: &str, to: &str) -> Result<Vec<CommitLine
 /// de-duplicated, in the [`DiffMode`] the caller names: runs one `git diff --name-only -z
 /// <range>` and parses its output, so the two diff MODES (merge-base-anchored three-dot
 /// vs a direct two-dot tree comparison) never drift the parsing logic apart. Each path is
-/// spelled as git stores it ([`nul_paths`]), as [`Self::diff_files`] reads it, never
+/// spelled as git stores it ([`nul_paths`]), as [`diff_files`] reads it, never
 /// C-quoted.
 pub fn diff_names(dir: &str, from: &str, mode: DiffMode) -> Result<Vec<String>, Error> {
     let range = match mode {

@@ -95,7 +95,7 @@ pub enum Writer {
     /// discovery: it records that the project is active and drives nothing.
     Courier {
         /// The last heartbeat (unix-epoch ms) a DRIVER stamped this entry with, or `None` when
-        /// no driver ever did. [`write`] carries it forward from the entry already on disk, so a
+        /// no driver ever did. [`write()`] carries it forward from the entry already on disk, so a
         /// courier's re-stamp never erases the record of a driver that is still heartbeating.
         driver_heartbeat_ms: Option<u64>,
     },
@@ -217,7 +217,7 @@ fn epoch_ms(t: SystemTime) -> u64 {
 
 /// A per-writer nonce that makes every temp file name unique WITHIN this process. Combined with the
 /// process id (unique ACROSS processes), it guarantees two concurrent writers of the SAME entry id
-/// never share a temp path. See [`write`] for why that matters.
+/// never share a temp path. See [`write()`] for why that matters.
 static TMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Write (or refresh) `inst`'s entry in the registry directory `dir`, creating the directory if
@@ -257,7 +257,7 @@ pub fn write(dir: &Path, inst: &Instance) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// `inst` as [`write`] lands it over `on_disk`, the entry already at its id: a driver's entry as
+/// `inst` as [`write()`] lands it over `on_disk`, the entry already at its id: a driver's entry as
 /// given, a courier's carrying the LATER of its own and `on_disk`'s driver heartbeat - so a
 /// courier's discovery re-stamp never erases the stamp of a driver that is, or recently was,
 /// alive.
@@ -341,7 +341,7 @@ pub fn read_live(dir: &Path, now_ms: u64, ttl_ms: u64) -> Vec<Instance> {
     live
 }
 
-/// Remove each temp [`write`] left under `dir` by a writer that died between its write and its
+/// Remove each temp [`write()`] left under `dir` by a writer that died between its write and its
 /// rename: one whose writer process this one cannot see AND whose modified time is stale past
 /// the idle window `ttl_ms` at `now_ms`, judged by [`is_stale`] as an entry's heartbeat is.
 ///
@@ -374,7 +374,7 @@ fn reap_gone_writers_temps(dir: &Path, now_ms: u64, ttl_ms: u64) {
     }
 }
 
-/// The writer pid a [`write`] temp name (`.{id}.{pid}.{nonce}.tmp`) carries; `None` for any
+/// The writer pid a [`write()`] temp name (`.{id}.{pid}.{nonce}.tmp`) carries; `None` for any
 /// other name.
 fn temp_writer_pid(name: &str) -> Option<u32> {
     let rest = name.strip_prefix('.')?.strip_suffix(".tmp")?;
@@ -580,7 +580,7 @@ mod tests {
         assert!(own.exists(), "{why}: a live writer's temp is never removed");
     }
 
-    /// Only a name in [`write`]'s temp shape yields a writer pid.
+    /// Only a name in [`write()`]'s temp shape yields a writer pid.
     #[test]
     fn a_temp_name_yields_its_writer_pid_only_in_the_write_shape() {
         let rows = [
