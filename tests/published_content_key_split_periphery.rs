@@ -4,55 +4,14 @@
 //!
 //! These run OUTSIDE the crate, over the library's PUBLIC surface (`rigger::...`), so a consumer
 //! reads the key authority's own parse instead of re-spelling the format. What the inside-out tests
-//! are structurally blind to:
-//!
-//! 1. The published item is new PUBLIC API and nothing outside the crate drives it. Its contract is
-//!    not "some split is found" but WHERE the two parts lie: the batch identity STARTS the key and
-//!    ends BEFORE the `@` that begins the generation. That one byte is not cosmetic - a second
-//!    spelling of the format had already drifted at exactly that boundary while an `is_some()`
-//!    assertion stayed green over both - so the offsets are what an external test has to pin.
-//! 2. `derived_key_spans` and the private slice view the suppression predicate uses are claimed to
-//!    be ONE parse with two views. From outside, that claim is only observable as an agreement:
-//!    the generations `project_scoped_latest_generations` retires and keeps must be the generations the
-//!    published spans cut. A second parser hiding behind the predicate would satisfy every
-//!    hand-spelled unit test and disagree here.
-//!
-//! Scope. What is proved here is the PUBLISHED SPLIT. The whole-stream seeding rule and its two
-//! sinks are covered by `tests/dedup_seeding_periphery.rs` and are not duplicated.
+//! are structurally blind to is WHERE the two parts lie: the batch identity STARTS the key and ends
+//! BEFORE the `@` that begins the generation. That one byte is not cosmetic - a second spelling of
+//! the format had already drifted at exactly that boundary while an `is_some()` assertion stayed
+//! green over both - so the offsets are what an external test has to pin.
 //!
 //! Everything is compiled unconditionally, so this suite runs in BOTH feature lanes.
 
-use crate::common;
-
-use common::fixtures::reference_replay_keys;
-use std::collections::{BTreeMap, BTreeSet};
-
-use rigger::contextgraph::{TYPE_CODE_ENTITY_EXTRACTED, TYPE_EDGE_INFERRED};
-use rigger::eventstore::Event;
-use rigger::ingest::{derived_key_spans, META_REPLAY_KEY};
-
-/// The published spans as the two slices they name, for readable assertions. It cuts what
-/// `derived_key_spans` returns and computes nothing of its own, so a disagreement between this and
-/// the key it was handed is the parser's, never this helper's.
-fn split(key: &str) -> Option<(&str, &str)> {
-    let (identity, generation) = derived_key_spans(key)?;
-    Some((&key[identity], &key[generation]))
-}
-
-/// An event of `type_` carrying `key` in the replay-key metadata slot: the recorded shape
-/// `rigger graph build` appends, built through the crate's public `Event` API.
-fn keyed(type_: &str, key: &str) -> Event {
-    Event::new(type_, b"payload".to_vec()).with_meta(META_REPLAY_KEY, key)
-}
-
-/// The replay key an event carries, as the predicate reads it.
-fn replay_key(event: &Event) -> &str {
-    event
-        .meta
-        .get(META_REPLAY_KEY)
-        .map(String::as_str)
-        .expect("every event this suite records carries a replay key")
-}
+use rigger::ingest::derived_key_spans;
 
 // ---------------------------------------------------------------------------
 // The API edge: WHERE the published split says the two parts lie
@@ -142,71 +101,4 @@ fn the_batch_identity_starts_the_key_and_ends_before_the_at_sign() {
             "the byte at the generation's end must be the `#` that starts the index tail ({key})"
         );
     }
-}
-
-/// ONE PARSE, TWO VIEWS, observed from outside as an AGREEMENT.
-///
-/// The suppression predicate is documented as cutting its identity and generation from the
-/// published spans rather than parsing the key again. A consumer cannot see the private slice view,
-/// but it can see the consequence: the keys the predicate keeps must be exactly the keys whose
-/// generation, AS THE PUBLISHED SPLIT CUTS IT, is the latest recorded for their identity. A second
-/// parser hiding behind the predicate would satisfy every hand-spelled unit test and disagree here
-/// the moment the two spellings differed by a byte.
-///
-/// The expectation is derived from `derived_key_spans` so the test states the agreement rather than
-/// re-spelling the format, and it is ALSO pinned against a literal set, so a published split that
-/// degraded to `None` everywhere cannot make both sides trivially empty and pass.
-#[test]
-fn the_suppression_predicate_groups_by_the_published_spans() {
-    // One file recorded at two generations (the later one supersedes), a second file at one, and a
-    // third whose key carries the format's own separators inside its path.
-    let recorded = vec![
-        keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/alpha.rs@old#0"),
-        keyed(TYPE_EDGE_INFERRED, "gc/src/alpha.rs@old#1"),
-        keyed(TYPE_CODE_ENTITY_EXTRACTED, "gd/specs/sample.md@sha#0"),
-        keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/pkg@1.2.3/lib.rs@vend#0"),
-        keyed(TYPE_CODE_ENTITY_EXTRACTED, "gc/src/alpha.rs@new#0"),
-        keyed(TYPE_EDGE_INFERRED, "gc/src/alpha.rs@new#1"),
-    ];
-
-    // The latest generation per batch identity, both cut by the published split.
-    let mut latest: BTreeMap<&str, &str> = BTreeMap::new();
-    for event in &recorded {
-        let key = replay_key(event);
-        let (identity, generation) = split(key).expect("every key here is the minted form");
-        latest.insert(identity, generation);
-    }
-    let expected_from_the_published_spans: BTreeSet<&str> = recorded
-        .iter()
-        .map(replay_key)
-        .filter(|key| {
-            let (identity, generation) = split(key).expect("every key here is the minted form");
-            latest.get(identity) == Some(&generation)
-        })
-        .collect();
-
-    let literal: BTreeSet<&str> = BTreeSet::from([
-        "gc/src/alpha.rs@new#0",
-        "gc/src/alpha.rs@new#1",
-        "gd/specs/sample.md@sha#0",
-        "gc/src/pkg@1.2.3/lib.rs@vend#0",
-    ]);
-    assert_eq!(
-        expected_from_the_published_spans, literal,
-        "sanity: the spans-derived expectation must be the set a reader can name by eye, so this \
-         test cannot pass by making both sides empty"
-    );
-
-    let kept: BTreeSet<String> = reference_replay_keys(&recorded);
-    let kept: BTreeSet<&str> = kept.iter().map(String::as_str).collect();
-
-    assert_eq!(
-        kept, expected_from_the_published_spans,
-        "the predicate must group by the SAME identity and generation the published split cuts. \
-         One parse, two views: a second parser behind the predicate would disagree here"
-    );
-    assert!(
-        !kept.contains("gc/src/alpha.rs@old#0") && !kept.contains("gc/src/alpha.rs@old#1"),
-        "a generation the file has moved past must not be kept - the revert case depends on it"
-    );
 }

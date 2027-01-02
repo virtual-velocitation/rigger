@@ -10560,9 +10560,8 @@ fn a_regeneration_committed_at_landing_reaches_file_touched() {
 /// satisfied by a predicate that sniffed spellings: the fixture's stage id is `gc` - the code
 /// ingest's own prefix - and its gate id carries an `@`, so the gate-verdict key this run
 /// really emits is `gc/gate:g@h1#0`, which parses as a `<prefix>/<file>@<hash>#<i>` content key
-/// in full. The proof shows that shape IS eligible (the same key, re-stamped onto a
-/// derived-index event, IS returned by the shared predicate) and yet is not taken from the real
-/// log - so the only thing that spared a `GateVerdict` is its TYPE, whatever its key looks like.
+/// in full, and the second run emits its gate verdict all the same - so what the seed reads is the
+/// event's TYPE, whatever its key looks like.
 ///
 /// This criterion adds no implementation: the predicate it pins is criterion 1's. It drives the
 /// real [`run`] entry twice because the seam under test IS that entry's seeding, and it needs
@@ -10669,25 +10668,12 @@ fn a_prior_runs_non_ingest_replay_key_never_suppresses_this_runs_keyed_emit() {
         );
     }
 
-    // The type gate. First: this run's OWN gate-verdict key is genuinely content-key shaped -
-    // re-stamped onto a derived-index event, the shared predicate returns it. So the key gate
-    // above says nothing about spellings; the predicate really was offered this key.
-    let as_derived = Event::new(contextgraph::TYPE_EDGE_INFERRED, Vec::new())
-        .with_meta(META_REPLAY_KEY, &verdict_key);
+    // The type gate: this run's OWN gate-verdict key is genuinely content-key shaped, so the key
+    // gate above holds whatever a lifecycle key is spelled like.
     assert!(
-        crate::test_support::reference_replay_keys(std::slice::from_ref(&as_derived))
-            .contains(&verdict_key),
+        crate::ingest::derived_key_parts(&verdict_key).is_some(),
         "the fixture is vacuous unless {verdict_key} really parses as a \
          <prefix>/<file>@<hash>#<i> content key - fix the fixture, not this assertion"
-    );
-    // And yet: over the REAL log, in which that key belongs to a `GateVerdict`, the predicate
-    // offers nothing at all. Type first - the key never reaches the comparison, so the
-    // project-scoped arm of the seed never reads a non-derived event's key, however spelled.
-    assert!(
-        crate::test_support::reference_replay_keys(&after_two).is_empty(),
-        "a non-derived event is ineligible for the project-scoped arm of the seed whatever \
-         its key looks like; the predicate returned {:?}",
-        crate::test_support::reference_replay_keys(&after_two)
     );
 }
 

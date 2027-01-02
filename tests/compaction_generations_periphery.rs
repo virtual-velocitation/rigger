@@ -4,14 +4,11 @@
 //!
 //!   1. **The `ContentIdentity::with_key_parts` / `key_parts` contract.** A policy answers a key's
 //!      batch identity and generation only through the parser it declared.
-//!   2. **The fold's generation rule at its seams.** `ingest::derived_generation` names a
-//!      generation only for a keyed derived-index event, and one project's generations never
-//!      supersede another's in a shared file.
-//!   3. **A `graph.db` folded before the generation rule.** It owes a rebuild from the log, which
+//!   2. **A `graph.db` folded before the generation rule.** It owes a rebuild from the log, which
 //!      `rigger setup` pays once; until then the fold-dependent commands refuse, `rigger reset
 //!      --derived` among them, and the read-only surfaces say the rebuild is owed - and `rigger
 //!      validate` alone, of a `graph.db` that passed events over, how many by cause.
-//!   4. **The shadow rebuild's seams.** Its sources (the live selection among them), its tail, an
+//!   3. **The shadow rebuild's seams.** Its sources (the live selection among them), its tail, an
 //!      emit that meets it, a fold that is lost, the prune it makes, what it passes over and the
 //!      counts read back by cause, `graph.db.lock`, and a run live beside it: `rigger setup`
 //!      refuses a new rebuild - one whose pay starts a fresh shadow and folds the log from its
@@ -22,7 +19,7 @@
 //!      leaving the rebuild owed and its standing state as it stood, and beside a held step lock
 //!      resumes a resumable standing shadow - one folded under the current rule with the run
 //!      attribution it gathered - and finishes a tail no cause is owed beside.
-//!   5. **The catch-up cursor's seeding.** `rigger setup` creates the missing `graph.db` beside an
+//!   4. **The catch-up cursor's seeding.** `rigger setup` creates the missing `graph.db` beside an
 //!      absent event log with its `caught_up` cursor at 0, reading the absent log as an empty one
 //!      and never creating it, and gives a file folded without one its cursor, seeded or set by the
 //!      rebuild the file owes: a hole below an applied event is young or old by the store stamp the
@@ -32,14 +29,14 @@
 //!      that folded the log at an older fold rule owes that rule's rebuild, and the lost fold beside
 //!      it only for an old hole, never for the removed log; and a seeding that meets another
 //!      writer's write lock is skipped, setup exiting zero, and the next setup starts it.
-//!   6. **The catch-up from the cursor.** `rigger setup` folds a file carrying its cursor forward
+//!   5. **The catch-up from the cursor.** `rigger setup` folds a file carrying its cursor forward
 //!      from it to the log's head, one page of the log per call, and says how many events it folded:
 //!      over a young hole below an applied event, over more events than a page holds and over what
 //!      another writer of a server log appended. It rebuilds a file whose cursor stands above the
 //!      head of a log replaced by a shorter one, and fails, naming the position its catch-up
 //!      stopped at, when a fold meets a storage error, the next setup folding on once the storage
 //!      recovers.
-//!   7. **The owed mark.** A `graph.db.owed` mark an older binary's lost fold left is no cause:
+//!   6. **The owed mark.** A `graph.db.owed` mark an older binary's lost fold left is no cause:
 //!      beside a `graph.db` carrying its `caught_up` cursor an emit folds, no fold-dependent command
 //!      refuses, no read-only surface says the rebuild is owed, and `rigger setup` rebuilds nothing
 //!      for it, folds on from the cursor and removes it at its last step, even when its catch-up
@@ -137,10 +134,7 @@ use rigger::contextgraph::sqlite::log_position::FOLD_BATCH;
 use rigger::contextgraph::sqlite::rebuild::{RebuildSink, Rebuilt};
 use rigger::contextgraph::sqlite::{PruneStats, PROJECTION_VERSION};
 use rigger::contextgraph::Fold;
-use rigger::contextgraph::{
-    TYPE_CODE_ENTITY_EXTRACTED, TYPE_DOC_CONCEPT_EXTRACTED, TYPE_DOC_LINK_EXTRACTED,
-    TYPE_EDGE_INFERRED,
-};
+use rigger::contextgraph::{TYPE_CODE_ENTITY_EXTRACTED, TYPE_DOC_LINK_EXTRACTED};
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{ContentIdentity, Event, EventStore, ExpectedRevision};
@@ -298,85 +292,7 @@ fn key_parts_answers_only_through_the_parser_the_policy_declared() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 2. The fold's generation rule at its seams
-// ---------------------------------------------------------------------------------------
-
-/// A `(batch identity, generation)` pair as the key parser answers it.
-type Parts<'k> = (&'k str, &'k str);
-
-/// `ingest::derived_generation` is the one place the fold learns who asserted a fact: the
-/// `(<prefix>/<file>, generation)` of a derived-index event's replay key, and nothing for any other
-/// event, for a derived event with no key, or for a key that is not the derived shape.
-#[test]
-fn derived_generation_names_only_a_keyed_derived_events_identity_and_generation() {
-    let cases: Vec<(Event, Option<Parts>, &str)> = vec![
-        (
-            keyed(
-                TYPE_CODE_ENTITY_EXTRACTED,
-                entity("a", 1),
-                "gc/src/f.rs@h1#0",
-                1,
-            ),
-            Some(("gc/src/f.rs", "h1")),
-            "a code entity",
-        ),
-        (
-            keyed(TYPE_EDGE_INFERRED, entity("a", 1), "gc/src/f.rs@h2#3", 1),
-            Some(("gc/src/f.rs", "h2")),
-            "an inferred edge",
-        ),
-        (
-            keyed(
-                TYPE_DOC_CONCEPT_EXTRACTED,
-                link("x"),
-                "gd/docs/f.md@h3#0",
-                1,
-            ),
-            Some(("gd/docs/f.md", "h3")),
-            "a doc concept",
-        ),
-        (
-            keyed(
-                TYPE_DOC_LINK_EXTRACTED,
-                link("x"),
-                "gd/docs/a@b#c.md@h4#12",
-                1,
-            ),
-            Some(("gd/docs/a@b#c.md", "h4")),
-            "a doc link whose file holds `@` and `#`",
-        ),
-        (
-            keyed("DecisionMade", link("x"), "gc/src/f.rs@h1#0", 1),
-            None,
-            "a non-derived event carrying a derived-shaped key",
-        ),
-        (
-            Event::new(TYPE_CODE_ENTITY_EXTRACTED, entity("a", 1)),
-            None,
-            "a derived event with no replay key",
-        ),
-        (
-            keyed(
-                TYPE_CODE_ENTITY_EXTRACTED,
-                entity("a", 1),
-                "gc/src/f.rs@h1",
-                1,
-            ),
-            None,
-            "a derived event whose key has no `#<index>` tail",
-        ),
-    ];
-    for (event, expected, what) in &cases {
-        assert_eq!(
-            rigger::ingest::derived_generation(event),
-            *expected,
-            "derived_generation of {what}"
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// 3. A graph.db folded before the generation rule is rebuilt once, by `rigger setup`
+// 2. A graph.db folded before the generation rule is rebuilt once, by `rigger setup`
 // ---------------------------------------------------------------------------------------
 
 /// `src/f.rs` drops `gone` and `docs/f.md` drops its link to `src/old.rs` between h1 and h2: the
@@ -2792,7 +2708,7 @@ fn an_mcp_session_refuses_the_fold_dependent_tools_until_setup_pays_the_rebuild_
 }
 
 // ---------------------------------------------------------------------------------------
-// 4. The shadow rebuild's seams: its sources, its tail, and an emit that meets it
+// 3. The shadow rebuild's seams: its sources, its tail, and an emit that meets it
 // ---------------------------------------------------------------------------------------
 
 /// The positions of each batch `stream_past` hands for `log` past `after`, in batches of `batch`,

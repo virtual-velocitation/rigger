@@ -840,7 +840,7 @@ pub const TYPE_DOC_LINK_EXTRACTED: &str = "DocLinkExtracted";
 /// (`CodeEntityExtracted` / `EdgeInferred`) SUPERSEDES: a re-extraction replaces the file's prior
 /// batch, and the surviving recording keeps its own valid-time. The DESIGN half (`DocLinkExtracted` /
 /// `DocConceptExtracted`) RE-ASSERTS: a fact a newer generation of the file (see
-/// [`crate::ingest::derived_generation`]) asserts again keeps the EARLIEST valid-time (spec 40: the
+/// [`crate::ingest::derived_key_parts`]) asserts again keeps the EARLIEST valid-time (spec 40: the
 /// fact has held since it first became true). A link a generation DROPPED and a later one asserts
 /// again is a new fact from its return: only an unbroken run of generations carries a date.
 pub fn refold_supersedes_prior_edges(type_: &str) -> bool {

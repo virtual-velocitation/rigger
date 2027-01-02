@@ -171,10 +171,6 @@ mod host_fixtures;
 use rigger_os::{holders, reap};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/ingest.rs"]
-mod ingest_fixtures;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/instructions.rs"]
 mod instructions_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -218,7 +214,6 @@ mod test_support {
     pub use crate::git_fixtures::*;
     pub use crate::graph_fixtures::*;
     pub use crate::host_fixtures::*;
-    pub use crate::ingest_fixtures::*;
     pub use crate::instructions_fixtures::*;
     pub use crate::ledger_fixtures::*;
     pub use crate::plan_critique_fixtures::*;

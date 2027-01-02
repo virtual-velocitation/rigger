@@ -112,8 +112,6 @@ mod episodes;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod fold;
 #[cfg(any(feature = "store", not(feature = "core")))]
-mod ingest;
-#[cfg(any(feature = "store", not(feature = "core")))]
 mod kurrentdb;
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod ledger;
@@ -151,8 +149,6 @@ pub use cursor::*;
 pub use episodes::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use fold::*;
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub use ingest::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use kurrentdb::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
