@@ -67,12 +67,15 @@ CREATE TABLE IF NOT EXISTS passed_over (position INTEGER PRIMARY KEY, cause TEXT
 /// code retired while a record still names it. Rule 7 is the records-only fold: every derived type
 /// is skipped, so a file folded before it holds the code, document and grouping facts the code
 /// store's view now answers, and its rebuild swaps in only a refold that keeps every record fact it
-/// holds ([`refuse_a_lossy_refold`]). A file at an older version that folded anything owes
+/// holds ([`refuse_a_lossy_refold`]). Rule 8 is the receipt of what an orchestrator's reader was given
+/// folding to nothing (spec 245): a file folded before it holds a decision for each receipt a clone
+/// of that rule or a later one entered on the record it shares, which its rebuild's refold leaves
+/// out. A file at an older version that folded anything owes
 /// one cold rebuild from the log ([`Projector::rebuild`], which only `rigger setup` runs) and
 /// nothing folds into it incrementally until then. A rebuild's shadow records the rule it is
 /// folded under the same way, from the moment it is opened, so one a binary of another rule left
 /// is never resumed ([`open_shadow`]).
-pub const PROJECTION_VERSION: i64 = 7;
+pub const PROJECTION_VERSION: i64 = 8;
 
 /// The assertion ledgers, dropped from a file at an older [`PROJECTION_VERSION`] so [`SCHEMA`]
 /// recreates them in their current shape, and every table and view an older rule kept for the code
@@ -110,6 +113,10 @@ const PROJECT_KEYED_LEDGERS: [&str; 1] = ["node_assertions"];
 ///   event of the [`rigger_domain::run::RUN_CLOSURE_TYPES`], with the metadata that says whose it is
 ///   (spec 215), committed with the transaction that folded it - so every pass that reaches the swap, a resumed one included, derives the
 ///   run-closure prune from the whole of it ([`prune_run_closure`]).
+/// - `rebuild_receipts`: the id of each receipt of what an orchestrator's reader was given that the
+///   fold passed and left out (spec 245), by the log's own word of which records are receipts
+///   ([`rigger_domain::telling::receipt_of`]), so a migration does not take the decision an older
+///   rule folded of one for a record the refold lost ([`record_facts_lost`]).
 const REBUILD_STATE: &str = "
 CREATE TABLE IF NOT EXISTS rebuild_cursor (
     position INTEGER NOT NULL,
@@ -124,6 +131,7 @@ CREATE TABLE IF NOT EXISTS rebuild_run_closure (
     meta TEXT NOT NULL,
     valid_from INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rebuild_receipts (id TEXT PRIMARY KEY);
 ";
 
 /// The name of the one-row cursor table saying how far the file's prefix of the log reaches (spec
@@ -185,10 +193,11 @@ enum Short {
     CatchingUp,
 }
 
-/// Drop the [`REBUILD_STATE`] a rebuild kept, both tables in one transaction ([`in_transaction`]).
+/// Drop the [`REBUILD_STATE`] a rebuild kept, its tables in one transaction ([`in_transaction`]).
 const DROP_REBUILD_STATE: &str = "
 DROP TABLE rebuild_cursor;
 DROP TABLE rebuild_run_closure;
+DROP TABLE rebuild_receipts;
 ";
 
 /// Where a [`RebuildSource`] hands each batch it streams, with the log's last position.
@@ -1807,8 +1816,10 @@ const RECORDS_ONLY_RULE: i64 = 7;
 /// The older fold rules whose record fold is the records-only rule's: rule 5 is the last that
 /// changed how a record folds (a lesson's or finding's `file` read as one more location), rule 6
 /// changed only community memberships, which are not record facts, and rule 7 only the derived
-/// types. A file one of them folded holds no record fact its migration's refold does not give, so
-/// a record fact it holds and the refold lacks is lost ([`refuse_a_lossy_refold`]); a file an
+/// types. A file one of them folded holds no record fact its migration's refold does not give, but
+/// for the decision it folded of each receipt (rule 8), which the refold leaves out and the
+/// comparison does not count ([`record_facts_lost`]), so any other
+/// record fact it holds and the refold lacks is lost ([`refuse_a_lossy_refold`]); a file an
 /// older rule folded holds record facts the records no longer fold to, and is not compared. Nor is
 /// a file the records-only rule folded: its rebuild is the recovery that refolds the log it is
 /// handed, a removed, shorter or other log among them, and the graph then holds what that log
@@ -1823,8 +1834,8 @@ const RECORD_KINDS: [&str; 3] = [KIND_DECISION, KIND_FINDING, KIND_LESSON];
 /// the graph file at `live_path`, which fold rule `old_rule` folded (addendum section 11, steps 3
 /// and 4). No record of the refold may name a grouping id, which no fold holds any longer
 /// ([`grouping_id_sql`]), whatever the old rule. When the old rule is one of
-/// [`RECORD_FOLD_RULES`], which fold the records exactly as this one does, every record fact the
-/// old file holds - each record node with its attrs, each live or retired edge from or onto one
+/// [`RECORD_FOLD_RULES`], which fold the records as this one does but for a receipt, every record
+/// fact the old file holds that is none of a receipt the refold left out - each record node with its attrs, each live or retired edge from or onto one
 /// (its endpoints, relation, validity and tier, endpoints compared by id, so a governed file the
 /// old file held as a file is kept as the refold's bare artifact), each assertion the record
 /// identity holds, and each alias - must be in the refold too. A grouping's memberships, and the
@@ -1893,17 +1904,19 @@ type RecordTable<'a> = (&'a str, &'a [&'a str], &'a [&'a str], String, String);
 /// Every record fact the file attached as `old` holds for `project` that the main file lacks
 /// ([`refuse_a_lossy_refold`]), one line each: its record nodes, the edges from or onto them, the
 /// record identity's assertions and the aliases, each compared on the columns the old file has
-/// of those it names, and scoped to `project` in each file whose table carries one.
+/// of those it names, and scoped to `project` in each file whose table carries one. The node and
+/// the assertion of a receipt the main file's fold left out ([`REBUILD_STATE`]) are none.
 fn record_facts_lost(conn: &Connection, project: &str) -> Result<Vec<String>, Error> {
     let p = sql_text(project);
     let kinds = record_kinds_sql();
+    let no_receipt = |id: &str| format!("{id} NOT IN (SELECT id FROM main.rebuild_receipts)");
     let old_records = format!("SELECT id FROM old.nodes WHERE kind IN ({kinds})");
     let tables: [RecordTable; 4] = [
         (
             "nodes",
             &["id", "kind"],
             &["attrs"],
-            format!("kind IN ({kinds})"),
+            format!("kind IN ({kinds}) AND {}", no_receipt("id")),
             "'node ' || id || ' (' || kind || ')'".to_string(),
         ),
         (
@@ -1921,7 +1934,11 @@ fn record_facts_lost(conn: &Connection, project: &str) -> Result<Vec<String>, Er
             "node_assertions",
             &["node_id", "kind"],
             &["attrs", "generation"],
-            format!("identity = '' AND NOT {}", grouping_id_sql("node_id")),
+            format!(
+                "identity = '' AND NOT {} AND {}",
+                grouping_id_sql("node_id"),
+                no_receipt("node_id")
+            ),
             "'assertion of ' || node_id || ' (' || kind || ')'".to_string(),
         ),
         (
@@ -2061,15 +2078,16 @@ fn remove_shadow(shadow: Connection, path: &str) -> Result<(), Error> {
 /// committed - and folds it. A rebuild pass meeting another writer's lock past the busy timeout
 /// fails the same way, with the error's own text ([`FrameError::unframed`]).
 ///
-/// A shadow fold (`gather_run_closure`) also keeps, in the same transaction, every event of the
+/// A shadow fold (`gather_rebuild_state`) also keeps, in the same transaction, every event of the
 /// [`rigger_domain::run::RUN_CLOSURE_TYPES`] it passes ([`REBUILD_STATE`]), whatever became
-/// of its fold, so the run-closure prune is re-derived from the same ordered pass.
+/// of its fold, so the run-closure prune is re-derived from the same ordered pass, and the id of
+/// every receipt it passes.
 fn fold_source(
     conn: &mut Connection,
     project: &str,
     source: &mut RebuildSource,
     progress: &mut dyn FnMut(RebuildProgress),
-    gather_run_closure: bool,
+    gather_rebuild_state: bool,
 ) -> Result<(), Error> {
     let start = rebuild_cursor(conn)?;
     let mut folded = 0;
@@ -2083,7 +2101,7 @@ fn fold_source(
                 part,
                 through,
                 &mut RebuildCursor,
-                gather_run_closure,
+                gather_rebuild_state,
             )
             .map_err(FrameError::unframed)?;
         }
@@ -2121,13 +2139,13 @@ fn decide_step<L: Lend>(
     part: &[Event],
     through: Position,
     cursor: &mut impl FoldCursor,
-    gather_run_closure: bool,
+    gather_rebuild_state: bool,
 ) -> Result<(), FrameError> {
     conn.lend(|conn| {
         in_transaction(conn, |tx| {
             cursor.open(tx, through)?;
             for e in part {
-                fold_in_savepoint(tx, e, gather_run_closure, || {
+                fold_in_savepoint(tx, e, gather_rebuild_state, || {
                     fold_new(tx, std::slice::from_ref(e), project).map(drop)
                 })?;
             }
@@ -2140,12 +2158,12 @@ fn decide_step<L: Lend>(
 /// of its own. One whose `fold` fails while the judge ([`super::check_fold_payload`]) rejects its
 /// own payload rolls the savepoint back and is recorded passed over with that cause
 /// ([`PAYLOAD_REJECTED`], [`pass_over`]); any other failure of `fold` propagates. A folded event of
-/// the [`rigger_domain::run::RUN_CLOSURE_TYPES`] is kept for the run-closure prune when
-/// `gather_run_closure` asks it ([`REBUILD_STATE`]).
+/// the [`rigger_domain::run::RUN_CLOSURE_TYPES`] is kept for the run-closure prune, and the id of a
+/// receipt for the migration's comparison, when `gather_rebuild_state` asks it ([`REBUILD_STATE`]).
 fn fold_in_savepoint(
     tx: &Transaction,
     e: &Event,
-    gather_run_closure: bool,
+    gather_rebuild_state: bool,
     fold: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
     tx.execute_batch("SAVEPOINT fold_event").map_err(be)?;
@@ -2155,7 +2173,7 @@ fn fold_in_savepoint(
         pass_over(tx, e.position, &cause)?;
     }
     tx.execute_batch("RELEASE fold_event").map_err(be)?;
-    if gather_run_closure && rigger_domain::run::RUN_CLOSURE_TYPES.contains(&e.type_.as_str()) {
+    if gather_rebuild_state && rigger_domain::run::RUN_CLOSURE_TYPES.contains(&e.type_.as_str()) {
         tx.execute(
             "INSERT OR IGNORE INTO rebuild_run_closure
              (position, type, data, meta, valid_from) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2166,6 +2184,14 @@ fn fold_in_savepoint(
                 serde_json::to_string(&e.meta).map_err(be)?,
                 to_nanos(e.valid_from)
             ],
+        )
+        .map_err(be)?;
+    }
+    let receipt = rigger_domain::telling::receipt_of(e).and(rigger_domain::run::graph_node_id(e));
+    if let (true, Some(id)) = (gather_rebuild_state, receipt) {
+        tx.execute(
+            "INSERT OR IGNORE INTO rebuild_receipts (id) VALUES (?1)",
+            params![id],
         )
         .map_err(be)?;
     }
@@ -2956,7 +2982,7 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
     match e.type_.as_str() {
         TYPE_DECISION_MADE => {
             // A receipt of what an orchestrator's reader was given (spec 245) is the loop's own record
-            // of itself, and no decision to look up: it folds to nothing.
+            // of itself, and no decision to look up: it folds to nothing (fold rule 8).
             if rigger_domain::telling::receipt_of(e).is_some() {
                 return Ok(());
             }

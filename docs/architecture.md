@@ -1087,7 +1087,10 @@ then refolds `graph.db` from the record events alone into a shadow beside it and
 two: every live decision, finding and lesson node with its attributes, every live and retired
 record edge, every record assertion and every alias must survive, and no record may name a
 `community/` or `concept/` id. Otherwise setup refuses, keeps the old file and prints what is
-missing; when the comparison holds it swaps the shadow in. Once the migrated graph stands, setup
+missing; when the comparison holds it swaps the shadow in. Fold rule 8 folds the receipt of what an
+orchestrator's reader was given (spec 245) to nothing, so a file of an older rule owes the same refold
+once; the decision such a file holds of a receipt, which a clone of an older rigger folded from the record it
+shares, is left out of the refold and is not counted as missing. Once the migrated graph stands, setup
 deletes every derived event of the project's run stream in one transaction under the rebuild
 lock, then reclaims the file's free space. While a driver is at work on the store it deletes
 nothing, says so, and leaves the delete to `rigger reset --derived`, which runs the same
