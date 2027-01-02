@@ -11,7 +11,7 @@ use super::theater::DeclaredStage;
 use super::RunRead;
 use crate::cycle::columns_by_needs;
 use crate::eventstore::Event;
-use crate::ledger::TYPE_DAG_RECORDED;
+use crate::ledger::is_plan_recorded;
 
 /// What [`plan`] answers of a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -68,7 +68,7 @@ pub fn plan(
         })
         .collect();
     Ok(Plan {
-        is_recorded: read.events.iter().any(|e| e.type_ == TYPE_DAG_RECORDED),
+        is_recorded: is_plan_recorded(&read.events),
         is_being_made: !is_planned(&read.run),
         pieces,
     })

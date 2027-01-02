@@ -157,9 +157,13 @@ mod tests {
     /// walked before it, by name, as does one that waits on them.
     #[test]
     fn a_column_is_the_longest_chain_of_needs_walked_before_it() {
-        type Stages = [(&'static str, &'static [&'static str])];
+        type Row = (
+            &'static str,
+            &'static [(&'static str, &'static [&'static str])],
+            &'static [(&'static str, usize)],
+        );
         // (the case, each stage with its needs, the column of each by name)
-        let cases: [(&str, &Stages, &[(&str, usize)]); 9] = [
+        let cases: [Row; 9] = [
             ("none", &[], &[]),
             ("one", &[("a", &[])], &[("a", 0)]),
             (

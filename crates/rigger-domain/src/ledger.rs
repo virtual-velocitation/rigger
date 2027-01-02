@@ -1137,6 +1137,11 @@ pub fn recorded_dag(events: &[Event]) -> Result<DagRecorded, serde_json::Error> 
     }
 }
 
+/// Whether `events` hold a plan, one that does not decode included.
+pub fn is_plan_recorded(events: &[Event]) -> bool {
+    events.iter().any(|e| e.type_ == TYPE_DAG_RECORDED)
+}
+
 /// What [`deferred_gate_verdict_key`] puts before the gate's id.
 pub(crate) const DEFERRED_GATE_PREFIX: &str = "deferred/gate:";
 
