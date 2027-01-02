@@ -82,7 +82,7 @@ fn the_built_dash_answers_the_account_of_a_run_by_its_id() {
     };
     let told = |state_of: &Value, plan: &str, pieces: Vec<Value>, when: &str| {
         let (_dash, served) = dash_over(root, state.path());
-        let latest = json!({"latest": true, "archive": state_of, "plan": "recorded", "unread": 0,
+        let latest = json!({"latest": true, "archive": {"state": "read"}, "plan": "recorded", "unread": 0,
             "asked": {"kind": "criteria", "criteria": ["b", "c"]},
             "pieces": [piece("u4", false, "under-way")]});
         let earlier = json!({"latest": false, "archive": state_of, "plan": plan, "unread": 0,
@@ -154,7 +154,7 @@ fn solo_stood(root: &Path, stood: &str, type_: &str) {
     let since = unix_seconds(record.expect(type_).valid_from);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
-    let account = json!({"latest": true, "archive": {"state": "absent"}, "plan": "recorded",
+    let account = json!({"latest": true, "archive": {"state": "read"}, "plan": "recorded",
         "unread": 0, "asked": {"kind": "not-recorded"},
         "pieces": [{"id": "solo", "own_step": false, "stood": stood, "at": since}]});
     let answer = json_at(&served, &format!("{ACCOUNT}?id={run}"));
@@ -357,7 +357,7 @@ fn an_open_run_shows_its_short_account() {
         ),
         (
             vec![start],
-            Archive::Absent,
+            Archive::Read,
             true,
             json!([]),
             asked_spec.clone(),

@@ -401,9 +401,8 @@ view("brief", function (page) {
   }
 
   // What stands of the archive beside something read of the open run, of which `answer` says the
-  // archive's state and whether it is its clone's latest run, whose records are all in the log.
+  // archive's state as far as it may hold more of that run.
   function openArchiveText(answer) {
-    if (answer.latest) return "";
     return archiveText(answer.archive, "checks, holds and plans", "this shows what the log holds.");
   }
 
@@ -863,7 +862,7 @@ view("brief", function (page) {
   // not said to be missing where an archive that could not be read may hold it.
   function drawStory(answer) {
     var beside = [openArchiveText(answer)];
-    if (!answer.plan_recorded && (answer.latest || answer.archive.state !== "unreadable")) {
+    if (!answer.plan_recorded && answer.archive.state !== "unreadable") {
       beside.push("The run's plan is not recorded.");
     }
     if (answer.unread) {

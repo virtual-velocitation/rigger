@@ -343,7 +343,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     closing["summary"] = json!(SAME_AS_BEFORE);
     let brief = json!({
         "latest": true,
-        "archive": {"state": "absent"},
+        "archive": {"state": "read"},
         "plan": "recorded",
         "no_clones_current": false,
         "run": short_run_id(&id),
