@@ -192,7 +192,7 @@ impl Projector {
     }
 
     /// Whether an appender of `events` has waited past its ceiling (spec 124, THE APPENDER): the
-    /// stamp of its lowest own position is older now than [`Projector::with_lock_ceiling`]'s
+    /// stamp of its lowest own position is older now than this projector's
     /// ceiling, [`super::FOLD_LOCK_CEILING`] unless a test injects another ([`older_than`]) - or it has no
     /// position to wait for.
     fn past_ceiling(&self, events: &[Event]) -> bool {

@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS passed_over (position INTEGER PRIMARY KEY, cause TEXT
 /// file. Rule 5 is a lesson's or finding's `file` read as one more location
 /// ([`locations`](super::locations)): a file folded before it holds a record naming its location
 /// by `file` with no ABOUT edge to that file. Rule 6 is a community membership held only by code
-/// ([`holds_attachment`]): a file folded before it keeps an `IN_COMMUNITY` edge live on a path whose
+/// ([`holds_attachment`](super::holds_attachment)): a file folded before it keeps an `IN_COMMUNITY` edge live on a path whose
 /// code retired while a record still names it. Rule 7 is the records-only fold: every derived type
 /// is skipped, so a file folded before it holds the code, document and grouping facts the code
 /// store's view now answers, and its rebuild swaps in only a refold that keeps every record fact it
@@ -135,7 +135,7 @@ pub struct Projector {
     store: String,
     /// The longest an appender in [`Projector::guarded`] waits for its own positions to fold
     /// (spec 124, THE APPENDER): [`FOLD_LOCK_CEILING`], unless a test injects another
-    /// ([`Projector::with_lock_ceiling`]).
+    /// (`with_lock_ceiling`, compiled for this crate's tests alone).
     lock_ceiling: Duration,
     /// Whether this projector's process holds the rebuild lock of its file
     /// ([`Projector::with_rebuild_lock`], which states what its appender answers then).
@@ -367,8 +367,9 @@ impl Projector {
 
     /// The WHOLE live projection for this project: every node plus every currently-valid edge
     /// (`valid_to IS NULL`), read DIRECTLY (spec 45, criterion 2 - the direct-projection read the
-    /// dedicated `/api/graph` provider consults). Unlike [`ContextGraph::subgraph`] it takes no seed
-    /// and walks no reachability CTE - it returns the full graph, so a whole-graph overview and a
+    /// dedicated `/api/graph` provider consults). Unlike
+    /// [`ContextGraph::subgraph`](super::ContextGraph::subgraph) it takes no seed and walks no hop -
+    /// it returns the full graph, so a whole-graph overview and a
     /// seeded neighborhood both reach any node the projection holds (the fix for the never-built
     /// repo whose run-seed set is empty). Read isolation (spec 28, criterion 2): scoped to
     /// `self.project` exactly like `subgraph`, so on a shared backend it returns only this project's
@@ -443,15 +444,15 @@ impl Projector {
             .map_err(FrameError::unframed)
     }
 
-    /// A read-only PREVIEW of what [`prune`] would remove (spec 68, "the reset surface"): the
-    /// SAME two predicates [`prune`]'s deletes select, each run as a `SELECT COUNT(*)` instead of
+    /// A read-only PREVIEW of what [`Projector::prune`] would remove (spec 68, "the reset surface"): the
+    /// SAME two predicates [`Projector::prune`]'s deletes select, each run as a `SELECT COUNT(*)` instead of
     /// a `DELETE` - how many of `node_ids` are actually present as this project's nodes, and how
     /// many edges are retired before `superseded_before`. No transaction, no row touched, no
     /// write lock taken, so `rigger reset`'s bare-menu preview can read this on every invocation
     /// without ever pruning anything itself, and its printed numbers can never drift from what a
     /// real `--runs` removes because both read the identical WHERE clauses.
     ///
-    /// Scoped to `self.project` exactly like [`prune`] - a shared backend never counts another
+    /// Scoped to `self.project` exactly like [`Projector::prune`] - a shared backend never counts another
     /// project's same-id node or edge.
     ///
     /// The `superseded_edges` count EXCLUDES any edge that touches a `node_ids` member. `prune`
@@ -498,8 +499,8 @@ impl Projector {
         })
     }
 
-    /// Compact the on-disk graph file after a [`prune`], returning the bytes reclaimed, or `None`
-    /// when a reader held the write-ahead log (spec 46, criterion 3). [`prune`] drops superseded
+    /// Compact the on-disk graph file after a [`Projector::prune`], returning the bytes reclaimed, or `None`
+    /// when a reader held the write-ahead log (spec 46, criterion 3). [`Projector::prune`] drops superseded
     /// projection ROWS, but SQLite keeps the freed pages inside `graph.db` on a freelist for
     /// reuse, so the file stays as LARGE on disk as before the prune even though those rows are
     /// gone. `VACUUM` rebuilds the database without those free pages, then a `TRUNCATE`
@@ -510,7 +511,7 @@ impl Projector {
     /// contradicts.
     ///
     /// This reclaims DISK ONLY. `VACUUM` changes NO query result and gives NO query or fold
-    /// speedup: the row-count reduction that speeds reads is [`prune`]'s job, not `compact`'s. The
+    /// speedup: the row-count reduction that speeds reads is [`Projector::prune`]'s job, not `compact`'s. The
     /// projection is a persistent, incrementally-maintained file - `apply` folds only unseen log
     /// positions and `open` runs idempotent migrations without re-folding history - so a
     /// freelist-bloated file is never itself a slower query or a slower open; the only thing
@@ -555,7 +556,8 @@ impl Projector {
     /// and `edges` with no `project` column; each table it does not hold, or holds without that
     /// column, is skipped, since it tags no row to move and the rebuild the file owes refolds it
     /// under the current identity.
-    /// This is the graph analog of [`Store::rename_stream_prefix`] for
+    /// This is the graph analog of
+    /// [`Store::rename_stream_prefix`](rigger_persistence::eventstore::sqlite::Store::rename_stream_prefix) for
     /// the spec-09 identity migration (spec 28 GC5 backward-compat): a single-project deployment
     /// runs under its basename identity, folding graph rows tagged with it, then mints
     /// `.rigger/project.id`; the migration renames its event streams `proj-<legacy>-` ->
@@ -864,23 +866,16 @@ fn migrate_indexes(conn: &Connection) -> Result<(), Error> {
     .map_err(be)
 }
 
-/// Whether `table` (a trusted schema-literal name, never caller input) has a column named
-/// `col`, via `PRAGMA table_info` - so [`migrate_project_scope`] fires exactly once and leaves
-/// a fresh or already-migrated db untouched. A table the file does not hold has no column:
-/// `PRAGMA table_info` answers it with no row, so [`Projector::migrate_project`] skips a table
-/// absent and one without its `project` column through this one check.
-fn column_exists(conn: &Connection, table: &str, col: &str) -> Result<bool, Error> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(be)?;
-    let mut rows = stmt.query([]).map_err(be)?;
-    while let Some(row) = rows.next().map_err(be)? {
-        let name: String = row.get(1).map_err(be)?;
-        if name == col {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// Whether the file behind `conn` holds a table named `table` with a column named `column`. A table
+/// the file does not hold has no column, so [`Projector::migrate_project`] skips a table absent and
+/// one without its `project` column through this one check.
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, Error> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |r| r.get(0),
+    )
+    .map_err(be)
 }
 
 fn be<E: std::fmt::Display>(e: E) -> Error {
@@ -1080,7 +1075,8 @@ fn row_to_edge(r: &rusqlite::Row) -> rusqlite::Result<Edge> {
 }
 
 /// Fetch a node's `(id, kind, attrs)` scoped to `project`, or `None` when it does not exist there
-/// (spec 52). Read isolation matches [`ContextGraph::subgraph`]: a same-id row in another project is
+/// (spec 52). Read isolation matches
+/// [`ContextGraph::subgraph`](super::ContextGraph::subgraph): a same-id row in another project is
 /// never returned. Used to seed the directed walk on real nodes only and to materialize each
 /// reached node's kind/attrs for the result.
 fn node_row(conn: &Connection, id: &str, project: &str) -> Result<Option<Node>, Error> {
@@ -1154,7 +1150,7 @@ fn superseded_edges_sql(verb: &str, exclusions: &str) -> String {
 }
 
 /// The file half of the id `column` holds, cut in SQL at its first `::`: NULL for an id with no
-/// `::` or an empty file half, where [`split_id`] names the whole id or an empty file.
+/// `::` or an empty file half, where [`split_id`](super::query::split_id) names the whole id or an empty file.
 fn file_half_sql(column: &str) -> String {
     format!("NULLIF(substr({column}, 1, instr({column}, '::') - 1), '')")
 }
