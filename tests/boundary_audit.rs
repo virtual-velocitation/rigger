@@ -302,7 +302,9 @@ fn an_outward_edge_and_an_unknown_crate_are_reported() {
 /// past the process (an OS facility, a store engine, a parser) is one adapter's own, behind the
 /// interface that adapter implements.
 const SOLE_HOLDERS: &[(&[&str], &[&str])] = &[
-    (&["libc", "windows-sys", "zbus"], &["rigger-os"]),
+    (&["libc", "rustix", "windows-sys", "zbus"], &["rigger-os"]),
+    (&["kurrentdb"], &["rigger-persistence"]),
+    (&["rusqlite"], &["rigger-graph", "rigger-persistence"]),
     (
         &[
             "fst",
