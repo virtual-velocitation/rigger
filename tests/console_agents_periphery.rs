@@ -782,6 +782,190 @@ fn the_view_reads_the_built_dashs_own_answer() {
     drive_page("#/agents", "UTC", true, &drive, claim);
 }
 
+/// WHAT A PERSON READS OF THE BUILT DASH'S PAGES, of agents that ended each in its own way: GIVEN a run whose
+/// builder recorded two findings and a decision and ended with its usage, whose next builder's launch continued
+/// a session, with a later turn that has no launch, and whose two judges failed and were stopped for silence,
+/// WHEN the slider is stepped back and each agent's address is opened at that moment, THEN the page asks the
+/// address the dash answers that agent at, and the pane shows each part of its answer as it stands now; AND
+/// moving the slider neither asks again nor changes the pane.
+#[test]
+fn the_pane_reads_the_built_dashs_pages_whatever_moment_the_slider_is_at() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    init_event_log(root);
+    start_run(root, "r1", "specs/x.md");
+    let (built, resumed, turn) = (
+        "a/implementer#0",
+        "a/implementer#1",
+        "a/implementer#1~turn2",
+    );
+    let (failed, silent) = ("a/adversary#0", "a/lens:sdet#0");
+    let ids = [built, resumed, turn, failed, silent];
+    for id in ids {
+        let request = json!({"id": id, "unit": "a", "stage": "a", "prompt": "go", "title": "crit"});
+        seed_run_events(root, &[(TYPE_SPAWN_REQUESTED, &request.to_string())]);
+    }
+    let by_builder = |type_: &str, body: Value| ev_value(type_, body).with_meta(META_SPAWN, built);
+    append_whole_events(
+        root,
+        &[
+            by_builder(
+                "ReviewFinding",
+                json!({"id": "f-1", "about": ["src/x.rs:12", "b.rs"], "file": "c.rs", "summary": "<i>off</i>"}),
+            ),
+            by_builder(
+                TYPE_DECISION_MADE,
+                json!({"id": "d-1", "summary": "one list"}),
+            ),
+            by_builder("ReviewFinding", json!({"id": "f-2", "summary": "no file"})),
+        ],
+    );
+    record_launch(
+        root,
+        "r1",
+        &SpawnLaunched {
+            spawn: resumed.to_string(),
+            session_id: "s-2".to_string(),
+            resumed_from: Some("s-1".to_string()),
+            ..Default::default()
+        },
+    );
+    let usage = json!({"input": 1, "output": 20, "cache_creation": 300, "cache_read": 4000});
+    for result in [
+        SpawnResult::ok(built, "<b>built</b>\n\nall of it")
+            .with_meta(json!({"usage": usage, "turns": 7})),
+        SpawnResult::ok(resumed, ""),
+        SpawnResult::ok(turn, "answered"),
+        SpawnResult::failed(failed, "the host's <b>error</b>"),
+        SpawnResult::liveness_fault(silent, "silent for 600s", "infra"),
+    ] {
+        let result = serde_json::to_string(&result).unwrap();
+        seed_run_events(root, &[(TYPE_SPAWN_RESULT, &result)]);
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let list = json_at(&served, AGENTS);
+    let none = json!([["agentRecords", [["none"]]]]);
+    let ended = |records: &Value, result: Value| {
+        let mut blocks = records.as_array().unwrap().clone();
+        blocks.push(json!(["agentResult", result]));
+        json!(blocks)
+    };
+    // (the agent, its state, its tokens in the header, what it was asked beside when and the criterion, and
+    // the blocks that follow its instructions, a record's time left out)
+    let recorded = json!([[
+        "agentRecords",
+        [
+            [
+                ["kind", "finding"],
+                ["id", "f-1"],
+                ["at", "src/x.rs:12"],
+                ["at", "b.rs"],
+                ["at", "c.rs"],
+                ["said", "<i>off</i>"]
+            ],
+            [["kind", "decision"], ["id", "d-1"], ["said", "one list"]],
+            [
+                ["kind", "finding"],
+                ["id", "f-2"],
+                ["none"],
+                ["said", "no file"]
+            ],
+        ]
+    ]]);
+    let rows = [
+        (
+            built,
+            "done",
+            json!([["tokens", "4321 tokens"]]),
+            json!([]),
+            ended(
+                &recorded,
+                json!([
+                    ["said", "<b>built</b>\n\nall of it"],
+                    ["tokens", "4321 tokens"],
+                    ["turns", "7 turns"]
+                ]),
+            ),
+        ),
+        (
+            resumed,
+            "done",
+            json!([]),
+            json!([["none sent"]]),
+            ended(&none, json!([["none"], ["none"], ["none"]])),
+        ),
+        (
+            turn,
+            "done",
+            json!([]),
+            json!([]),
+            ended(
+                &json!([["agentRecords", [["none elsewhere"]]]]),
+                json!([["said", "answered"], ["none"], ["none"]]),
+            ),
+        ),
+        (
+            failed,
+            "failed",
+            json!([]),
+            json!([]),
+            ended(
+                &none,
+                json!([
+                    ["said error", "the host's <b>error</b>"],
+                    ["none"],
+                    ["none"]
+                ]),
+            ),
+        ),
+        (
+            silent,
+            "silent",
+            json!([]),
+            json!([]),
+            ended(
+                &none,
+                json!([["said stopped", "silent for 600s"], ["none"], ["none"]]),
+            ),
+        ),
+    ];
+    let rows: Vec<Value> = (rows.into_iter())
+        .map(|(id, state, tokens, sent, after)| {
+            // As a page encodes an id: the dash answers 200 at this very address.
+            let encoded = (id.replace('/', "%2F").replace('#', "%23")).replace(':', "%3A");
+            let url = format!("{AGENT}{encoded}");
+            json!([url, json_at(&served, &url), state, tokens, sent, after])
+        })
+        .collect();
+    let drive = over_the_answers(&format!(
+        r##"
+        await settle(); slide(1); tab("agents"); askedAgents[0](true, {list}); await settle();
+        cursor("event 1/5 . replay", "premise: stepped back");
+        const untimed = function(block){{ return block[0] !== "agentRecords" || !Array.isArray(block[1][0][0]) ? block
+          : [block[0], block[1].map(function(record){{ return record.slice(1); }})]; }};
+        for (const [url, page, state, tokens, sent, after] of {rows}) {{
+          location.hash = "#/agents/" + page.id + "?at=1"; await settle();
+          same(askedAgent.at(-1).url, url, "asked at the address the dash answers");
+          askedAgent.at(-1)(true, page); await settle();
+          const stands = pane();
+          same(stands.slice(0, 5).concat(stands.slice(5).map(untimed)), [["agentId", page.id],
+            ["agentStands", [["role", page.role], ["state", state], ["ran", "ran " + page.result.ran_s + "s"]].concat(tokens)],
+            ["agentAsked", [["when", when(page.requested_at)], ["criterion", "crit"]].concat(sent)],
+            ["agentTaskText", [["said", "go"]]], ["agentInstructionsText", [["none"]]]].concat(after), page.id);
+          same([marked(), location.hash], [[page.id], "#/agents/" + page.id + "?at=1"], "its row is marked, at that moment");
+          const asks = askedAgent.length;
+          slide(0); await settle(); slide(1); await settle();
+          same([askedAgent.length, pane()], [asks, stands], "moving the slider changes nothing of it");
+        }}
+        "##,
+        rows = json!(rows)
+    ));
+    let claim = "the pane reads the built dash's pages at any moment";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
 /// The page `/api/console/agent` answers of the agent `id`, asked for 10 seconds into 2026, in the state
 /// `state`, which holds nothing but what it was asked, with each part of `but` in its place.
 fn page_of(id: &str, state: &str, but: Value) -> Value {
