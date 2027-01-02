@@ -131,7 +131,7 @@ fn the_workflow_store_field_deserializes_and_defaults_for_back_compat() {
     // The new `Workflow.store` field: a committed workflow deserializes its store block onto the
     // Workflow, and a legacy workflow with no store: key defaults the field - so adding it breaks
     // no existing config.
-    let with_store: Workflow = serde_yaml::from_str(
+    let with_store: Workflow = yaml_serde::from_str(
         "store:\n  backend: kurrentdb\n  url: \"kurrentdb://h:2113?tls=false\"\n",
     )
     .expect("a workflow with a store block must deserialize");
@@ -139,7 +139,7 @@ fn the_workflow_store_field_deserializes_and_defaults_for_back_compat() {
     assert_eq!(with_store.store.url, "kurrentdb://h:2113?tls=false");
 
     let legacy: Workflow =
-        serde_yaml::from_str("gates: {}\n").expect("a store-less workflow must still deserialize");
+        yaml_serde::from_str("gates: {}\n").expect("a store-less workflow must still deserialize");
     assert_eq!(
         legacy.store,
         StoreConfig::default(),

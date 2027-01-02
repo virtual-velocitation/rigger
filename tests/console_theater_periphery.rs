@@ -164,7 +164,8 @@ fn the_workflow_route_reads_the_workflow_alone() {
 }
 
 /// `drive` with `shown`, what the Theater draws: the text of each paragraph and heading and the
-/// rows of each table, in order.
+/// rows of each table, in order; and `theaterIs`, by which the core answers the Theater with what it is
+/// given answers, and what is next, which the page asks beside every view, with no run.
 fn over_the_theater(drive: &str) -> String {
     format!(
         r#"
@@ -173,6 +174,8 @@ fn over_the_theater(drive: &str) -> String {
           if (!run || run.within !== "theater") throw new Error("the Theater holds no element theaterRun");
           return run.kids.map(function(kid){{ return kid.tagName !== "TABLE" ? kid.textContent :
             kid.kids.map(function(part){{ return part.kids.map(function(tr){{ return tr.kids.map(function(cell){{ return cell.textContent; }}); }}); }}); }}); }};
+        const theaterIs = function(answer){{ CORE.view = function(given){{
+          return given.name === "theater" ? answer(given) : {{ run: "none" }}; }}; }};
         const HEAD = [["Piece", "State", "Attempt, counted or not"]];
         const DRAWN = "The run's own workflow was not recorded. The project's workflow is drawn, as it stands today.";
         {drive}"#
@@ -244,7 +247,7 @@ fn the_theater_draws_the_run_in_the_projects_workflow_or_says_why_it_does_not() 
             ["The run is not drawn: <b>why</b>"]],
         ];
         let given, answer = {{ run: "none" }};
-        CORE.view = function(asked){{ given = asked; return answer; }};
+        theaterIs(function(asked){{ given = asked; return answer; }});
         await settle();
         same(shown(), [], "nothing is said before the workflow's answer");
         for (const [what, [ok, body], stages, answered, stands] of cases) {{
@@ -287,7 +290,7 @@ fn the_theater_follows_the_position_the_slider_shows() {
     let drive = over_the_theater(&format!(
         r#"
         const AT = {{ 1: {{ run: "not-started" }}, 3: {one}, 5: {two}, 6: {three} }};
-        CORE.view = function(given){{ return AT[given.position]; }};
+        theaterIs(function(given){{ return AT[given.position]; }});
         const NOT_YET = ["The run had not started at the moment the slider shows."];
         const with_ = function(state, attempt){{ return [DRAWN, "implement", "Fans out into the pieces of the work.", [HEAD, [["u1", state, attempt]]]]; }};
         const WAITS = with_("not started", "none yet"), BUILDS = with_("building (attempt 1)", "1"), LANDED = with_("integrated", "1");
@@ -316,37 +319,40 @@ fn the_theater_follows_the_position_the_slider_shows() {
     drive_page("#/theater?at=1", "UTC", true, &drive, claim);
 }
 
-/// WHEN THE PAGE ASKS FOR THE WORKFLOW: when its tab is shown and when a run starts, with the tab
-/// in view, and at no other event; and of two requests under way the later one's answer stands,
+/// WHEN THE PAGE ASKS FOR THE WORKFLOW, which the Theater and what is next share (spec 323): as it
+/// opens, when a run starts and when a closed stream is recovered, whichever view is shown, and when the
+/// Theater is, and at no other event; and of two requests under way the later one's answer stands,
 /// whichever comes in last.
 #[test]
-fn the_theater_asks_for_the_workflow_when_shown_and_when_a_run_starts() {
+fn the_page_asks_for_the_workflow_when_it_may_have_changed() {
     let drive = over_the_theater(
         r#"
-        CORE.view = function(given){ return { run: "started", unplaced: [],
-          stages: given.stages.map(function(stage){ return Object.assign({ pieces: [] }, stage); }) }; };
+        theaterIs(function(given){ return { run: "started", unplaced: [],
+          stages: given.stages.map(function(stage){ return Object.assign({ pieces: [] }, stage); }) }; });
         const named = function(name){ return { stages: [{ name: name, needs: [], fans_out: false }] }; };
         const drawn = function(){ return shown()[1]; };
         await settle();
-        push("RunStarted");
-        same(askedWorkflow.length, 0, "a hidden Theater asks for nothing");
-        tab("theater");
-        same(askedWorkflow.length, 1, "showing the tab asks");
-        push("RunStarted");
-        same(askedWorkflow.length, 2, "a run that starts asks");
-        ["UnitStarted", "DagRecorded", "UnitIntegrated"].forEach(push);
-        same(askedWorkflow.length, 2, "no other event asks");
-        askedWorkflow[1](true, named("newer")); await settle();
+        // (what happens, what does it, how many requests the page has made by then)
+        const asks = [
+          ["the page opens", function(){}, 1],
+          ["a run starts, the Theater hidden", function(){ push("RunStarted"); }, 2],
+          ["the Theater is shown", function(){ tab("theater"); }, 3],
+          ["a run starts, the Theater shown", function(){ push("RunStarted"); }, 4],
+          ["other events", function(){ ["UnitStarted", "DagRecorded", "UnitIntegrated"].forEach(push); }, 4],
+        ];
+        for (const [what, happens, requests] of asks) { happens(); same(askedWorkflow.length, requests, what); }
+        askedWorkflow[3](true, named("newer")); await settle();
         same(drawn(), "newer", "the later request's answer is drawn");
-        askedWorkflow[0](true, named("older")); await settle();
+        askedWorkflow[2](true, named("older")); await settle();
         same(drawn(), "newer", "and an older answer does not take its place");
-        tab("theater"); askedWorkflow[2](true, named("newest")); await settle();
+        tab("theater"); askedWorkflow[4](true, named("newest")); await settle();
         same(drawn(), "newest", "the tab clicked again asks again");
-        tab("plan"); push("RunStarted");
-        same(askedWorkflow.length, 3, "leaving the tab ends the following");
+        tab("plan"); push("UnitStarted"); same(askedWorkflow.length, 5, "the Theater left");
+        source.readyState = 2; source.onerror(); await settle();
+        same(askedWorkflow.length, 6, "a closed stream is recovered");
         "#,
     );
-    let claim = "the Theater asks for the workflow when it may have changed";
+    let claim = "the page asks for the workflow when it may have changed";
     drive_page("", "UTC", true, &drive, claim);
 }
 
@@ -355,7 +361,7 @@ fn the_theater_asks_for_the_workflow_when_shown_and_when_a_run_starts() {
 fn the_theater_says_in_its_place_that_the_core_did_not_load() {
     let drive = over_the_theater(
         r#"
-        askedWorkflow[0](true, { stages: [] }); await settle();
+        askedWorkflow.forEach(function(answer){ answer(true, { stages: [] }); }); await settle();
         same(shown(), ["The run is not drawn: the console core is not loaded"], "its place");
         same(failures("theater"), [], "said once");
         "#,
@@ -476,8 +482,8 @@ fn the_theater_draws_the_built_dashs_own_run_in_the_words_of_rigger_status() {
             r#"
             const REAL = {answer}, ANSWERS = {answers};
             Object.assign(SNAPSHOT, {snapshot});
-            CORE.view = function(given){{ same(given.stages, REAL.stages, "the stages the core is handed");
-              return ANSWERS.filter(function(a){{ return a[0] <= given.position; }}).pop()[1]; }};
+            theaterIs(function(given){{ same(given.stages, REAL.stages, "the stages the core is handed");
+              return ANSWERS.filter(function(a){{ return a[0] <= given.position; }}).pop()[1]; }});
             const stands = function(plan, critique, pieces){{ return [DRAWN,
               "plan", [HEAD, [["plan"].concat(plan)]],
               "plan-critique", "After plan.", [HEAD, [["plan-critique"].concat(critique)]],

@@ -145,7 +145,7 @@ fn run_canary_fans_out_the_lens_tier_at_the_real_default_width_through_the_publi
         &test_spawn_host(),
         &panel,
         &corpus,
-        rigger::canary_store::default_jobs(),
+        rigger::canary_store::default_jobs(rigger::parallel::default_workers()),
         &|_, _| {},
     )
     .expect("run_canary succeeds through the public entry");
@@ -241,7 +241,7 @@ fn run_canary_fans_out_the_lens_tier_at_the_real_default_width_through_the_publi
     // CAP), so `run_canary`'s call site always has real budget to shard items and fan the
     // lens tier out with.
     assert!(
-        rigger::canary_store::default_jobs() > 1,
+        rigger::canary_store::default_jobs(rigger::parallel::default_workers()) > 1,
         "the default --jobs budget is always greater than one"
     );
 }

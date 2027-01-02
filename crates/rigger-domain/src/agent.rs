@@ -4,7 +4,7 @@
 //! and the items the conductor re-exports keep their `rigger::conductor` path in the root
 //! `rigger` crate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -14,6 +14,9 @@ use crate::spawn::SpawnRequest;
 /// The event a planning stage's agent emits to add a unit to the run DAG at
 /// runtime (the living-DAG / spawnUnit mechanic).
 pub const TYPE_UNIT_PROPOSED: &str = "UnitProposed";
+
+/// The name rigger's MCP server is registered under, so its tools are `mcp__rigger__*`.
+pub const MCP_SERVER_NAME: &str = "rigger";
 
 /// The name a headless session sees its live-progress tool under: the spawn-bound `rigger`
 /// server's `rigger_progress`.
@@ -88,7 +91,7 @@ pub struct AgentResult {
 /// the command hands it (a `rigger run`'s item's tree, else the checkout the command runs from),
 /// never set by hand. Two fields are set after that, by the run command: [`SpawnHost::offered`]
 /// from its own read of the session host, and [`SpawnHost::spec`] once its run is begun or adopted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct SpawnHost {
     /// Whether the spawn's settings carry the PreToolUse grep-guard: `defaults.grep_guard`.
     pub grep_guard: bool,
@@ -97,6 +100,9 @@ pub struct SpawnHost {
     /// resolved them in holds one (a `rigger run`'s item's tree, else the checkout the command
     /// runs from), else the embedded text.
     pub helpers: Vec<HelperCopy>,
+    /// The helpers a spawn of the checkout at a directory carries, read afresh as the host keeps
+    /// them; none where a copy cannot be read. A host with no helper files answers an empty list.
+    pub read_helpers: fn(&Path) -> Option<Vec<HelperCopy>>,
     /// The one directory, relative to the tree's root and ending in `/`, a producer's commits
     /// may touch: the project's declared specs location, which a producer's `Stop` hook and the
     /// conductor's landing of its commits each take as the stage's output.

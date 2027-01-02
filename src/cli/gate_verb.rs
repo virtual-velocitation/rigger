@@ -4,7 +4,9 @@
 //! running the gate again on the same commit. With no driver serving, the verb runs the gate for
 //! information only and records nothing ([`conductor::run_gate_for_information`]).
 
-use super::*;
+use super::{
+    conductor, load_run_config, over_the_run_store, stderr_line, ExecRunner, Path, Res, Site,
+};
 
 use rigger::gate_channel::{GateReply, GateRequest};
 
@@ -55,8 +57,15 @@ pub(crate) fn cmd_gate(args: &[String]) -> Res {
             Err(e) => return Err(format!("gate: asking the driver failed: {e}").into()),
         };
         let cfg = load_run_config(&repo)?;
-        let run =
-            conductor::run_gate_for_information(&cfg, store, &ExecRunner, &repo, &dir, gate_id)?;
+        let run = conductor::run_gate_for_information(
+            &cfg,
+            store,
+            &ExecRunner,
+            &repo,
+            &dir,
+            gate_id,
+            &stderr_line,
+        )?;
         eprintln!(
             "rigger gate: {unserved}, so this run is for information only and recorded nothing; \
              the driver runs the gate itself before it acts on it"

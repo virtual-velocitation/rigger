@@ -84,7 +84,7 @@ Code lenses do not review docs. A dedicated **scribe** agent cross-checks docume
 
 ### Maintenance: lessons are memory, escalations are training data
 
-When a unit escalates, when a reviewer catches a defect class, when an agent hits a wall - that is recorded as a `LessonLearned` event. Lessons attach to the files and decisions they concern, so future grounding *resurfaces them exactly when the next agent is about to touch the same ground*. This is how the fleet stops repeating mistakes: not by a bigger prompt, but by structural memory.
+When a unit escalates, when a reviewer catches a defect class, when an agent hits a wall - that is recorded as a `LessonLearned` event, and the fix of a defect found is recorded as owed. Lessons attach to the files and decisions they concern, so future grounding *resurfaces them exactly when the next agent is about to touch the same ground*. This is how the fleet stops repeating mistakes: not by a bigger prompt, but by structural memory.
 
 ## Where humans stay in the loop, permanently
 

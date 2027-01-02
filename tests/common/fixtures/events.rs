@@ -235,6 +235,21 @@ pub fn ev_value(type_: &str, payload: serde_json::Value) -> Event {
     Event::new(type_, serde_json::to_vec(&payload).unwrap())
 }
 
+/// The record of `type_` that names `unit` and says no more.
+pub fn of_unit(type_: &str, unit: &str) -> Event {
+    ev_value(type_, serde_json::json!({"id": unit}))
+}
+
+/// The verdict of `gate` at its run's end.
+pub fn verdict_at_the_end(gate: &str, pass: bool) -> Event {
+    let key = rigger_domain::ledger::deferred_gate_verdict_key(gate);
+    ev_value(
+        rigger_domain::contextgraph::TYPE_GATE_VERDICT,
+        serde_json::json!({"gate": gate, "pass": pass}),
+    )
+    .with_meta(rigger_domain::eventstore::META_REPLAY_KEY, key)
+}
+
 /// The `UnitStatus` of `unit` that says `status`.
 pub fn unit_status(unit: &str, status: &str) -> Event {
     ev_value(

@@ -17,6 +17,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "deny.toml"
       - ".cargo/**"
       - "go-gitsemver.yml"
       - ".rigger/gates/**"
@@ -30,6 +31,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "deny.toml"
       - ".cargo/**"
       - "go-gitsemver.yml"
       - ".rigger/gates/**"
@@ -87,6 +89,13 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy (default features)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # deny.toml's rules: no known vulnerability, no yanked crate, and who may depend on each crate.
+      - name: dependencies
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --workspace --all-features
+          command: check advisories bans
+          command-arguments: -D unused-wrapper
 
   # The default lane's suite.
   test:

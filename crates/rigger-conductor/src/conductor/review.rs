@@ -3,7 +3,29 @@ use rigger_domain::questions;
 use rigger_domain::review::{reviewers_of, standing_requests, start_turns};
 use rigger_domain::review::{PieceMeeting, PieceRoom};
 
-use super::*;
+use super::{
+    accounts, adjudicator_contract, adjudicator_roster, audit_id, check_in_contract,
+    checkpoint_attempt, contextgraph, debug_escaped, degenerate_reviewer, emitted_verdict_approves,
+    escaped_list, failed_key, failures_since, fan_out_lenses, fill, gate_evidence_block,
+    gate_failure_cause, git_step, has_verdict_line, infra_fault, integrates, is_check_in,
+    is_parked, is_parked_or_refused, json, last_mark, later_round_finders, ledger, logged_under,
+    normalize_ws, output_tail, recorded_review_round_start_sha, recorded_review_tier, refusal_text,
+    refused_unit_work, review_evidence, review_retry_window, review_roster, review_round_start_key,
+    review_step_role, review_tier_key, reviewed_key, reviewer_cache, reviewer_discipline,
+    round_delta_base, round_findings, round_findings_block, round_reviewed_from, route_review_tier,
+    safety, seats_of_the_meeting, spawn, spawn_crash, spawn_crash_of, spawn_failed, spawn_halt,
+    spawn_id, spawn_request, spawn_retry_id, step_adjudicator, step_ordinal, step_roster,
+    turn_mark_key, turns_of_the_meeting, unit_review_evidence, unstamped_round_authors,
+    verdict_approves, verdict_compensates, verdictless_reviewer, worktree, AgentResult, BTreeMap,
+    ChoiceTold, Error, Event, GateOutcome, GateSelection, Go, HashSet, InfraRetries, LaterRounds,
+    Ordering, PacketChange, PriorFailure, RefusedRecord, RequiredItem, ReviewKind, ReviewOutcome,
+    ReviewPacket, ReviewRound, ReviewStep, ReviewerOutput, RunAtMap, RunCtx, SpawnHalt, SpawnOpts,
+    Stage, Step, TierRouting, TreeDuty, Value, Worktree, CAUSE_INTEGRATE_CONFLICT, CAUSE_REJECT,
+    META_MODEL_ALIAS, META_MODEL_RESOLVED, META_SPAWN, META_WORKTREE_SHA, REVIEW_ACCOUNT,
+    REVIEW_ACCOUNT_ALL_DONE, REVIEW_CLOSING_ACCOUNT, REVIEW_ONLY_NO_ARTIFACT, ROLE_IMPLEMENTER,
+    STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START, STATUS_MEETING_SETTLED,
+    STATUS_REVIEW_ROUND_START, STATUS_REVIEW_TIER, STREAM,
+};
 use crate::room::{self, speaking, Asked, Meeting, Session};
 use crate::spawn_store;
 
@@ -234,7 +256,10 @@ impl<'m> UnitMeeting<'m, '_> {
         let (id, attempt) = (self.room.turn_id(seat, turn), self.room.attempt);
         let of_the_seat = self.room.reviewers.iter().position(|role| role == seat);
         let (agent_id, cache) = match of_the_seat {
-            Some(at) => (&self.agents[at], reviewer_cache(dir, seat)),
+            Some(at) => (
+                &self.agents[at],
+                reviewer_cache(run.deps.spawn_markers, dir, seat),
+            ),
             None => (&st.agent, worktree::unit_cache_sibling(dir)),
         };
         let is_reviewer = of_the_seat.is_some();
@@ -534,7 +559,6 @@ impl RunCtx<'_> {
     // stage, roster, build cache) are each a distinct spawn input threaded straight into one
     // SpawnOpts; the same primitive-argument shape run_reviewer carries, allowed for the same
     // reason.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn reviewer_spawn_opts(
         &self,
         id: &str,
@@ -1019,7 +1043,6 @@ impl RunCtx<'_> {
     // re-assert, and the REQUIRED list the round holds the unit to) - the same
     // primitive-argument shape `reviewer_spawn_opts` and `run_reviewer` carry, allowed for
     // the same reason.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn review_unit(
         &self,
         st: &Stage,
@@ -1390,7 +1413,6 @@ impl RunCtx<'_> {
     /// settled. Each session is recorded as it ended, so a later attempt continues it.
     // Each argument is a distinct review input `review_unit` already holds, the shape its other
     // spawns' helpers carry this allow for.
-    #[allow(clippy::too_many_arguments)]
     fn confer(
         &self,
         st: &Stage,
@@ -1981,7 +2003,6 @@ impl RunCtx<'_> {
     // any-parked out-param, the unit worktree, the later-round block, the round's review packet,
     // the lens step's roster, whether a verdict ends the round - the same primitive-argument shape
     // `run_reviewer` carries this allow for.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_review_agents_concurrently(
         &self,
         st: &Stage,
@@ -2096,7 +2117,6 @@ impl RunCtx<'_> {
     // infra retry ordinal, the step's ordinal, the ensure-on-park worktree, the later-round block,
     // the round's review packet, the step's roster, whether a verdict ends it) - the same
     // primitive-argument shape `run_reviewer` carries this allow for.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_finding_reviewer(
         &self,
         st: &Stage,
@@ -2197,7 +2217,6 @@ impl RunCtx<'_> {
     /// the CALLER's already-computed value, never re-derived here. So is `verdict_follows`, the
     /// spawn's [`SpawnOpts::verdict_follows`]: true for a lens or an adversary whose round ends in
     /// an adjudicator's verdict, false for the adjudicator, which gives it.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_reviewer(
         &self,
         st: &Stage,
@@ -2249,7 +2268,7 @@ impl RunCtx<'_> {
             let id = spawn_retry_id(&st.name, role, attempt, retry);
             // Named by `role`, not `tier`, the same for every lens, nor a role read back out of
             // `id`, which loses what an agent id holds before a `/` or after a `#`.
-            let cache = reviewer_cache(dir, role);
+            let cache = reviewer_cache(self.deps.spawn_markers, dir, role);
             let opts = SpawnOpts {
                 verdict_follows,
                 ..self.reviewer_spawn_opts(
@@ -2613,7 +2632,6 @@ impl RunCtx<'_> {
     // attempt, the ensure-on-park worktree, the step's roster, the review round, its review
     // packet and the choice it is told of) - the same primitive-argument shape
     // `run_reviewer`/`reviewer_spawn_opts` already carry this allow for.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_adjudicator(
         &self,
         st: &Stage,

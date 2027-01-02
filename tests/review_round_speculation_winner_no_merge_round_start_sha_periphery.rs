@@ -79,6 +79,7 @@ fn a_speculation_winner_with_no_merge_reviewed_sha_stays_the_round_start_sha_acr
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,

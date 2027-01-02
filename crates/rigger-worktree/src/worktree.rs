@@ -5001,7 +5001,7 @@ pub struct UncommittedFile {
 /// `status.renames` says, so a rename lists its source and its destination and a copy its
 /// destination alone; then one `git hash-object` over the paths a file stands at, a path
 /// standing for none where the filesystem answers that nothing is there
-/// ([`is_absent`](rigger_agent_host::hooks::is_absent)), whatever its records say. Read fail-closed,
+/// ([`is_absent`](rigger_os::file_absence::is_absent)), whatever its records say. Read fail-closed,
 /// every error naming the tree first: a warning git gives beside its records, since git could
 /// not vouch for the whole tree; a path that is not UTF-8, shown lossily; a symbolic link, whose
 /// target `git hash-object` would hash where `git add` stores the link's own text; and a path
@@ -5044,7 +5044,7 @@ pub fn uncommitted_files(dir: &str, pathspecs: &[&str]) -> Result<Vec<Uncommitte
     for (at, file) in files.iter().enumerate() {
         let path = std::path::Path::new(dir).join(&file.path);
         let found = match std::fs::symlink_metadata(&path) {
-            Err(e) if rigger_agent_host::hooks::is_absent(&e) => continue,
+            Err(e) if rigger_os::file_absence::is_absent(&e) => continue,
             read => metadata_at(&path.to_string_lossy(), read).map_err(|e| unreadable(e.0))?,
         };
         if found.is_some_and(|found| found.file_type().is_symlink()) {
@@ -6660,8 +6660,9 @@ fn finish_git_with_status(
     let answer = match (output, out.status.success()) {
         (GitOutput::Stdout | GitOutput::StdoutOrBoth, true) => out.stdout,
         (GitOutput::Stdout, false) => out.stderr,
-        (GitOutput::StdoutOrBoth, false) => [out.stdout, out.stderr].concat(),
-        (GitOutput::StdoutAndStderr, _) => [out.stdout, out.stderr].concat(),
+        (GitOutput::StdoutOrBoth, false) | (GitOutput::StdoutAndStderr, _) => {
+            [out.stdout, out.stderr].concat()
+        }
     };
     if out.status.success() {
         Ok(answer)
@@ -6743,7 +6744,7 @@ pub fn scratch_root(repo: &str, configured: &str, env_override: Option<&str>) ->
         repo,
         configured,
         env_override,
-        std::env::var_os(crate::driver::replay::CACHE_HOME_ENV),
+        std::env::var_os(rigger_os::home::CACHE_HOME_ENV),
         rigger_os::home_dir(),
     )
 }
@@ -6784,7 +6785,7 @@ pub fn scratch_root_with(
 
 /// Reclaim every entry of `cache_dir` (the `<cache-home>/rigger` directory) that is a
 /// scratch root keyed on a repo which no longer exists: an entry whose name decodes
-/// ([`crate::liveness::decode_marker_filename`]) to an ABSOLUTE path that is absent from
+/// ([`crate::spawn_files::decode_marker_filename`]) to an ABSOLUTE path that is absent from
 /// the filesystem. Everything else is left alone - a root whose repo is present (live or
 /// merely idle), a name that is not an encoded path at all (`test-tmp`, an operator's own
 /// file), a name that decodes to a relative path, and any non-directory. Each root is
@@ -6801,7 +6802,7 @@ pub fn sweep_orphan_scratch_roots(cache_dir: &std::path::Path) -> usize {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(repo) = crate::liveness::decode_marker_filename(name) else {
+        let Some(repo) = crate::spawn_files::decode_marker_filename(name) else {
             continue;
         };
         let repo = std::path::Path::new(&repo);
@@ -6842,7 +6843,7 @@ pub fn scratch_root_path(repo: &str, configured: &str, env_override: Option<&str
         repo,
         configured,
         env_override,
-        std::env::var_os(crate::driver::replay::CACHE_HOME_ENV),
+        std::env::var_os(rigger_os::home::CACHE_HOME_ENV),
         rigger_os::home_dir(),
     )
 }
@@ -6904,16 +6905,16 @@ fn expand_home(path: String, home: Option<&std::ffi::OsStr>) -> String {
 /// The cache-home scratch root for `repo` (spec 89, criterion 2): `<cache-home>/rigger/
 /// <encoded repo>`. `xdg`/`home` are the caller's own `XDG_CACHE_HOME` value and home directory,
 /// taken as plain arguments rather than read from `std::env` internally - mirroring
-/// [`crate::driver::replay::cache_home_from`]'s own shape - so this stays a PURE function a
+/// [`rigger_os::home::cache_home_from`]'s own shape - so this stays a PURE function a
 /// unit test drives directly with explicit values, never by mutating (and so racing
 /// concurrently-running tests over) the real process environment.
 ///
 /// Reuses TWO existing single authorities rather than inventing a THIRD, narrower identity
-/// scheme: [`crate::driver::replay::cache_home_from`] (the exact XDG-then-`<home>/.cache`
+/// scheme: [`rigger_os::home::cache_home_from`] (the exact XDG-then-`<home>/.cache`
 /// resolution spec 77 already established for the agent scratch root) supplies the
-/// cache home, and [`crate::liveness::marker_filename`] (spec 77's own injective,
+/// cache home, and [`crate::spawn_files::marker_filename`] (spec 77's own injective,
 /// filesystem-safe byte-hex encoding, already the run-id/spawn-id authority
-/// [`crate::driver::replay::spawn_scratch_path`] relies on) turns the repo's path into a
+/// [`crate::spawn_files::spawn_scratch_path`] relies on) turns the repo's path into a
 /// directory component - so two repos, however similar their basenames, can never alias
 /// onto the same cache directory. Deliberately NOT `main.rs`'s `project_identity_at`
 /// machinery (the tracked `.rigger/project.id` file, git-remote hashing, a random
@@ -6933,8 +6934,8 @@ pub fn cache_scratch_root_from(
     if repo.is_empty() {
         return None;
     }
-    let cache_home = crate::driver::replay::cache_home_from(xdg, home)?;
-    let encoded = crate::liveness::marker_filename(repo)?;
+    let cache_home = rigger_os::home::cache_home_from(xdg, home)?;
+    let encoded = crate::spawn_files::marker_filename(repo)?;
     Some(cache_home.join("rigger").join(encoded))
 }
 
@@ -7163,8 +7164,8 @@ mod blob_batch_tests {
 mod tests {
     use super::*;
     use crate::eventstore::Event;
-    use crate::liveness::marker_filename;
     use crate::spawn::SpawnEvent;
+    use crate::spawn_files::marker_filename;
     use crate::test_support::assert_concurrent_creates_succeed;
     use crate::test_support::assert_teardown_reaps_what_is_rooted_inside;
     use crate::test_support::commit_at_fixed_date;
@@ -9104,7 +9105,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let live_repo = tempfile::tempdir().unwrap();
         let live_path = live_repo.path().to_str().unwrap().to_string();
-        let enc = |p: &str| crate::liveness::marker_filename(p).unwrap();
+        let enc = |p: &str| crate::spawn_files::marker_filename(p).unwrap();
         let live = cache.path().join(enc(&live_path));
         let gone = cache
             .path()
@@ -9138,13 +9139,13 @@ mod tests {
         let repo_path = repo.path().to_str().unwrap().to_string();
         let rigger_dir = xdg.path().join("rigger");
         let orphan = rigger_dir
-            .join(crate::liveness::marker_filename(&format!("{repo_path}-gone")).unwrap());
+            .join(crate::spawn_files::marker_filename(&format!("{repo_path}-gone")).unwrap());
         std::fs::create_dir_all(orphan.join("rigger-wt-old")).unwrap();
         let xdg_os = Some(xdg.path().as_os_str().to_os_string());
         let root = scratch_root_with(&repo_path, "", None, xdg_os.clone(), None);
         assert_eq!(
             std::path::Path::new(&root),
-            rigger_dir.join(crate::liveness::marker_filename(&repo_path).unwrap())
+            rigger_dir.join(crate::spawn_files::marker_filename(&repo_path).unwrap())
         );
         assert!(std::path::Path::new(&root).is_dir(), "the root is created");
         assert!(

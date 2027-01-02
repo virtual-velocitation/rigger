@@ -53,6 +53,19 @@ pub fn xdg_or_home(
     )
 }
 
+/// The variable that names the user cache home ([`cache_home_from`]'s `xdg`).
+pub const CACHE_HOME_ENV: &str = "XDG_CACHE_HOME";
+
+/// The user cache home: `$XDG_CACHE_HOME` when set and non-empty, else `.cache` under the home
+/// directory, else `None` in a homeless environment ([`xdg_or_home`], the
+/// rule the state home follows too). Takes the `XDG_CACHE_HOME` value and the home directory
+/// ([`home_dir`]) as plain arguments (never reading `std::env` itself) so it is a
+/// pure function a unit test can drive without depending on - or mutating - the real process
+/// environment.
+pub fn cache_home_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    xdg_or_home(xdg, home, &[".cache"])
+}
+
 /// `path` with a leading `/` read as the root of this OS's file system (the `C:` drive's root on
 /// Windows), so a test row's absolute path is absolute on every OS.
 #[cfg(test)]
@@ -109,6 +122,16 @@ mod tests {
         a_relative_xdg_value_and_no_home_is_none: roots(Some("xdg"), None, None);
         an_empty_home_is_no_home: roots(None, Some(""), None);
         no_xdg_value_and_no_home_is_none: roots(None, None, None);
+    }
+
+    /// The cache home is `.cache` under the home when `XDG_CACHE_HOME` is unset (the XDG-then-home
+    /// precedence is [`xdg_or_home`]'s, pinned there).
+    #[test]
+    fn the_cache_home_defaults_to_dot_cache_under_the_home() {
+        assert_eq!(
+            cache_home_from(None, Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/.cache"))
+        );
     }
 
     /// On unix the home is the test process's own `HOME` when it is non-empty, and unknown when it

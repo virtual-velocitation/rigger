@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    cached, classify_gate_failure, contextgraph, deferred_gate_verdict_key, failure, gate,
+    gate_intersects_radius, gate_key, gate_key_attempt, gate_once, git_step, input_digest, json,
+    last_mark, ledger, mark_key, probe_fault_halt, run_gate_with_taxonomy, settle_record,
+    unit_of_gate_key, verified_key, without_halt_markers, worktree, BTreeMap, Error, Event, Gate,
+    GateInputs, GateKey, GateOutcome, GateReply, GateRequest, GateSelection, GateStart,
+    InfraRetries, LiveUnit, Position, Recorded, RecordedVerdict, RunCtx, Stage, VerdictRow,
+    Worktree, META_CACHE_HIT, META_REPLAY_KEY, REVERIFY_INFIX, STATUS_CHECKS_START,
+    STATUS_DOOR_CHECKS_START, TYPE_DEFERRED_GATE_FAILED,
+};
 
 /// The replay-key infix of a verdict the driver records for a `rigger gate <id>` request:
 /// `{unit}/gate-verb:{gate}@{sha}#{n}` ([`gate_verb_key`]). It carries no `/gate:` substring, so
@@ -476,6 +485,7 @@ impl RunCtx<'_> {
             &request.gate,
             self.run_base_env(),
             self.run_branch_env(),
+            self.deps.log,
         )?;
         // The first verb key for this commit no verdict holds yet, claimed in the one lookup.
         let key = (0..)
@@ -559,6 +569,7 @@ impl RunCtx<'_> {
             postmerge_unit_dir.as_deref(),
             self.run_base_env(),
             self.run_branch_env(),
+            self.deps.log,
         )?;
         let changed_at = self.changed_at(st, attempt)?;
         for gid in &st.gates {

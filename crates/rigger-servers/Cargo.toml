@@ -23,7 +23,6 @@ store = [
     "rigger-persistence/store",
     "rigger-graph/store",
     "rigger-os/store",
-    "rigger-agent-host/store",
     "rigger-worktree/store",
     "rigger-grounder/store",
     "rigger-conductor/store",
@@ -35,7 +34,6 @@ core = [
     "rigger-persistence/core",
     "rigger-graph/core",
     "rigger-os/core",
-    "rigger-agent-host/core",
     "rigger-worktree/core",
     "rigger-grounder/core",
     "rigger-conductor/core",
@@ -48,7 +46,6 @@ rigger-domain = { path = "../rigger-domain", default-features = false }
 rigger-persistence = { path = "../rigger-persistence", default-features = false }
 rigger-graph = { path = "../rigger-graph", default-features = false }
 rigger-os = { path = "../rigger-os", default-features = false }
-rigger-agent-host = { path = "../rigger-agent-host", default-features = false }
 rigger-grounder = { path = "../rigger-grounder", default-features = false }
 rigger-conductor = { path = "../rigger-conductor", default-features = false }
 rigger-console = { path = "../rigger-console", default-features = false }

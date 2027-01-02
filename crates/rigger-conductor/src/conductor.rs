@@ -13,7 +13,6 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::budget::{self, BuildBudget};
 use crate::config::{AgentDef, Config, LaterRounds, RegenerateRule, ReviewStep, Stage};
 use crate::config_store;
 use crate::contextgraph::{self, Graph, OpenGraph, RecordFold};
@@ -21,16 +20,50 @@ use crate::contextgraph::{self, Graph, OpenGraph, RecordFold};
 use crate::eventstore::Direction;
 use crate::eventstore::{Appended, Event, EventStore, Position};
 use crate::failure::{self, Signal};
-use crate::gate::{self, Gate};
+use crate::gate::{self, BuildBudget, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
-use crate::hooks;
 use crate::ledger::{
     self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
     STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
 };
-use crate::liveness;
 use crate::playbooks::fnv1a_64;
-use crate::prompt_surface::*;
+use crate::prompt_surface::{
+    ACCOUNT_FILES, ACCOUNT_SHAPE, AUTHOR_ACCOUNT, AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE,
+    CHECK_IN_ACCOUNT, CHECK_IN_ALONE, CHOICE_THIS_ATTEMPT, CLOSING_ACCOUNT, CLOSING_SHAPE,
+    CODE_NEIGHBORHOOD_HEADER, CONFLICT_RESOLUTION, DAG_CHOICE, DAG_CRITIQUE_CONTRACT,
+    DAG_CRITIQUE_OPENER, DAG_FILES_MORE, DAG_FILE_LIST, DAG_LEAVINGS_CUT, DAG_NO_CHOICE,
+    DAG_NO_CRITERION, DAG_NO_NEEDS, DAG_NO_RADIUS, DAG_OVERLAP_COMMON_ROW, DAG_OVERLAP_DISJOINT,
+    DAG_OVERLAP_ELIDED, DAG_OVERLAP_HEADER, DAG_OVERLAP_ONLY_COMMON, DAG_OVERLAP_ORDERED,
+    DAG_OVERLAP_RECOVERY, DAG_OVERLAP_ROW, DAG_OVERLAP_UNKNOWN, DAG_OVERLAP_UNSERIALIZED_HEADER,
+    DAG_PRIOR_REJECT, DAG_REVISED_SINCE_REJECT, DAG_UNCHANGED_SINCE_REJECT, DAG_UNITS_HEADER,
+    DAG_UNIT_ROW, DECISIONS_HEADER, DELTA_NONE, DESIGN_INTENT_HEADER, DOC_ONLY_ROUND,
+    ELISION_NOTE_DEFINITIONS, ELISION_NOTE_DESIGN_INTENT, ELISION_NOTE_RECORDS, EMIT_LIVE,
+    EMIT_PROTOCOL, FILES_ASK, FILES_KNOWN, FILES_SHAPE, FILES_SILENT, FILE_ANSWERED_BEFORE,
+    FILE_ON_RECORD, FINDINGS_HEADER, GATE_EVIDENCE_HEADER, GATE_EVIDENCE_ROW, GRAPH_AROUND_ANY,
+    GRAPH_AROUND_EACH, GRAPH_AROUND_ONE, HOST_MODELS_LEAD, HOST_MODELS_UNKNOWN,
+    HOST_MODEL_NO_EFFORTS, HOST_MODEL_ROW, LATER_ATTEMPT, LATER_ATTEMPT_GATE_CAUSE,
+    LATER_ATTEMPT_REFUSED_CAUSE, LATER_ATTEMPT_REVIEW_CAUSE, LESSONS_HEADER, LOOKUP_LEAD_IN,
+    LOOKUP_VERBS, MISSED_ACCOUNT, MISSED_ANSWERS, MISSED_CLOSING_ACCOUNT, MISSED_HANDOVER,
+    NEXT_PROTOCOL, PACKET_BINARY_ROW, PACKET_COMMITS_ELIDED, PACKET_COMMITS_HEADER,
+    PACKET_COMMITS_ROW, PACKET_ELIDED_HEADER, PACKET_ELIDED_ROW, PACKET_FILES_ELIDED,
+    PACKET_FILES_HEADER, PACKET_FILES_ROW, PACKET_HUNKS_HEADER, PACKET_REQUIRED_UNCHANGED,
+    PACKET_UNREADABLE, PARTS_ASK, PARTS_KNOWN, PATTERN_LABEL, PEERS_POINTER, PLAN_COPY_TEXT,
+    PLAN_CRITERIA_LEAD, PLAN_NO_CRITERIA, PLAN_PAIRING, PLAN_REAL_SPLIT, PLAN_ROLE,
+    PLAN_SPLIT_ID_ECHO, PLAN_UNIT_AGENTS, PLAN_UNIT_PROPOSED, PLAN_UNMATCHED, PRIOR_CONTRADICTION,
+    PRIOR_GATE, PRIOR_HALTED, PRIOR_PARTIAL_WORK, PRIOR_PATTERN, PRIOR_REFUSED,
+    PRIOR_REQUIRED_LEAD, PRIOR_RETRY_HEADER, PRIOR_REVIEW, PRIOR_UNANSWERED, QUESTION_ASK,
+    RECORD_RECOVERY, RED_GATES_CLOSING, RED_GATES_HEADER, REFUSED_RECORD_NOTE,
+    REPLAN_FILES_DO_NOT_LAND, REPLAN_ID_CONTRACT, REPLAN_LEAD, REPLAN_LEAVINGS, REQUIRED_PROTOCOL,
+    REVIEWER_BUILD_CACHE, REVIEWER_DISCIPLINE, REVIEW_ACCOUNT, REVIEW_ACCOUNT_ALL_DONE,
+    REVIEW_ANSWER, REVIEW_ANSWERS, REVIEW_ANSWER_UNTOLD, REVIEW_CLOSING_ACCOUNT,
+    REVIEW_FINDING_LIVE, REVIEW_FINDING_PROTOCOL, REVIEW_PACKET_HEADER, REVIEW_PART, REVIEW_PARTS,
+    REVIEW_PARTS_NONE, ROUND_CHECK_IN, ROUND_FINDINGS_ALL, ROUND_FINDINGS_YOURS, ROUND_LEAD_IN,
+    ROUND_NO_FINDING, ROUND_OUTSIDE_DELTA, ROUND_PATTERN, ROUND_REQUIRED_HEADER,
+    ROUND_REQUIRED_NONE, RUN_NOTES_CLOSING, RUN_NOTES_HEADER, RUN_PLAN, RUN_PLAN_ACCOUNT,
+    RUN_PLAN_NO_ACCOUNT, RUN_PLAN_PIECE, SPEC_LINE, TASK_BLOCK, UPHELD_NOTES, UPHELD_PROTOCOL,
+    WAITED, WAITED_APPROVED, WAITED_CONFLICT, WAITED_LEFT, WAITED_LEFT_NOTHING,
+    WAITED_NOT_APPROVED,
+};
 use crate::run::{accounts, fault_text, landing, Definition};
 use crate::safety;
 use crate::spawn::{
@@ -39,11 +72,14 @@ use crate::spawn::{
     ROLE_ADJUDICATOR, ROLE_ADVERSARY, ROLE_IMPLEMENTER, ROLE_SDET_AUTHOR,
 };
 #[cfg(test)]
+use crate::spawn_files;
+#[cfg(test)]
 use crate::spawn_store;
 use crate::verdict_mac::{VerdictFields, VerdictKey};
 use crate::worktree::{self, CommitLine, FileDiff, Worktree};
 use rigger_domain::code_view::{AdvanceCodeStore, Head};
 use rigger_domain::glob::any_glob_matches;
+use rigger_domain::liveness::SpawnMarkers;
 pub use rigger_domain::review::verdict_approves;
 pub use rigger_domain::review::VERDICT_APPROVE;
 use rigger_domain::review::{
@@ -194,13 +230,7 @@ pub const META_COMMAND_DIGEST: &str = "command_digest";
 /// The replay-key infix of a settle record ([`settle_record`]): `{scope}/gates-settled:{hash}`.
 const GATES_SETTLED_INFIX: &str = "/gates-settled:";
 
-/// The metadata key carrying the CONTRADICTION a compensation fed back (spec 12, unit 4):
-/// the reason a later unit's review proved the integrated unit wrong (the adjudicator's
-/// verdict output), stamped on the same `UnitFailed` event so the re-entered unit's next
-/// attempt is prompted with the specific contradiction rather than blindly restarting, and
-/// so a resumed run recovers the feedback from the log. Rides existing vocabulary as
-/// metadata - no new event type.
-pub const META_CONTRADICTION: &str = "contradiction";
+pub use crate::ledger::META_CONTRADICTION;
 
 /// The metadata key naming a DURABLE compensation-QUEUED mark's target (spec 12, unit 4):
 /// the already-integrated unit a review named for rollback, stamped the MOMENT the trigger
@@ -878,6 +908,7 @@ impl GateInputs {
         postmerge_unit_dir: Option<&str>,
         run_base: &str,
         run_branch: &str,
+        log: &dyn Fn(&str),
     ) -> Result<Self, Error> {
         // Per-unit build cache (Gap 19): a gate running INSIDE a unit's worktree builds over
         // a unit-keyed build cache that is the SIBLING of that worktree, so concurrent
@@ -927,7 +958,7 @@ impl GateInputs {
         // every OTHER shared-cache build holds AND resolve `{build_cache}` to the SAME dir that
         // guard protects (see `shared_build_cache_paths_of`).
         let (build_cache_dir, build_cache_guard) = if target.is_empty() {
-            shared_build_cache_paths_of(cfg, repo)
+            shared_build_cache_paths_of(cfg, repo, log)
         } else {
             (String::new(), String::new())
         };
@@ -1211,7 +1242,6 @@ fn tree_is_dirty(dir: &str) -> bool {
 ///
 /// Refuses, running nothing, an undeclared gate (naming the declared ones), a dirty tree and a tree
 /// with no commit; a failed guard probe is returned as its error.
-#[allow(clippy::too_many_arguments)]
 fn gate_once(
     cfg: &Config,
     runner: &dyn gate::Runner,
@@ -1221,6 +1251,7 @@ fn gate_once(
     gate_id: &str,
     run_base: &str,
     run_branch: &str,
+    log: &dyn Fn(&str),
 ) -> Result<GateVerbRun, Error> {
     let Some(gc) = cfg.workflow.gates.get(gate_id) else {
         let declared: Vec<&str> = cfg.workflow.gates.keys().map(String::as_str).collect();
@@ -1239,7 +1270,7 @@ fn gate_once(
     if commit.is_empty() {
         return Err(Error(format!("gate: {dir} has no commit to gate")));
     }
-    let inputs = GateInputs::resolve(cfg, repo, dir, None, run_base, run_branch)?;
+    let inputs = GateInputs::resolve(cfg, repo, dir, None, run_base, run_branch, log)?;
     let g = Gate {
         id: gate_id.to_string(),
         run: gc.run.clone(),
@@ -1284,6 +1315,7 @@ pub fn run_gate_for_information(
     repo: &str,
     dir: &str,
     gate_id: &str,
+    log: &dyn Fn(&str),
 ) -> Result<GateVerbRun, Error> {
     let (events, _) = crate::run::read::read_current_run(store, STREAM)?;
     let taxonomy = cfg
@@ -1299,6 +1331,7 @@ pub fn run_gate_for_information(
         gate_id,
         &run_base_of(&events),
         "",
+        log,
     )
 }
 
@@ -3016,6 +3049,8 @@ pub struct Deps<'a> {
     /// The host values every spawn of the run carries, filled by the command that built these
     /// deps as [`SpawnHost`]'s doc states, and only read here.
     pub spawn_host: SpawnHost,
+    /// What the files of the run's spawns say: whether one is halted, and how one is named.
+    pub spawn_markers: &'a dyn SpawnMarkers,
     /// The project's code store, asked to advance right after every landed merge; None advances
     /// nothing. The store follows the desk's `HEAD`, which a landing on the item does not move:
     /// the advance takes up a desk `HEAD` that moved meanwhile, and the landing itself reaches
@@ -4071,14 +4106,14 @@ impl RunCtx<'_> {
     /// The definition the run holds now, hashed exactly as a launch of this run hashes it
     /// ([`config_store::definition_hash`] over the directory the config was loaded from, which
     /// for a run `rigger run` drives in a repository is its checkout, the item's tree, folding
-    /// the helper copies that checkout holds), or None where there is no checkout or no on-disk
+    /// the helpers the run's host reads in that checkout), or None where there is no checkout or no on-disk
     /// project to hash, or a file of it cannot be read: a move then re-pins nothing and the next
     /// launch decides on what it reads.
     fn checkout_definition(&self) -> Option<String> {
         if self.deps.repo.is_empty() || self.cfg.dir.is_empty() || self.run_id.is_empty() {
             return None;
         }
-        let helpers = hooks::resolved_helpers(Path::new(&self.deps.repo)).ok()?;
+        let helpers = (self.deps.spawn_host.read_helpers)(Path::new(&self.deps.repo))?;
         config_store::definition_hash(&self.cfg.dir, &helpers).ok()
     }
 
@@ -5415,7 +5450,7 @@ impl RunCtx<'_> {
 
     /// THE HALTED-SPAWN CHECKPOINT's guard (spec 103): whether `named_spawn_id` (the
     /// implementer spawn `run_single_stage`'s recovery commit below would name) is
-    /// genuinely halted right now, per [`liveness::spawn_is_halted`] - requested, carrying
+    /// genuinely halted right now, per [`SpawnMarkers::is_halted`] - requested, carrying
     /// no real result, and no spawn of `unit` still touching a marker inside its own
     /// wall-clock bound. `events` is the log the caller read fresh at stage entry, scoped to
     /// THIS run alone (mirrors `run()`'s own `prior_events` fold and every
@@ -5423,7 +5458,7 @@ impl RunCtx<'_> {
     /// PRIOR run's leftover `SpawnRequested` for a same-named unit (a re-run that reuses a
     /// slug) satisfy this guard for a unit this run has never touched - the same Gap 11
     /// zombie class `crate::run::current_run`'s own doc comment names. Each marker is read
-    /// under the root its request recorded ([`liveness::MarkerRoots`], spec 101), and the
+    /// under the root its request recorded (spec 101), and the
     /// scratch root every other `Worktree::create`/reclaim call site in this file computes is
     /// only the fallback for a request that recorded none.
     fn halted_spawn_checkpoint_permitted(
@@ -5433,7 +5468,7 @@ impl RunCtx<'_> {
         named_spawn_id: &str,
     ) -> Result<bool, Error> {
         let scratch = self.scratch_root();
-        Ok(liveness::spawn_is_halted(
+        Ok(self.deps.spawn_markers.is_halted(
             events,
             &scratch,
             &self.run_id,
@@ -5545,7 +5580,7 @@ impl RunCtx<'_> {
             // THE HALTED-SPAWN CHECKPOINT (spec 103), decided: capturing a dirty tree as
             // this recovery commit is reserved for a GENUINE halt - the named spawn was
             // requested, carries no real result, and no spawn of this unit is still live
-            // (`halted_spawn_checkpoint_permitted`, backed by `liveness::spawn_is_halted`).
+            // (`halted_spawn_checkpoint_permitted`, backed by [`SpawnMarkers::is_halted`]).
             // Otherwise the tree and the branch are left exactly as found: a live reviewer
             // or sibling attempt's in-progress edit, or a spawn that already answered, is
             // never mistaken for abandoned work.
@@ -7332,21 +7367,7 @@ impl RunCtx<'_> {
     /// here closes that gap, reusing the one fence authority rather than a second notion
     /// of liveness.
     fn gc_integrated_branches(&self, rs: &ledger::RunState, events: &[Event]) {
-        self.gc_integrated_branches_logged(rs, events, &mut |line| {
-            rigger_os::whole_line::say(format_args!("{line}"))
-        });
-    }
-
-    /// [`Self::gc_integrated_branches`]'s real body, with its evidence lines routed
-    /// through an injected `log` sink instead of a hardcoded `eprintln!` (strict DI per this
-    /// crate's discipline: no hardcoded I/O a test cannot observe), so a KEPT vs. REMOVED
-    /// fence decision is an assertable fact.
-    fn gc_integrated_branches_logged(
-        &self,
-        rs: &ledger::RunState,
-        events: &[Event],
-        log: &mut dyn FnMut(&str),
-    ) {
+        let log = self.deps.log;
         if self.deps.repo.is_empty() {
             // No repo => no branch or worktree to collect, and no scratch root to resolve.
             return;
@@ -10380,7 +10401,6 @@ const DESIGN_INTENT_BUDGET_BYTES: usize = 24 * 1024;
 /// capping mechanism (the bespoke code-neighborhood cap loop is gone, resolving
 /// arch-u29c-1-code-neighborhood-parallel-cap-writer) and the byte arm is the SAME code every
 /// section's tests exercise.
-#[allow(clippy::too_many_arguments)]
 fn render_capped_section<'a>(
     b: &mut String,
     header: &str,
@@ -10490,7 +10510,6 @@ pub fn recency_by_own_edge<'a>(g: &'a Graph, recency_rel: &str) -> BTreeMap<&'a 
     recency
 }
 
-#[allow(clippy::too_many_arguments)]
 fn write_capped_section<'g>(
     b: &mut String,
     g: &'g Graph,

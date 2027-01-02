@@ -3421,7 +3421,6 @@ mod tests {
     /// reads back `stamped` through `read` (`stamped_why`); a same-criteria resume passing the
     /// DIFFERENT `adopt` values adopts that run, appends no second boundary and keeps `stamped`
     /// (`kept_why`); and a mint with every value empty reads back `bare` (`bare_why`).
-    #[allow(clippy::too_many_arguments)]
     fn assert_stamped_once_at_mint(
         mint: Launch,
         adopt: Launch,

@@ -415,6 +415,15 @@ pub struct Metrics {
     pub unpaired_spawns: u64,
 }
 
+impl Metrics {
+    /// How many spawn requests were folded, a request recorded again counted once: those paired with
+    /// their result and those that are not ([`Metrics::unpaired_spawns`]).
+    pub fn spawns_requested(&self) -> u64 {
+        let paired: u64 = self.spawn_timing.values().map(|timing| timing.count).sum();
+        paired + self.unpaired_spawns
+    }
+}
+
 /// One spawn role's wall-clock duration aggregate (spec 61, SPAWN TIMING): how many recorded
 /// spawns paired a [`TYPE_SPAWN_REQUESTED`] to its [`TYPE_SPAWN_RESULT`] by id under this role,
 /// and their summed duration. The mean is derived on demand ([`SpawnTiming::mean`]), never
@@ -3367,7 +3376,6 @@ mod tests {
         ev(TYPE_UNIT_STATUS, r#"{"id":"b","status":"canary-run"}"#)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn canary_outcome(
         id: &str,
         class: &str,
@@ -3399,7 +3407,6 @@ mod tests {
 
     /// Like [`canary_outcome`] but also carries a `findings_raised` per-tier map (the
     /// FINDINGS VOLUME criterion's field), for the tests that fold that measure.
-    #[allow(clippy::too_many_arguments)]
     fn canary_outcome_with_findings(
         id: &str,
         class: &str,

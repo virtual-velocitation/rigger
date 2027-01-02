@@ -1,5 +1,14 @@
 use super::onto::{reset_onto, ONTO};
-use super::*;
+use super::{
+    acquire_step_lock, archive_beside, archive_kept_out, canonical_or_spelled, clone_stamp,
+    conductor, config_store, contextgraph, dir_size_bytes, fold_loss_clause,
+    footprint_reclaim_lines, human_size, item_landed, joined_with_archive, judges_items_of, ledger,
+    marker_root, migrate_identity_at, open_graph, open_sqlite_store, over_the_run_store_at,
+    reclaim_dead_footprint, reclaim_shared_build_cache, registry_store_identity, relaunch,
+    require_store_dir, runscope, stderr_line, store_fence, Archive, BuildCacheReclaim, Direction,
+    Event, EventStore, ExpectedRevision, HeldLock, IfMoved, Path, PathBuf, Projector, PruneStats,
+    RecordFold, Res, RunState, Site, StoreLocation, StoreSelection, RIGGER_DIR, STEP_BUSY_TOKEN,
+};
 use rigger::operator_lines::{self, ONTO_USAGE};
 use rigger_os::host::clone_is_gone;
 use runscope::{superseded_edge_boundary, superseded_graph_nodes};
@@ -1702,6 +1711,7 @@ fn name_unnamed_item_dirs(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{metrics, spawn, store_identity, Namespaced};
     use super::*;
     use crate::test_support::ev;
     use crate::test_support::RecordsRead;

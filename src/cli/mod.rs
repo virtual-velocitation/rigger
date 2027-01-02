@@ -1,4 +1,4 @@
-use crate::*;
+use crate::{gitsemver, SUBCOMMANDS};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -3918,6 +3918,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
             criteria,
             log: &stderr_line,
             check_emit: &rigger::contextgraph::check_emit,
+            spawn_markers: &rigger::liveness::SpawnFiles,
             spawn_host,
             code_store: None,
             context: None,
@@ -6408,7 +6409,7 @@ fn read_docs_overlay(root: &Path) -> Result<DocsOverlay, Box<dyn std::error::Err
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DocsOverlay::default()),
         Err(e) => return Err(setup_read_error(&path, e)),
     };
-    serde_yaml::from_str(&raw)
+    yaml_serde::from_str(&raw)
         .map_err(|e| format!("{} is not a valid docs overlay: {e}", path.display()).into())
 }
 
@@ -7616,6 +7617,13 @@ mod tests {
         spec_meeting_skill_references_only_real_subcommands:
             assert_skills_reference_only_real_subcommands(&[
             ("spec-meeting", &["critique", "emit", "run"]),
+        ]);
+        /// The same pin: every bare `rigger <cmd>` `rigger-read-the-whole-tree` teaches - `rigger
+        /// emit` and `rigger owed` - names a REAL entry in [`SUBCOMMANDS`] and is literally in its
+        /// render.
+        read_the_whole_tree_skill_references_only_real_subcommands:
+            assert_skills_reference_only_real_subcommands(&[
+            ("rigger-read-the-whole-tree", &["emit", "owed"]),
         ]);
     }
 
@@ -13750,7 +13758,7 @@ mod tests {
     /// width follows the build slot count.
     #[test]
     fn defaults_max_parallel_units_is_unset_when_the_key_is_absent() {
-        let wf: config::Workflow = serde_yaml::from_str("stages: {}\ngates: {}\n")
+        let wf: config::Workflow = yaml_serde::from_str("stages: {}\ngates: {}\n")
             .expect("a workflow with no defaults: block must still parse");
         assert_eq!(
             wf.defaults.max_parallel_units, 0,

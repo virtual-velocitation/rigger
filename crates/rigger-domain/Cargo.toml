@@ -23,7 +23,7 @@ regex = "1"
 rustc-hash = "2"
 serde_json = "1"
 serde_path_to_error = "0.1"
-serde_yaml = "0.9"
+yaml_serde = "0.10"
 thiserror = "2"
 
 # `Event::mint`'s store arm draws a fresh event id from `uuid` (the recorded clock-and-entropy

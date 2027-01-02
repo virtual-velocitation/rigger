@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    canary, canary_store, cli, clone_stamp, conductor, config_store, contextgraph, fmt_duration,
+    format_canary_stats, instruction_layer_root, metrics, migrate_identity_at, playbooks,
+    read_model_drift, resolve_store, session_containment, spawn, store_to_write_in,
+    store_to_write_with, version_line, Direction, EventStore, IfMoved, Namespaced, Path, Res, Site,
+};
 
 /// Render one corpus item's completion for `rigger canary`'s live per-item progress (spec
 /// 61, PROGRESS): the item id, whether the adjudicator's verdict matched the expectation,
@@ -51,7 +56,7 @@ struct CanaryArgs {
 fn parse_canary_args(args: &[String]) -> Result<CanaryArgs, Box<dyn std::error::Error>> {
     let mut corpus_dir = "canaries".to_string();
     let mut if_model_changed = false;
-    let mut jobs = canary_store::default_jobs();
+    let mut jobs = canary_store::default_jobs(rigger::parallel::default_workers());
     let mut model_pins: canary_store::ModelPins = canary_store::ModelPins::new();
     let mut i = 0;
     while i < args.len() {
@@ -341,7 +346,7 @@ mod tests {
         );
         assert_eq!(
             a.jobs,
-            canary_store::default_jobs(),
+            canary_store::default_jobs(rigger::parallel::default_workers()),
             "an unflagged run uses the production default jobs budget"
         );
     }

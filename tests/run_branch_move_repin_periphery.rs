@@ -24,6 +24,7 @@ use rigger::gate::ExecRunner;
 use rigger::run::workflow::workflows_of;
 use rigger::run::{Definition, RunStart};
 use rigger::wave::recorded_workflow;
+use rigger_domain::agent::{HelperCopy, SpawnHost};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -139,6 +140,43 @@ impl AgentDriver for PlanCommitDriver {
             output: format!("{} ok", a.id),
             ..Default::default()
         })
+    }
+}
+
+/// A host of the test's own, its one helper in a directory no shipped host keeps them in: none where
+/// the copy there does not read.
+fn helpers_of_the_double(root: &Path) -> Option<Vec<HelperCopy>> {
+    let text = std::fs::read_to_string(root.join("doubles-own/helper.md")).ok()?;
+    let copy = HelperCopy {
+        name: "helper.md".into(),
+        text,
+        present: true,
+    };
+    (copy.text != UNREADABLE).then_some(vec![copy])
+}
+
+/// The helper copy [`helpers_of_the_double`] cannot read.
+const UNREADABLE: &str = "no helper\n";
+
+/// Each unit's implementer writes `text` to `file` in its tree; every review approves.
+struct LandingDriver {
+    file: &'static str,
+    text: &'static str,
+}
+
+impl AgentDriver for LandingDriver {
+    fn spawn(
+        &self,
+        _a: &AgentDef,
+        _prompt: &str,
+        opts: &SpawnOpts,
+        _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        if opts.id.contains("/implementer#") {
+            write_files(Path::new(&opts.dir), &[(self.file, self.text)]);
+            return Ok(AgentResult::default());
+        }
+        Ok(review_or_adjudicate(opts))
     }
 }
 
@@ -308,6 +346,7 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
             criteria: Vec::new(),
             log: &log,
             check_emit: &rigger::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -409,6 +448,7 @@ fn a_run_that_lands_a_changed_workflow_reads_it_after_the_one_it_started_with() 
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &rigger::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -426,5 +466,86 @@ fn a_run_that_lands_a_changed_workflow_reads_it_after_the_one_it_started_with() 
         assert_ne!(landed, hash, "{case}: the definition moved");
         let pin = rigger::run::effective_definition(&events);
         assert_eq!(pin, landed, "{case}: the pin");
+    }
+}
+
+/// GIVEN a run whose host keeps its helpers in a directory of its own, WHEN a landing changes a file,
+/// THEN a change of the host's own helper re-pins the run, one of another host's directory does not,
+/// and a helper the host can no longer read leaves the pin and the run goes on.
+#[test]
+fn a_landing_re_pins_the_run_to_the_helpers_its_own_host_reads() {
+    for (case, file, text, re_pins) in [
+        (
+            "the host's own helper",
+            "doubles-own/helper.md",
+            "changed\n",
+            true,
+        ),
+        (
+            "another host's helper",
+            ".claude/agents/lookup.md",
+            "changed\n",
+            false,
+        ),
+        (
+            "a helper that no longer reads",
+            "doubles-own/helper.md",
+            UNREADABLE,
+            false,
+        ),
+    ] {
+        let dir = temp_git_project_with_commit();
+        let repo = dir.path();
+        write_files(
+            repo,
+            &[
+                (".rigger/workflow.yml", "# the definition the run pins\n"),
+                (
+                    ".rigger/agents/worker.md",
+                    "---\nid: worker\n---\nDo the unit.\n",
+                ),
+                ("doubles-own/helper.md", "as it was\n"),
+            ],
+        );
+        git_commit_all(repo, "the definition");
+        let held = || {
+            let helpers = helpers_of_the_double(repo).unwrap();
+            rigger::config_store::definition_hash(repo.to_str().unwrap(), &helpers).unwrap()
+        };
+        let started = held();
+        let store = Store::open(":memory:").unwrap();
+        rigger::run_store::ensure_started_pinned(&store, &[], started.as_str(), false, "", "", "")
+            .unwrap();
+        let driver = LandingDriver { file, text };
+        let deps = Deps {
+            store: &store,
+            driver: &driver,
+            gates: &ExecRunner,
+            run_branch: common::fixtures::branch_of(repo.to_str().unwrap()),
+            repo: repo.to_str().unwrap().to_string(),
+            grounder: None,
+            graph: None,
+            criteria: Vec::new(),
+            log: &|_| {},
+            check_emit: &rigger::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
+            spawn_host: SpawnHost {
+                read_helpers: helpers_of_the_double,
+                ..test_spawn_host()
+            },
+            code_store: None,
+            context: None,
+        };
+        let agents = ["worker", "lens", "judge"];
+        let cfg = config(repo, repo, &agents, "exit 0", vec![unit("unit-a", &[])]);
+        run(&cfg, &deps).unwrap();
+
+        let landed = std::fs::read_to_string(repo.join(file)).unwrap();
+        assert_eq!(landed, text, "{case}: the unit landed");
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let pin = rigger::run::effective_definition(&events);
+        let expected = if re_pins { held() } else { started.clone() };
+        assert_eq!(pin, expected, "{case}");
+        assert_eq!(pin != started, re_pins, "{case}");
     }
 }

@@ -29,6 +29,7 @@
 //!     on every path, is refused with `405`. The conductor stays the sole mutation
 //!     authority - control goes through the CLI, never the dash.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -43,6 +44,7 @@ use rigger_os::whole_line;
 use rigger_os::xml_text::xml_text;
 use serde::Serialize;
 
+use crate::console::brief::{brief, Brief};
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
@@ -79,23 +81,24 @@ use crate::matters::Matter;
 use crate::progress::{self, AgentActivity};
 use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
 use crate::{blocker, ledger, metrics, run, spawn};
-use rigger_agent_host::liveness;
-use rigger_agent_host::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::code_graph::LANG_ATTR;
 use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
-use rigger_domain::config::Workflow;
+use rigger_domain::config::{Stage, Workflow};
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
+use rigger_domain::liveness;
 use rigger_domain::messages::{self, Closed, Page, Sought, Spoken, Stands};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
 use rigger_domain::review::{Answered, Entry, EntryOf, Meeting, MeetingShown};
-use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::accounts::stages_of;
+use rigger_domain::run::list::{plan_proposed, runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_domain::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_grounder::lookup::Parts;
 /// The handle a child's process tree is ended through, re-exported from `rigger-os` under its
@@ -135,6 +138,7 @@ const RUN_ROUTE: &str = "/api/console/run";
 const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
 const RUN_STORY_ROUTE: &str = "/api/console/run/story";
 const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
+const RUN_BRIEF_ROUTE: &str = "/api/console/run/brief";
 
 /// The routes that answer about the project, a saved copy of whose understanding holds what they answer
 /// as [`understanding_file`] says.
@@ -962,7 +966,7 @@ pub fn dash_status(
 ///   (an absent marker degrades to `agent_live: false`, the same safe-to-check-again-next-poll
 ///   default the registry's own absent-directory read already uses).
 /// - `agent_live`: whether the SAME liveness authority `rigger status` presents - a per-spawn
-///   `agent-live` marker ([`rigger_agent_host::liveness::any_marker_fresh`]) - shows a fresh signal right now,
+///   `agent-live` marker ([`rigger_os::spawn_files::any_marker_fresh`]) - shows a fresh signal right now,
 ///   for the launching project OR (spec 62 criterion 5 round 2) ANY other currently- or
 ///   formerly-registered project the watcher has ever seen (`watch_and_self_reap_on_idle`'s own
 ///   doc comment covers the per-project derivation and its `known_roots` durability). `true`
@@ -1171,6 +1175,10 @@ pub struct StateView {
     /// landed ([`Release::to_land`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_ready: Option<ledger::ReleaseReady>,
+    /// The lines `rigger status` prints of that handoff ([`ledger::ReleaseReady::lines`]), which the
+    /// Briefing draws as they are (spec 323): empty, and absent from the wire, where there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub release_lines: Vec<String>,
 }
 
 /// The ledger projection, flattened for the wire.
@@ -1605,16 +1613,21 @@ pub struct WorkflowView {
 impl WorkflowView {
     /// `workflow`, the stage that fans out being the one the conductor expands into pieces.
     pub fn of(workflow: &Workflow) -> Self {
-        let template = first_stage_named(&workflow.stages, is_fan_out_template);
-        let stages = (workflow.stages.iter())
-            .map(|(name, stage)| DeclaredStage {
-                name: name.clone(),
-                needs: stage.needs.clone(),
-                fans_out: template.as_ref() == Some(name),
-            })
-            .collect();
-        WorkflowView { stages }
+        WorkflowView {
+            stages: declared(&workflow.stages),
+        }
     }
+}
+
+/// The stages of a workflow, `stages` by name, as a run is drawn in them, in the order of their names.
+fn declared(stages: &BTreeMap<String, Stage>) -> Vec<DeclaredStage> {
+    let template = first_stage_named(stages, is_fan_out_template);
+    let declared = stages.iter().map(|(name, stage)| DeclaredStage {
+        name: name.clone(),
+        needs: stage.needs.clone(),
+        fans_out: template.as_ref() == Some(name),
+    });
+    declared.collect()
 }
 
 /// The `/api/console/run` body (spec 301), the heading of an open run: whether it is its
@@ -1775,6 +1788,50 @@ impl FeedView {
             lines: lines.collect(),
             more,
         }
+    }
+}
+
+/// The `/api/console/run/brief` body (spec 323): where an open run stands, in the workflow it last
+/// recorded, and what came of it ([`brief`]), beside whether it is its clone's latest run and what stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct BriefView {
+    pub latest: bool,
+    pub archive: Archive,
+    /// What stands of its plan, as its account says ([`AccountView::plan`]). Unless it is recorded the
+    /// brief does not say that the run is done nor how many of its pieces landed.
+    pub plan: Plan,
+    /// Whether the run is no clone's current one, a later run having taken its place or its clone being
+    /// gone, so that nothing moves it; not said of one that is done.
+    pub no_clones_current: bool,
+    #[serde(flatten)]
+    pub brief: Brief,
+}
+
+impl BriefView {
+    /// The brief of `run`, `configured_max_retries` being as [`serve_on`] takes it.
+    pub fn of(run: &OpenedRun, configured_max_retries: u32) -> Result<Self, String> {
+        let stages = stages_of(&run.events).as_ref().map(declared);
+        let mut events = Cow::Borrowed(&run.events);
+        if let Some(proposed) = plan_proposed(&run.events) {
+            events.to_mut().insert(1, proposed);
+        }
+        let brief = brief(&events, configured_max_retries, stages);
+        let mut brief = brief.map_err(|e| e.to_string())?;
+        let plan = account(run).plan;
+        if plan != Plan::Recorded {
+            brief = brief.without_its_plan();
+        }
+        let no_clones_current = !run.latest && !brief.is_done();
+        Ok(BriefView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            plan,
+            no_clones_current,
+            brief: match no_clones_current {
+                true => brief.with_nothing_to_come(),
+                false => brief,
+            },
+        })
     }
 }
 
@@ -2392,7 +2449,6 @@ impl PartRecordView {
 /// ready-to-release handoff names (spec 38, criterion 3), threaded from the serving command, with
 /// the pieces waiting for a question, which read as waiting on it, and those that went on with
 /// its answer, which read as answered (spec 202).
-#[allow(clippy::too_many_arguments)]
 pub fn build_state(
     events: &[Event],
     graph: &Graph,
@@ -2492,6 +2548,11 @@ pub fn build_state(
     // running agents) - a thin adapter, no re-derivation.
     let tree = build_run_tree(events, &run, &raw_blockers, &activity)?;
 
+    let release_lines = release_ready
+        .as_ref()
+        .map(ledger::ReleaseReady::lines)
+        .unwrap_or_default();
+
     Ok(StateView {
         generated_at: now_unix(),
         position: events.iter().map(|e| e.position).max().unwrap_or(0),
@@ -2513,6 +2574,7 @@ pub fn build_state(
         },
         tree,
         release_ready,
+        release_lines,
     })
 }
 
@@ -3861,7 +3923,8 @@ fn is_console_event(e: &Event) -> bool {
 /// terminal, by which it says whose the question is (spec 241), and a decision's `nanos`, those past its
 /// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
 /// handing over as `rigger status` does. The verdict of a gate at the run's end
-/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312).
+/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312), and so does
+/// the mark of a piece that ended unmerged, which names its attempt in that key alone (spec 323).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
@@ -3907,8 +3970,12 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         wire["nanos"] = serde_json::json!(since.map_or(0, |since| since.subsec_nanos()));
     }
     let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
-    let is_verdict = e.type_ == crate::contextgraph::TYPE_GATE_VERDICT;
-    if let Some(key) = key.filter(|key| is_verdict && ledger::deferred_gate_of(key).is_some()) {
+    let is_read_by_it = |key: &&String| match e.type_.as_str() {
+        crate::contextgraph::TYPE_GATE_VERDICT => ledger::deferred_gate_of(key).is_some(),
+        ledger::TYPE_UNIT_STATUS => wire["data"]["status"] == ledger::STATUS_ENDED_UNMERGED,
+        _ => false,
+    };
+    if let Some(key) = key.filter(is_read_by_it) {
         wire["replay_key"] = serde_json::json!(key);
     }
     wire
@@ -4110,6 +4177,7 @@ fn saved_run(
     id: &str,
     project: &str,
     saved: SystemTime,
+    configured_max_retries: u32,
 ) -> Result<String, String> {
     if let Archive::Unreadable { reason } = run.may_hold_more() {
         return Err(reason.clone());
@@ -4122,6 +4190,7 @@ fn saved_run(
         RUN_ACCOUNT_ROUTE: AccountView::of(&run),
         RUN_STORY_ROUTE: RunStoryView::of(&run),
         RUN_FEED_ROUTE: FeedView::whole(&run),
+        RUN_BRIEF_ROUTE: BriefView::of(&run, configured_max_retries)?,
     });
     Ok(saved_copy(Some(id), project, saved, answers))
 }
@@ -4433,7 +4502,6 @@ impl Response {
 
     fn reason(&self) -> &'static str {
         match self.status {
-            200 => "OK",
             400 => "Bad Request",
             403 => "Forbidden",
             404 => "Not Found",
@@ -4477,7 +4545,6 @@ impl Response {
 /// `run_branch`/`base` name the release target for the ready-to-release handoff (spec 38,
 /// criterion 3) the `/api/state` body carries on a done run, which says nothing of questions here:
 /// the server answers them beside its events ([`DashInputs`]).
-#[allow(clippy::too_many_arguments)]
 pub fn route(
     method: &str,
     target: &str,
@@ -4679,7 +4746,6 @@ fn count_withheld(withheld: &Graph, held: impl FnOnce() -> Vec<String>) -> usize
 /// the overview reports, and that describes `graph_label`, which the run snapshot states and each
 /// graph view states with its own count. `root` is the project's folder the events were read at, ""
 /// where that is not known.
-#[allow(clippy::too_many_arguments)]
 fn route_hiding(
     method: &str,
     target: &str,
@@ -5030,9 +5096,10 @@ fn run_file(
     target: &str,
     run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
     project: &str,
+    configured_max_retries: u32,
 ) -> Response {
     of_run(target, run_provider, |id, run| {
-        match saved_run(run, id, project, SystemTime::now()) {
+        match saved_run(run, id, project, SystemTime::now(), configured_max_retries) {
             Ok(file) => Response::rendered(200, HTML_CONTENT_TYPE, file),
             Err(e) => Response::store_unread(&e),
         }
@@ -5287,7 +5354,6 @@ fn report_error(
 /// `/api/state`, and any later one acting on it - calls it over the root and the run events of its
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
-#[allow(clippy::too_many_arguments)]
 pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, V, I, C, B>(
     listener: TcpListener,
     provider: F,
@@ -5549,7 +5615,6 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
-#[allow(clippy::too_many_arguments)]
 fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, I, C, B>(
     request: Request,
     provider: &Arc<F>,
@@ -5654,7 +5719,12 @@ where
             let run_provider = Arc::clone(run_provider);
             let (target, project) = (target.clone(), project.to_string());
             answer_apart(stream, move || {
-                run_file(&target, run_provider.as_ref(), &project)
+                run_file(
+                    &target,
+                    run_provider.as_ref(),
+                    &project,
+                    configured_max_retries,
+                )
             });
             return Ok(());
         }
@@ -5796,6 +5866,10 @@ where
                 let text = query_param(&target, "text").map(percent_decode);
                 about_run(&target, run_provider, |run| {
                     FeedView::of(run, after, &text.unwrap_or_default())
+                })
+            } else if method == "GET" && path == RUN_BRIEF_ROUTE {
+                of_run(&target, run_provider, |_, run| {
+                    Response::listed(BriefView::of(&run, configured_max_retries))
                 })
             } else if method == "GET" && path == "/api/console/run/feed/words" {
                 let at = query_param(&target, "at").and_then(|v| v.parse().ok());
@@ -7249,9 +7323,11 @@ mod tests {
 
     /// `console_event_wire` carries the replay key of an end-of-run gate's verdict (spec 312), which
     /// rigger-console-wasm's `WireEvent` restores so the page's fold knows the pass a run is done by, and of
-    /// no other record.
+    /// the mark of a piece that ended unmerged (spec 323), by which it knows the attempt that did, and of no
+    /// other record.
     #[test]
-    fn console_event_wire_carries_the_replay_key_of_an_end_of_run_gates_verdict_alone() {
+    fn console_event_wire_carries_the_replay_key_of_the_two_records_the_page_reads_by_it() {
+        use crate::test_support::unit_status;
         let verdict = || ev(crate::contextgraph::TYPE_GATE_VERDICT, r#"{"gate":"late"}"#);
         let landed = || ev("UnitIntegrated", r#"{"id":"u"}"#);
         let of_the_end = "deferred/gate:late~reverify1";
@@ -7259,6 +7335,18 @@ mod tests {
             ("at the run's end", verdict(), of_the_end, Some(of_the_end)),
             ("of a piece", verdict(), "u/gate:late#0", None),
             ("no verdict", landed(), of_the_end, None),
+            (
+                "ended unmerged",
+                unit_status("u", ledger::STATUS_ENDED_UNMERGED),
+                "u/ended-unmerged#1",
+                Some("u/ended-unmerged#1"),
+            ),
+            (
+                "another status",
+                unit_status("u", "verified"),
+                "u/verified#1",
+                None,
+            ),
         ] {
             let e = e.with_meta(crate::eventstore::META_REPLAY_KEY, key);
             let v = console_event_wire(&e, "");

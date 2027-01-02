@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    fault_text, fill, gate, ledger, spawn, store_fault, strip_failure_marker, unit_status_marks,
+    worktree, Error, Event, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER, EMIT_REFUSED_MARKER,
+    INTERRUPTED_MARKER, META_SPAWN, PARKED_MARKER, REFUSED_RECORD_NOTE, STORE_FAULT_MARKER, STREAM,
+};
 
 /// Whether `e` is a driver PARK signal (see [`parked_spawn`]) rather than a real spawn
 /// failure. Robust to the conductor's own `format!("... {}", e.0)` wrapping at the
@@ -613,7 +617,7 @@ pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
 pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
 pub(super) const CAUSE_INFRA_REVIEW: &str = "infra:review";
 pub(super) const CAUSE_INFRA_HANDOVER: &str = "infra:handover";
-pub(super) const CAUSE_GIT_REFUSED: &str = "git-refused";
+pub(super) const CAUSE_GIT_REFUSED: &str = ledger::CAUSE_GIT_REFUSED;
 pub(super) const CAUSE_UNANSWERED: &str = "unanswered";
 
 /// The most characters of a missed hand-over's last line its evidence records.
@@ -653,5 +657,5 @@ pub(super) fn gate_failure_cause(evidence: &[String]) -> String {
         .and_then(|e| e.split_once(": "))
         .map(|(name, _)| name)
         .unwrap_or("unknown");
-    format!("gate:{name}")
+    format!("{}{name}", ledger::CAUSE_GATE_PREFIX)
 }

@@ -1474,10 +1474,11 @@ private view, not the machine singleton.
 
 The page the dashboard serves, at `/`, `/index.html` and `/console` alike, is the console (the
 Mission Control addendum). It took the place of an older page, and shows none of these that the
-older page showed: the release-ready line with the commands that land the run, the pending and ready
-frontier, a halt, uncovered criteria, review outcomes, the gate heatmap, the tree of units and
-the drawn map of the graph. `rigger status` prints the release-ready line with those commands (a
-push and a pull request, or a switch and a merge where the repository has no remote), the current
+older page showed: the pending and ready frontier, a halt, uncovered criteria, review outcomes, the
+gate heatmap, the tree of units and the drawn map of the graph. Its Briefing hands the clone's
+current run over: the commands and the caution of the "ready to merge" matter, else the release-ready
+lines as `rigger status` prints them, with the commands that land the run (a push and a pull request,
+or a switch and a merge where the repository has no remote). `rigger status` also prints the current
 blockers and what needs a person. The routes the older page read (`/api/state`, `/api/events`,
 `/api/graph` and `/api/instances`) still answer.
 
@@ -1556,14 +1557,16 @@ structurally.
 ## 10. Repo layout & `cargo install` usage  **[AS-BUILT]**
 
 A Cargo workspace whose crates sit in Clean Architecture rings, innermost first; a crate
-depends only on crates in its own ring or an inner one, pinned by `tests/boundary_audit.rs`.
+depends only on crates in its own ring or an inner one, pinned by `deny.toml`, save the edges it marks as owed for
+removal.
 
 - Ring 1, entities and interfaces: `rigger-domain` holds the entities, the use-case rules and the
   interfaces, and knows no file, process, network, clock, store or agent host.
 - Ring 2, application: `rigger-conductor` is the conductor use case that walks the stage DAG,
   runs each stage's agent and gates and emits the event stream.
 - Ring 3, adapters: `rigger-persistence` (the event stores), `rigger-graph` (the
-  context-graph projector), `rigger-os` (process spawn, the reaper and the build budget),
+  context-graph projector), `rigger-os` (process spawn, the reaper, the build budget and the
+  files of a spawn),
   `rigger-worktree` (per-unit worktrees and landing), `rigger-gates` (the gate
   runner), `rigger-agent-host` (the agent hosts), `rigger-grounder` (the grounders and the source
   ingest) and `rigger-config` (the operator's `.rigger/` tree) implement the interfaces.

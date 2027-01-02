@@ -3,7 +3,7 @@
 //! said and decided about its piece's files (spec 225), as a command prints them and as the tools of `rigger mcp` answer them
 //! ([`ThisSession`]).
 
-use super::*;
+use super::{listen, say, IfMoved};
 use rigger::claude_typed::TypedInSession;
 use rigger::listening::Asked;
 use rigger::messages::{ClockTime, Saying, Talk};

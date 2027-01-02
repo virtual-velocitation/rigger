@@ -40,11 +40,12 @@ const FILE: &str = "/api/console/run/file";
 const UNDERSTANDING: &str = "/api/console/understanding/file";
 
 /// The routes whose answers about the run the file holds.
-const ANSWERS: [&str; 4] = [
+const ANSWERS: [&str; 5] = [
     "/api/console/run",
     "/api/console/run/account",
     "/api/console/run/story",
     "/api/console/run/feed",
+    "/api/console/run/brief",
 ];
 
 /// A run's id that must be encoded to stand in a request, and as one names it there.
@@ -74,6 +75,12 @@ fn the_built_dash_makes_each_run_into_one_file() {
         &[
             ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
             ("DagRecorded", r#"{"units":["u1"]}"#),
+            ("UnitStarted", r#"{"id":"u1"}"#),
+            // It names no bound on its attempts, so each answer tells the one the dash is given.
+            (
+                "UnitFailed",
+                r#"{"id":"u1","attempts":1,"attempt":0,"cause":"reject"}"#,
+            ),
             ("RunStarted", r#"{"run":"r2","spec":"specs/2-b.md"}"#),
         ],
     );
@@ -252,7 +259,7 @@ fn a_run(archive: Archive, latest: bool) -> OpenedRun {
 }
 
 /// OPENED WITH NOTHING THERE TO ANSWER IT, whatever zone it is read in and however much later, a
-/// saved run shows as its page did: its heading, its account, its story and every line of its feed
+/// saved run shows as its page did: its heading, its brief, its account, its story and every line of its feed
 /// with its whole words, as text; over every view stands what the copy is, when it was saved, what
 /// it holds and that nobody checked it; and nothing is asked of a server.
 #[test]
@@ -272,9 +279,10 @@ fn a_saved_run_opens_with_nothing_to_ask() {
         const absent = "The archive of earlier runs' checks, holds and plans (episodes.db, beside the event log) is not there, so this shows what the log holds.";
         same([el("open").hidden, el("lists").hidden], [false, true], "the run is open");
         same(texts(el("openHeading")), ["specs/1-a.md", "Started " + when, "1 of 1 landed", absent], "its heading");
-        same(texts(el("openAccount")), ["From the facts on record: no closing account was written.", absent,
-          "What was asked", "specs/1-a.md", "What came of it", "Piece", "Where it stood last", "When",
+        same(texts(el("openAccount")), [absent, "What was asked", "specs/1-a.md", "What came of it", "Piece", "Where it stood last", "When",
           "u1", "landed", when], "its account");
+        same(el("runBrief").kids.map(function(block){{ return block.getAttribute("data-part"); }}),
+          ["headline", "archive", "figures", "summary", "accounts", "landed", "decisions", "next", "footer"], "its brief");
         same(texts(el("openStory")), ["The story", absent, when, "The plan: u1", when, "u1 started",
           when, "u1 landed"], "its story");
         const row = function(line){{ return [[when]].concat(line.map(function(cell){{ return [cell]; }})); }};
@@ -283,7 +291,7 @@ fn a_saved_run_opens_with_nothing_to_ask() {
         same([note("feedArchive"), note("feedNarrow"), el("feedText").hidden, el("feedMore").hidden, note("feedNone")],
           [absent, "Narrowing the feed needs the dashboard.", true, true, null], "around the feed");
         same([el("openBack").hidden, el("openToday").hidden], [true, true], "no way to a list it does not hold");
-        const over = "A saved copy of a run of {PROJECT}, saved " + told({saved}) + ". It holds the run's account, its story and its feed with the whole words of every line. Nobody has checked this for secrets.";
+        const over = "A saved copy of a run of {PROJECT}, saved " + told({saved}) + ". It holds the run's brief, its account, its story and its feed with the whole words of every line. Nobody has checked this for secrets.";
         for (const view of ["fleet", "theater", "agents", "room", "messages", "map", "plan", "brief"]) {{
           tab(view); await settle();
           same([said.hidden, said.textContent], [false, over], "over " + view);
@@ -506,7 +514,7 @@ fn a_browser_that_cannot_decompress_a_copy_says_so_in_place_of_its_views() {
     // what is said of the address's view and of its moment)
     let run_says = [
         "a run",
-        "It holds the run's account, its story and its feed with the whole words of every line.",
+        "It holds the run's brief, its account, its story and its feed with the whole words of every line.",
     ];
     let all_says = [
         "the understanding",
@@ -861,7 +869,7 @@ fn told(id: &str, size: &str) -> Value {
     told_of(
         &format!("the run {id}"),
         size,
-        "It holds the run's account, its story and its feed with the whole words of every line.",
+        "It holds the run's brief, its account, its story and its feed with the whole words of every line.",
     )
 }
 

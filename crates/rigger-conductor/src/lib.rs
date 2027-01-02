@@ -2,7 +2,7 @@
 //! that walks the stage DAG, runs each stage's agent through the `AgentDriver` interface and its gates
 //! through the gate runner, advances units under the safety rails and emits the event stream the
 //! ledger and the context graph project from. It still names several adapters directly (each
-//! edge recorded in tests/boundary_audit.rs EDGE_ALLOWLIST); the root `rigger` crate re-exports
+//! edge marked in deny.toml as owed for removal); the root `rigger` crate re-exports
 //! it under its historical `rigger::conductor` path.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -23,6 +23,9 @@ pub mod conductor;
 pub mod held;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod hold_controller;
+/// A map over a slice on several threads, its results in the slice's order.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod parallel;
 /// The conductor's and the canary's prompt texts (spec 121): the protocols, the retry and
 /// review-round blocks, the grounding sections and the plan-critique and canary prompts, each one
 /// const whose doc comment opens with its class.
@@ -39,10 +42,6 @@ pub mod verdict_mac;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_agent_host::driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::hooks;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::liveness;
-#[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_config::config;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_config::config_store;
@@ -53,11 +52,9 @@ use rigger_domain::{
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_domain::{spec, test_cases};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_gates::gate;
-#[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_grounder::{grounder, ingest};
-#[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_os::{budget, parallel};
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+use rigger_os::spawn_files;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::run_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -81,6 +78,13 @@ mod eventstore {
     #[cfg(test)]
     pub(crate) use crate::test_support::SilentStore;
     pub use rigger_persistence::eventstore::*;
+}
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod gate {
+    pub use rigger_domain::gate::*;
+    /// The runner the tests run a gate's own command through.
+    #[cfg(test)]
+    pub use rigger_gates::gate::*;
 }
 #[cfg(any(feature = "store", not(feature = "core")))]
 mod spawn {

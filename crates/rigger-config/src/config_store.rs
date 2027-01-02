@@ -264,7 +264,7 @@ pub fn read_agents_dir(dir: &Path) -> Result<Vec<(String, AgentDef)>, Error> {
 /// Parse the workflow definition at `path` (no agents-dir read, no referential validation) -
 /// `pub` (widened from `pub(crate)` at spec 92 criterion 2, checkin round) so this is the ONE
 /// canonical, `deny_unknown_fields`-honoring workflow parser every caller across BOTH crates
-/// routes through, never a second ad hoc `serde_yaml::from_str::<Workflow>` reimplementing it.
+/// routes through, never a second ad hoc `yaml_serde::from_str::<Workflow>` reimplementing it.
 /// Originally exposed to the workflow-DEFINITION graph indexer (`grounder::workflowdef`,
 /// same crate) so it can read stages/gates/agents straight off `.rigger/workflow.yml` without
 /// depending on the agents directory being valid, mirroring the reasoning [`read_store_config`]
@@ -1249,21 +1249,21 @@ mod tests {
     /// Spec 102's amended Design (THE DOTTED PATH IS TRACKED STRUCTURALLY) names the config
     /// parse sites as "the workflow file and the agent frontmatter": `parse_agent` is wired
     /// through the SAME [`crate::config::parse_yaml_naming_unknown_keys`] as `load_workflow`,
-    /// not a second, independently-maintained `serde_yaml::from_str` call. `AgentDef` stays
+    /// not a second, independently-maintained `yaml_serde::from_str` call. `AgentDef` stays
     /// permissive of unknown keys (the test above), so this cannot pin an unknown-key
     /// rejection here - it pins the OTHER half of the Design clause instead: a genuine parse
-    /// error (a type mismatch) still surfaces `serde_yaml`'s own message unchanged, proving
+    /// error (a type mismatch) still surfaces `yaml_serde`'s own message unchanged, proving
     /// the shared function's passthrough branch, not a divergent one, is what runs here.
     #[test]
     fn parse_agent_routes_a_type_mismatch_through_the_shared_structural_parser() {
         let b = b"---\nid: builder\nrecurse: not-a-bool\n---\nBody.\n";
-        let raw = serde_yaml::from_str::<AgentDef>("id: builder\nrecurse: not-a-bool\n")
+        let raw = yaml_serde::from_str::<AgentDef>("id: builder\nrecurse: not-a-bool\n")
             .expect_err("must fail to parse")
             .to_string();
         let msg = parse_agent(b).expect_err("a bool field given a string must fail to parse");
         assert!(
             msg.to_string().contains(&raw),
-            "a genuine type mismatch in agent frontmatter must still surface serde_yaml's own \
+            "a genuine type mismatch in agent frontmatter must still surface yaml_serde's own \
              message unchanged, exactly as the shared parser's passthrough branch does for \
              workflow.yml: {msg}"
         );
@@ -1274,7 +1274,7 @@ mod tests {
     /// [`parse_yaml_naming_unknown_keys`] never has to search the rendered error text for
     /// it. A nested violation names `parent.field`; a root-level violation (no parent
     /// path) names the bare field; anything that is not this error shape (a type mismatch
-    /// here) passes through with `serde_yaml`'s own message unchanged.
+    /// here) passes through with `yaml_serde`'s own message unchanged.
     #[test]
     fn parse_yaml_naming_unknown_keys_recomposes_the_nested_path_and_passes_through_other_errors() {
         #[derive(Debug, Default, serde::Deserialize)]
@@ -1313,7 +1313,7 @@ mod tests {
         struct TypeMismatch {
             n: u32,
         }
-        let raw_type_err = serde_yaml::from_str::<TypeMismatch>("n: not-a-number\n")
+        let raw_type_err = yaml_serde::from_str::<TypeMismatch>("n: not-a-number\n")
             .expect_err("must fail to parse")
             .to_string();
         let type_err =
@@ -1326,12 +1326,12 @@ mod tests {
 
         // adv-u102c3-dotted-unknown-key-corrupts-type-mismatch-errors: a type mismatch whose
         // own invalid-value TEXT happens to echo the unknown-field marker wording must still
-        // pass through with serde_yaml's raw message, never be corrupted into a fabricated
+        // pass through with yaml_serde's raw message, never be corrupted into a fabricated
         // unknown-key report. The structural path for this input is the KNOWN field `n`, not
         // an unknown one, so the exact-prefix check below never even considers the marker text
         // the value happens to contain.
         let body = "n: unknown field `evil`, expected `n`\n";
-        let raw_embedded_err = serde_yaml::from_str::<TypeMismatch>(body)
+        let raw_embedded_err = yaml_serde::from_str::<TypeMismatch>(body)
             .expect_err("must fail to parse")
             .to_string();
         let type_err_with_embedded_marker =
@@ -1485,7 +1485,7 @@ mod tests {
     /// adj-u102c3-r4-verdict-reject-path-composition-bugs /
     /// sdet-u102c3-r4-seq-index-in-parent-defeats-classification: round 4's `parent` was
     /// built with an unconditional `.join(".")` over pre-stringified segments, which puts a
-    /// `.` before a `Segment::Seq` index - `serde_yaml`'s own rendering (and the tracker's
+    /// `.` before a `Segment::Seq` index - `yaml_serde`'s own rendering (and the tracker's
     /// own `Path::Display` for the FULL path, already relied on one line above) never does.
     /// An unknown field inside a `Vec<T>` element therefore made `expected_prefix` diverge
     /// from `inner_msg`, so the classification's `starts_with` check silently failed for a
@@ -1514,7 +1514,7 @@ mod tests {
         assert_eq!(
             seq_err, "items[1].bogus: unknown key, expected `known` at line 3 column 5",
             "an unknown field inside a Vec<T> element names the dotted path with NO \
-             separator before the [N] index, matching serde_yaml's own rendering: {seq_err}"
+             separator before the [N] index, matching yaml_serde's own rendering: {seq_err}"
         );
     }
 
@@ -1671,7 +1671,7 @@ mod tests {
         expected: T,
         why: &str,
     ) {
-        let wf: Workflow = serde_yaml::from_str(yaml).unwrap();
+        let wf: Workflow = yaml_serde::from_str(yaml).unwrap();
         assert_eq!(field(&wf), expected, "{why}");
     }
 
@@ -2043,7 +2043,7 @@ adjudicator: adj\n\
 stages:\n  \
 implement:\n    \
 agent: worker\n";
-        let mut wf: Workflow = serde_yaml::from_str(yaml).unwrap();
+        let mut wf: Workflow = yaml_serde::from_str(yaml).unwrap();
         for name in wf.stages.keys().cloned().collect::<Vec<_>>() {
             if let Some(st) = wf.stages.get_mut(&name) {
                 st.name = name;
@@ -2089,7 +2089,7 @@ adjudicator: adj\n\
 stages:\n  \
 implement:\n    \
 agent: worker\n";
-        let wf: Workflow = serde_yaml::from_str(yaml).unwrap();
+        let wf: Workflow = yaml_serde::from_str(yaml).unwrap();
         let review = &wf.defaults.review;
         let depth = review.depth().expect("the tiers depth policy must parse");
         assert_eq!(depth.threshold, 3);
@@ -2608,7 +2608,7 @@ agent: worker\n";
         let parsed: Vec<bool> = rows
             .iter()
             .map(|(yaml, _)| {
-                serde_yaml::from_str::<Workflow>(yaml)
+                yaml_serde::from_str::<Workflow>(yaml)
                     .unwrap()
                     .defaults
                     .grep_guard
@@ -2652,7 +2652,7 @@ agent: worker\n";
         ];
         for (yaml, defined, parsed, verdict) in rows {
             let mut cfg = cfg_for(defined);
-            cfg.workflow = serde_yaml::from_str(yaml).unwrap();
+            cfg.workflow = yaml_serde::from_str(yaml).unwrap();
             assert_eq!(
                 (
                     cfg.workflow.defaults.test_author.as_str(),
@@ -2680,7 +2680,7 @@ class: infra\n      \
 limit: 1\n    \
 - match: {}\n      \
 class: product\n";
-        let wf: Workflow = serde_yaml::from_str(yaml).unwrap();
+        let wf: Workflow = yaml_serde::from_str(yaml).unwrap();
         assert_eq!(wf.defaults.failure_rules.len(), 3);
         let tax = wf.failure_taxonomy().expect("authored rules must convert");
         assert_eq!(tax.rules().len(), 3);
@@ -2714,7 +2714,7 @@ class: product\n";
         // The common case: a workflow authors no failure_rules, so the taxonomy is the
         // shipped default (infra faults reran, everything else product) - preserving
         // spec-07 semantics and every existing gate test.
-        let wf: Workflow = serde_yaml::from_str("defaults:\n  max_retries: 3\n").unwrap();
+        let wf: Workflow = yaml_serde::from_str("defaults:\n  max_retries: 3\n").unwrap();
         assert!(wf.defaults.failure_rules.is_empty());
         let tax = wf.failure_taxonomy().unwrap();
         assert!(!tax.is_empty(), "the default taxonomy ships rules");
@@ -2731,7 +2731,7 @@ class: product\n";
     fn validate_rejects_an_unknown_failure_class_and_a_bad_regex() {
         let base = |rules: &str| -> Config {
             let wf: Workflow =
-                serde_yaml::from_str(&format!("defaults:\n  failure_rules:\n{rules}")).unwrap();
+                yaml_serde::from_str(&format!("defaults:\n  failure_rules:\n{rules}")).unwrap();
             Config {
                 workflow: wf,
                 ..Default::default()
@@ -2763,25 +2763,25 @@ class: product\n";
     #[test]
     fn dash_enabled_is_on_by_default_and_off_only_on_an_explicit_opt_out() {
         // An omitted `dash` key keeps the always-on dash (a workflow that says nothing gets one).
-        let wf: Workflow = serde_yaml::from_str("{}").unwrap();
+        let wf: Workflow = yaml_serde::from_str("{}").unwrap();
         assert!(
             wf.dash_enabled(),
             "an omitted `dash` key leaves the always-on dash ON"
         );
         // The documented bare `dash: off` opts out - the exact syntax the spec names.
-        let off: Workflow = serde_yaml::from_str("dash: off\n").unwrap();
+        let off: Workflow = yaml_serde::from_str("dash: off\n").unwrap();
         assert!(
             !off.dash_enabled(),
             "the documented `dash: off` suppresses the ensure"
         );
         // Case- and whitespace-insensitive, and the `false`/`no` synonyms also opt out.
         for v in ["OFF", " off ", "Off", "false", "no"] {
-            let w: Workflow = serde_yaml::from_str(&format!("dash: \"{v}\"\n")).unwrap();
+            let w: Workflow = yaml_serde::from_str(&format!("dash: \"{v}\"\n")).unwrap();
             assert!(!w.dash_enabled(), "`dash: {v:?}` must opt out");
         }
         // `on` / `true` / an empty value keep the always-on dash ON.
         for v in ["on", "true", ""] {
-            let w: Workflow = serde_yaml::from_str(&format!("dash: \"{v}\"\n")).unwrap();
+            let w: Workflow = yaml_serde::from_str(&format!("dash: \"{v}\"\n")).unwrap();
             assert!(w.dash_enabled(), "`dash: {v:?}` keeps the dash ON");
         }
     }

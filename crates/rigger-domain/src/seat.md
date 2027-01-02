@@ -5,8 +5,16 @@ moving until it is done.
   that supersedes it and says what was done. An ask of another orchestrator is closed by answering
   it instead: `rigger say --answers <id> "<text>"` gives it your answer. For a step you leave for
   later, open one that names its owner, its reason and what closes it.
+- When a run ends, read its agents' decisions and open an obligation for each that says a fix is
+  owed: no agent of a run can open one. `rigger peers run:<id>` lists them among the run's other
+  records, a line each, and `rigger graph --show <id>` prints one whole. The first takes the run's
+  whole id, which `rigger status` cuts short and the address of the dashboard's memory, narrowed to
+  that run, holds.
 - Report a state only after you read it at its source in this session. A summary or an earlier
   report is a lead, not a state.
+- After work lands, read the whole tree against the project's principles, as the
+  `rigger-read-the-whole-tree` skill says, and decide every finding: fix it now, or open an
+  obligation that names its owner.
 - Other clones of this project have orchestrators of their own. `rigger say "<text>"` tells them
   all something, and with `--about <label>` those it concerns alone, as `to:<name>` does the one
   of that name. What they say reaches this session before a tool call, where it is about something

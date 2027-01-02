@@ -223,7 +223,7 @@ fn a_tier_pin_reaches_the_later_step_of_its_kind_through_run_canary() {
         cfg.agents
             .insert(id.into(), agent(id, &default, &["haiku"]));
     }
-    let panel: ReviewPanel = serde_yaml::from_str(
+    let panel: ReviewPanel = yaml_serde::from_str(
         "{ steps: [{ lenses: [lens-a] }, { adversary: adv-a }, { lenses: [lens-b] }, \
          { adversary: adv-b }, { adjudicator: adj }] }",
     )

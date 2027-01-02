@@ -74,6 +74,7 @@ use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
 use rigger_domain::agent::{Next, Room};
 use rigger_domain::glob::glob_matches;
 use rigger_domain::review::PieceRoom;
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
@@ -111,6 +112,7 @@ mod support {
             criteria,
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -1690,7 +1692,7 @@ fn a_dirty_tree_gets_no_wip_recovery_commit_while_a_sibling_spawn_of_the_unit_is
     let mut live = crate::spawn::test_request(unit, unit, ROLE_IMPLEMENTER, 1, "task");
     live.max_wall_clock = Some(3600);
     spawn_store::park_in_run(&store, &live, "", "").unwrap();
-    let marker = liveness::marker_path(&scratch, &run_id, &live.id)
+    let marker = spawn_files::marker_path(&scratch, &run_id, &live.id)
         .expect("a non-degenerate spawn id always encodes");
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, b"heartbeat").unwrap();
@@ -2806,6 +2808,7 @@ fn planner_proposed_unit_with_a_coverage_criterion_runs_and_integrates() {
         ],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -4668,6 +4671,7 @@ fn producer_prompt_carries_the_criteria_and_plan_protocol_grounded_on_the_spec()
         criteria: vec![criterion.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -8940,6 +8944,7 @@ fn feeds_graph_decisions_into_the_prompt() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9012,6 +9017,7 @@ fn every_unit_prompt_leads_with_its_name_and_verbatim_criterion() {
         criteria: vec![criterion.trim().to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9165,6 +9171,7 @@ fn the_lookup_pointer_names_only_the_four_verbs_on_every_slice() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9253,6 +9260,7 @@ fn decisions_prompt_injection_is_capped_under_budget_with_elision_note() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -9825,6 +9833,7 @@ fn grounding_omits_a_resolved_finding_and_keeps_the_open_one() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -10010,6 +10019,7 @@ fn dedup_and_restore_are_render_only_no_event_no_projection_mutation() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -10192,6 +10202,7 @@ fn structural_grounding_is_one_seeded_traversal_over_the_unified_graph() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -10764,6 +10775,7 @@ fn design_intent_grounding_renders_the_governing_rule_and_specifying_ra_by_trave
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -11771,22 +11783,23 @@ fn resume_in(st: &Store, repo: &str) -> RunState {
     run_isolated(&Config::default(), &deps).unwrap()
 }
 
-/// Drive `gc_integrated_branches_logged` directly (the DI seam) in `repo` over `events`'
-/// projection, returning the evidence lines it printed.
+/// Drive `gc_integrated_branches` in `repo` over `events`'
+/// projection, returning the evidence lines it said through the log handed in.
 fn gc_logged(repo: &str, events: &[Event]) -> Vec<String> {
     let rs = ledger::project(events).unwrap();
     let st = Store::open(":memory:").unwrap();
     let cfg = Config::default();
     let driver = Stub::new();
+    let lines: Mutex<Vec<String>> = Mutex::default();
+    let log = |line: &str| lines.lock().unwrap().push(line.to_string());
     let deps = Deps {
         run_branch: branch_of(repo),
         repo: repo.to_string(),
+        log: &log,
         ..stub_deps(&st, &driver, Vec::new())
     };
-    let ctx = RunCtx::for_test(&cfg, &deps);
-    let mut lines: Vec<String> = Vec::new();
-    ctx.gc_integrated_branches_logged(&rs, events, &mut |l| lines.push(l.to_string()));
-    lines
+    RunCtx::for_test(&cfg, &deps).gc_integrated_branches(&rs, events);
+    snapshot(&lines)
 }
 
 /// A REPO-LESS BRANCH COLLECTION RESOLVES NO SCRATCH ROOT: with no repository there is no
@@ -11803,7 +11816,7 @@ fn a_repo_less_branch_collection_resolves_no_scratch_root() {
     let deps = stub_deps(&st, &driver, Vec::new());
     let ctx = RunCtx::for_test(&cfg, &deps);
 
-    ctx.gc_integrated_branches_logged(&ledger::RunState::default(), &[], &mut |_| {});
+    ctx.gc_integrated_branches(&ledger::RunState::default(), &[]);
 
     assert!(
         !root.exists(),
@@ -12837,6 +12850,7 @@ fn a_recorded_verdictless_adjudicator_result_re_parks_the_review_on_the_replay_d
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -12899,6 +12913,7 @@ fn a_review_stage_error_result_re_parks_a_fresh_attempt_no_charge_then_a_real_ve
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -14016,6 +14031,7 @@ fn agent_decision_folds_content_but_no_agent_attribution() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -14531,6 +14547,7 @@ fn run_tiered_unit(
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -14810,6 +14827,7 @@ fn a_flapped_unit_escalates_from_light_at_attempt_0_to_full_on_remediation() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -15198,6 +15216,7 @@ fn speculation_defers_green_until_the_winner_and_integrates_across_replay_steps(
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -15469,6 +15488,7 @@ fn speculation_low_risk_later_lane_winner_routes_light_not_falsely_flapped() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -16024,6 +16044,7 @@ fn a_lane_git_refused_stays_refused_across_a_park() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -16598,6 +16619,7 @@ fn speculation_stays_fresh_across_parking_until_a_winner_integrates() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -18925,6 +18947,7 @@ fn integrate_plan_commits_wraps_any_hard_error_with_the_plan_landing_marker() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -31006,6 +31029,7 @@ fn light_panel_run(light: crate::config::ReviewPanel) -> Stub {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -31933,7 +31957,7 @@ fn a_reviewers_cache_is_its_role_tokens_directory_in_the_units_review_cache() {
         ("", "lens:a-b", None),
     ] {
         assert_eq!(
-            build_env::reviewer_cache(dir, role),
+            build_env::reviewer_cache(&spawn_files::SpawnFiles, dir, role),
             want.map(|own| format!("/scratch/review-target-unit-a/{own}")),
             "{role:?} at {dir:?}"
         );
@@ -32106,6 +32130,7 @@ fn every_spawn_and_every_gate_carries_the_run_base_from_the_one_build_environmen
                     "sweep",
                     case.base_tip,
                     branch.as_deref().unwrap_or(""),
+                    &|_| {},
                 )
                 .unwrap();
                 assert!(run.pass, "{why}: the gate passes: {}", run.evidence);
@@ -32483,6 +32508,7 @@ fn a_units_worktree_is_reclaimed_but_its_branch_survives_a_terminal_escalation()
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -34832,6 +34858,7 @@ fn speculation_winner_reviewed_sha_stays_the_round_start_sha_across_a_post_revie
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -35555,6 +35582,7 @@ fn live_run_folds_no_gate_machinery() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -35891,7 +35919,13 @@ fn the_scratch_root_has_one_home() {
             assert!(!Path::new(&own).exists(), "{case}: {own} is removed");
         };
         removed();
-        let root_of = scratch_root_of(&cfg, repo);
+        let said = RefCell::new(Vec::new());
+        let root_of = scratch_root_of(&cfg, repo, &|line| said.borrow_mut().push(line.to_string()));
+        assert_eq!(
+            said.into_inner(),
+            scratch_key(repo).err().into_iter().collect::<Vec<_>>(),
+            "{case}: git's refusal, and nothing else, reaches the log handed in"
+        );
         assert!(
             Path::new(&root_of).is_dir(),
             "{case}: scratch_root_of creates the root it answers"
@@ -35903,7 +35937,7 @@ fn the_scratch_root_has_one_home() {
         );
         removed();
         assert_eq!(
-            shared_build_cache_paths_of(&cfg, repo),
+            shared_build_cache_paths_of(&cfg, repo, &|_| {}),
             shared_build_cache_pair(&root),
             "{case}: the shared build cache's pair sits under that root"
         );
@@ -35925,7 +35959,7 @@ fn the_scratch_root_has_one_home() {
         );
         assert_eq!(
             method_root,
-            scratch_root_of(&cfg, &deps.repo),
+            scratch_root_of(&cfg, &deps.repo, &|_| {}),
             "{case}: RunCtx::scratch_root answers scratch_root_of over the run's own repo"
         );
     }
@@ -36306,6 +36340,7 @@ fn partitioned_wave_still_integrates_every_stage() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -36450,6 +36485,7 @@ fn lens_finding_reaches_later_tiers_through_the_graph() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -36554,6 +36590,7 @@ fn adjudicator_prompt_over_an_out_of_seed_finding() -> String {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&context),
@@ -37393,6 +37430,7 @@ fn failing_gate_evidence_threaded_into_retry_prompt() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -37608,6 +37646,7 @@ fn an_authored_infra_rule_with_limit_zero_at_an_inline_gate_halts_after_one_run(
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -37680,6 +37719,7 @@ fn an_inline_gate_red_across_every_rerun_is_rerun_to_its_rules_limit() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -39943,6 +39983,7 @@ fn a_fast_forward_landing_whose_commit_was_gated_replays_its_post_merge_gates() 
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40074,6 +40115,7 @@ fn a_content_change_misses_the_cache_and_re_runs_the_gate() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40380,6 +40422,7 @@ fn the_blast_radius_audit_records_the_seed_of_the_read_that_stamped_it() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40673,6 +40716,7 @@ fn the_empty_radius_fail_safe_still_records_the_audit_and_routes_full() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -40725,6 +40769,7 @@ fn a_non_structural_grounder_records_no_blast_radius_audit() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -41027,6 +41072,7 @@ fn grounded_blast_radius_tier_filters_the_subgraph_and_keeps_the_grounder_radius
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -41052,6 +41098,7 @@ fn grounded_blast_radius_tier_filters_the_subgraph_and_keeps_the_grounder_radius
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: Some(&graph),
@@ -41723,6 +41770,7 @@ fn under_symbols_the_audit_emits_and_records_the_prompt_seed_as_precise() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -41821,6 +41869,7 @@ fn the_audit_records_whether_the_stage_partitions_by_blast_radius() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -41877,6 +41926,7 @@ fn the_prompt_seed_is_the_grounders_seed_not_its_prose_match() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -43039,6 +43089,7 @@ fn rule6_conflict_detection_grounds_on_the_safe_superset_so_a_grep_only_shared_r
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -43078,6 +43129,7 @@ fn rule6_conflict_detection_grounds_on_the_safe_superset_so_a_grep_only_shared_r
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -43216,6 +43268,7 @@ fn blast_radius_narrows_the_inner_loop_and_the_integrate_step_runs_the_full_libr
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -43347,6 +43400,7 @@ fn a_gate_skipped_inline_but_red_at_the_exhaustive_integrate_door_blocks_the_mer
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -44013,6 +44067,7 @@ fn assert_compensated_unit_re_gates(
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -46867,7 +46922,6 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
         };
         let planted = match step {
             Step::Make => strand_worktree_at(&repo_path, &unit_dir),
-            Step::Reassert => true,
             Step::Discard => {
                 let held = elsewhere.path().join("held");
                 run_git(
@@ -46880,7 +46934,7 @@ fn a_lifecycle_git_fault_halts_with_no_lesson_and_holds_the_run() {
             Step::SeedBranch => run_git(&repo_path, &["branch", &format!("{pm_branch}/held")])
                 .status
                 .success(),
-            Step::Checkpoint | Step::Land | Step::BranchReset => true,
+            Step::Reassert | Step::Checkpoint | Step::Land | Step::BranchReset => true,
             Step::BranchTip => {
                 let quarantined = Event::new(
                     ledger::TYPE_UNIT_STATUS,
@@ -50390,6 +50444,7 @@ fn a_parked_step_never_records_a_partial_tree_deferred_verdict() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -50443,6 +50498,7 @@ fn a_parked_step_never_records_a_partial_tree_deferred_verdict() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -50479,6 +50535,7 @@ fn a_parked_step_never_records_a_partial_tree_deferred_verdict() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -50556,6 +50613,7 @@ fn a_manual_review_paused_unit_defers_the_whole_tree_gate() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -51037,6 +51095,7 @@ fn a_replayed_fan_out_review_reject_appends_no_duplicate_unitfailed() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -51233,6 +51292,7 @@ fn gate_measures_the_committed_artifact_not_the_dirty_worktree() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -56010,6 +56070,7 @@ fn a_resolved_plan_critique_gate_does_not_re_run_on_resume() {
         criteria: vec![crit.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -56037,6 +56098,7 @@ fn a_resolved_plan_critique_gate_does_not_re_run_on_resume() {
         criteria: vec![crit.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,
@@ -58830,6 +58892,7 @@ fn a_parked_plan_critique_gate_keeps_its_review_worktree() {
         criteria: vec![criterion.to_string()],
         log: &|_| {},
         check_emit: &crate::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,

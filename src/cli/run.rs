@@ -1,4 +1,24 @@
-use super::*;
+use super::{
+    acquire_step_lock, canonical_or_spelled, clone_at, clone_stamp, conductor, config,
+    config_store, contextgraph, critique_store, current_run_units, dash, definition_hash,
+    git_repo_at, held_line, instruction_layer_root, item_landed, item_run_done, judges_items_of,
+    ledger, live_branches_for_sweep, metrics, migrate_identity_at, not_folded, on_record,
+    on_the_run, open_graph, outside_the_repository, over_the_run_store_at,
+    parallelism_retention_line, parse_run_args, progress, reap_dead_run_branch,
+    reap_then_remove_dir, reclaim_orphan_scratch, reclaim_shared_build_cache,
+    reclaim_spawn_registered_scratch, recorded_run_base, refresh_registry_entry,
+    refuse_an_uncommitted_definition, refuse_when_base_lacks_spec_paths,
+    refuse_when_base_unreachable, refuse_while_the_shared_run_branch_exists, registry_entry,
+    relaunch, relaunch_at_login, relaunch_if_released, require_store_dir, resolve_run_base,
+    resolve_run_checkout_or_refuse, resolve_store, result_advisories, result_refusal,
+    run_code_store, runscope, runscope_store, scratch_defaults, select_grounder, spawn,
+    spawn_store, spec, spec_difference, spec_lint_warning_lines, stderr_line, store_to_write_with,
+    subprocess, turns_owed, what_sets_going, with_archived_episodes, Deps, Direction, Event,
+    EventStore, ExecRunner, ExpectedRevision, Filter, HandOver, HeldLock, IfMoved, KeptRecord,
+    Landings, Namespaced, Path, PathBuf, ReadGraph, Res, RunArgs, RunBranchSetup, RunState, Site,
+    SiteOpens, SpawnEvent, Stamp, Stdio, Store, StoreLocation, StoreSelection, Worktree,
+    AT_LOGIN_FLAG, DASH_ATTEMPT_FILE, DASH_MARKER_FILE, DASH_URL_FILE, RIGGER_DIR, WORKFLOW_FILE,
+};
 
 use rigger::asked::AskedDriver;
 use rigger::driver::claude_code;
@@ -1613,6 +1633,7 @@ fn run_cli(
         criteria,
         log: &stderr_line,
         check_emit: &rigger::contextgraph::check_emit,
+        spawn_markers: &rigger::liveness::SpawnFiles,
         spawn_host,
         code_store: code_store.as_deref(),
         context: Some(&read_graph),
@@ -2718,6 +2739,7 @@ fn halted_line(rs: &RunState) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::RUN_BRANCH;
     use super::*;
 
     /// THE END OF A RUN THAT CANNOT BE READ BACK says so and names no question: one line with the

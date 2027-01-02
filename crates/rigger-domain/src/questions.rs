@@ -78,7 +78,9 @@ use crate::prompt_surface::{
 };
 use crate::reply::unbroken;
 use crate::run::live::{run_of_each, said_run};
-use crate::run::stamp::{clone_of, orchestrator_of, owned, riggers_own, CloneId};
+use crate::run::stamp::{clone_of, owned, CloneId};
+#[cfg(any(feature = "store", not(feature = "core")))]
+use crate::run::stamp::{orchestrator_of, riggers_own};
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, is_builder, latest_results_lenient,
@@ -1091,6 +1093,7 @@ pub fn is_question(event: &Event) -> bool {
 
 /// The id of the question the record `event` states or answers, as [`asked`] reads it, beside the path of
 /// the spec it is about where `event` states it; `None` for a record that does neither.
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub(crate) fn question_on(event: &Event) -> Option<(String, Option<String>)> {
     let payload = payload(event)?;
     match read_question(event, &payload) {
@@ -1879,6 +1882,7 @@ pub fn stamped_by(event: &Event) -> Option<&str> {
 
 /// Who recorded `event`: the agent its stamps name ([`stamped_by`]), else `by`, the name its body gives,
 /// else rigger where it is rigger's own ([`riggers_own`]).
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     stamped_by(event).or(by).or_else(|| riggers_own(event))
 }
@@ -1886,7 +1890,8 @@ pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&
 /// Whose the decision `event` is: the owner's where it is an answer of his ([`read_answer`]), whoever passed it
 /// on, else who recorded it ([`recorded_by`]), else the orchestrator whose terminal it was made at, `None` where
 /// nothing says.
-pub(crate) fn recorder_of(event: &Event) -> Option<String> {
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn recorder_of(event: &Event) -> Option<String> {
     let body = payload(event);
     let answer = body.as_ref().and_then(|body| read_answer(event, body));
     if let Some((_, answer)) = answer.filter(|(_, answer)| answer.his.is_some()) {

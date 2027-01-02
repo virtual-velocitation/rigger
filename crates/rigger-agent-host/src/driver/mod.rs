@@ -315,7 +315,7 @@ impl Drop for SystemPromptFile {
 /// that owns it ([`SystemPromptFile`]). An empty `system_prompt` writes nothing.
 ///
 /// `spawn_scratch` is the spawn's own scratch directory
-/// ([`replay::spawn_scratch_path`]), created here when absent; the spawn's terminus reclaims
+/// ([`crate::spawn_files::spawn_scratch_path`]), created here when absent; the spawn's terminus reclaims
 /// that directory whole, so the file shares its lifecycle (and the orphan sweep covers a host
 /// that crashed mid-spawn). A spawn with no scratch directory - a spawn with no worktree on
 /// the cli host, or any spawn of a run with no repository - writes a uniquely named file in
@@ -361,7 +361,7 @@ pub(crate) fn system_prompt_file(
 ///
 /// - `--permission-mode default` with `--permission-prompts none`: see [`PERMISSION_MODE`];
 /// - `--mcp-config` names exactly one server, `<rigger_bin> <mcp_args..>` under
-///   [`hooks::MCP_SERVER_NAME`], marked to load its tools up front ([`hooks::spawn_mcp_config`]),
+///   [`crate::agent::MCP_SERVER_NAME`], marked to load its tools up front ([`hooks::spawn_mcp_config`]),
 ///   and `--strict-mcp-config` keeps every other MCP configuration out. The host picks the server: the stream-json host binds each spawn its own
 ///   (`mcp --spawn <id>`, §4.3), the cli host the operator's own (`mcp`, the entry
 ///   `rigger setup` writes into `.mcp.json`);
@@ -792,7 +792,7 @@ mod tests {
             let servers = cfg["mcpServers"].as_object().unwrap();
             assert_eq!(servers.len(), 1, "{name}: one server alone: {cfg}");
             assert_eq!(
-                servers[hooks::MCP_SERVER_NAME]["alwaysLoad"],
+                servers[crate::agent::MCP_SERVER_NAME]["alwaysLoad"],
                 serde_json::json!(true),
                 "{name}: rigger's tools load up front: {cfg}"
             );

@@ -15,8 +15,7 @@ use super::{
     KIND_HANDBOOK_RULE, KIND_LESSON, KIND_RATIONALE, OWED_LOST_FOLD, OWED_OLDER_RULE,
     PLACEHOLDER_SIGIL, REBUILD_OWED, REBUILD_OWED_FOR_LOST_FOLD, REL_ABOUT, REL_GOVERNS,
     REL_RAISED, REL_SUPERSEDES, TIER_EXTRACTED, TYPE_ALIAS_DEFINED, TYPE_ALIAS_UNRESOLVED,
-    TYPE_DECISION_MADE, TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT, TYPE_LESSON_LEARNED,
-    TYPE_REVIEW_FINDING, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
+    TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING, TYPE_UNIT_INTEGRATED,
 };
 use crate::eventstore::{from_nanos, to_nanos, Event, EventStore, Filter, Position, Revision};
 use crate::lockfile::HeldLock;
@@ -3036,26 +3035,6 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
                 .map_err(be)?;
             }
         }
-        TYPE_FILE_TOUCHED => {
-            // De-noise (spec 43): `agent --TOUCHES--> file` is run machinery, not the target
-            // project's structure, so this arm is a graph no-op. The FileTouched event stays in
-            // the log (metrics and the run-tree read it) until `rigger reset --runs` moves an
-            // earlier run's to the episode archive; it just no longer projects a KIND_AGENT
-            // node or a REL_TOUCHES edge. The file's node, when it is one, is created by the code
-            // structure folds and by the decisions/findings that GOVERN / are ABOUT it.
-        }
-        TYPE_GATE_VERDICT => {
-            // De-noise (spec 43): a gate is run machinery, not the target project, so this arm is
-            // a graph no-op - no KIND_GATE node, no REL_GATED_BY edge. The GateVerdict event stays
-            // in the log, where metrics (per-gate remediation counts) and the run-tree read it,
-            // until `rigger reset --runs` moves an ended run's to the episode archive.
-        }
-        TYPE_UNIT_STARTED => {
-            // De-noise (spec 43): a unit is run machinery, not the target project, so this arm is
-            // a graph no-op - no KIND_UNIT node, no KIND_AGENT node, no REL_ASSIGNED_TO / REL_BLOCKS
-            // edge. The UnitStarted event stays in the log; the run-tree projects units/stages
-            // straight from events (its proper home), and metrics reads it for units-started.
-        }
         TYPE_UNIT_INTEGRATED => {
             let u: super::UnitIntegrated = serde_json::from_slice(&e.data).map_err(be)?;
             // De-noise (spec 43): no KIND_UNIT node is projected (a unit is run machinery). But the
@@ -3248,6 +3227,11 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
                 project,
             )?;
         }
+        // De-noise (spec 43): a run's machinery - a touched file (`FileTouched`), a gate's verdict, a
+        // unit's start - is not the target project's structure, so it projects no node and no edge.
+        // Those events stay in the log, where metrics and the run-tree read them, until `rigger
+        // reset --runs` moves an ended run's to the episode archive. A file's own node comes from
+        // the code structure folds and from the decisions and findings about it.
         _ => {}
     }
     Ok(())
@@ -3508,7 +3492,6 @@ fn record_assertion(
 /// preserved. `max`/`min` are the scalar SQLite functions, making the update order-independent so a
 /// rebuild from the log re-derives byte-identical provenance regardless of fold order. This one
 /// localized change dedups every fold arm at once, without touching a single call site.
-#[allow(clippy::too_many_arguments)]
 fn add_edge(
     tx: &Transaction,
     from: &str,
@@ -3553,6 +3536,7 @@ mod tests {
     use super::super::{
         KIND_AGENT, KIND_GATE, KIND_UNIT, META_ACTOR, REL_ASSIGNED_TO, REL_BLOCKS, REL_CALLS,
         REL_DECIDED, REL_GATED_BY, REL_REFERENCES, REL_TOUCHES, TIER_AMBIGUOUS, TIER_INFERRED,
+        TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT, TYPE_UNIT_STARTED,
     };
     use crate::test_support::{
         apply_decision, apply_governs_at, apply_json, apply_json_as, decision_json, dir_snapshot,
@@ -10574,7 +10558,10 @@ mod tests {
                 "SELECT id FROM nodes WHERE project = 'test' AND {} = 'new'",
                 node_leaf_sql()
             );
-            assert_plan_uses(&query_plan(&p, &pinned, []), "USING INDEX idx_nodes_leaf");
+            assert_plan_uses(
+                &query_plan(&p, &pinned, []),
+                "USING COVERING INDEX idx_nodes_leaf",
+            );
         }
     }
 

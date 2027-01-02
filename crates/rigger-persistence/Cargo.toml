@@ -28,8 +28,12 @@ serde_json = "1"
 # The native-only adapter dependencies, target-gated exactly as in the root manifest: the
 # `wasm32` core lane never builds them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
+# `fallible_uint`: `u64` and `usize` are bound and read as columns, each conversion checked.
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 uuid = { version = "1", features = ["v4"] }
+# The server store is compiled into every native build and chosen by a runtime flag
+# (`--eventstore kurrentdb`), never a recompile: `kurrentdb` is the async client and `tokio` the
+# runtime that bridges it onto the sync EventStore interface.
 kurrentdb = { version = "1.2" }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 zstd = { version = "0.13", default-features = false }
@@ -37,7 +41,7 @@ zstd = { version = "0.13", default-features = false }
 [dev-dependencies]
 tempfile = "3"
 # Drives the KurrentDB adapter's contract test against a real KurrentDB in a container.
-testcontainers = { version = "0.27" }
+testcontainers = { version = "0.29" }
 
 [lints]
 workspace = true

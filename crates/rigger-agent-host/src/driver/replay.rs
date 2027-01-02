@@ -20,9 +20,6 @@
 //! the headless host records an unrecorded request through `read_or_park` and then launches
 //! it rather than signalling a park.
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-
 use serde_json::Value;
 
 use crate::agent::{parked_spawn, spawn_request, AgentDriver, AgentResult, Error, SpawnOpts};
@@ -32,127 +29,8 @@ use crate::eventstore::Direction;
 use crate::eventstore::EventStore;
 use crate::run::STREAM;
 use crate::spawn;
+use crate::spawn_files::{spawn_scratch_path, spawn_scratch_root};
 use crate::spawn_store;
-
-/// The scratch subdirectory a spawn's dedicated per-spawn scratch lives under, a sibling of
-/// the worktrees and the `agent-live` liveness markers. It is the SAME `agent-scratch` tree
-/// the clean-fixpoint reclaim clears (the shared scratch parent a worker parks build/verify
-/// output under); a per-spawn dir nests one level deeper under it, keyed by run and spawn id.
-/// Public so a command that runs a host outside a loop run (`rigger critique`, whose spawn
-/// writes its system-prompt file here) removes the run directories it leaves.
-pub const SPAWN_SCRATCH_SUBDIR: &str = "agent-scratch";
-
-/// The dedicated scratch dir rigger assigns spawn `spawn_id` under `scratch_root`:
-/// `<scratch_root>/agent-scratch/<sanitized run_id>/<sanitized spawn_id>` (an EMPTY `run_id`
-/// omits the run subdir, mirroring [`crate::liveness::marker_path`]).
-///
-/// The SINGLE authority for where a spawn's build/verify scratch lives, so the park that
-/// ASSIGNS it ([`ReplayDriver::spawn`]) and `rigger result`'s reclaim-on-completion
-/// (`cmd_result`) derive the SAME path (spec 34, criterion 1: per-spawn reclamation on
-/// completion) - a re-hardcoded layout on either side could never make the assign and the
-/// reclaim diverge. It nests UNDER `agent-scratch` (the scratch parent the clean-fixpoint
-/// reclaim already clears) so per-spawn reclaim composes with it instead of introducing a
-/// second scratch tree. The `run_id` component
-/// gives the scratch RUN IDENTITY: a re-run that reuses a unit-title slug computes the same
-/// spawn id, but a different run gets a different subdir, so one run never reclaims another's
-/// scratch. Both id components are made filesystem-safe by the ONE such rule,
-/// [`crate::liveness::marker_filename`] - an INJECTIVE byte-hex encoding (spec 77 Design,
-/// decision `d77-injective-scratch-naming`) so distinct ids can never alias onto the same
-/// directory name (a spawn id is `{unit}/{role}#{n}`; `/` becomes `_2f`, `#` becomes `_23`).
-///
-/// Returns `None` when `scratch_root` is EMPTY (no scratch root configured; without this,
-/// `Path::new("").join(SPAWN_SCRATCH_SUBDIR)` would yield a RELATIVE path scattering the
-/// scratch dir into the caller's current directory instead of no-op-ing - spec 104
-/// round-4 REQUIRED FIX 3, the one guard [`crate::liveness::marker_path`] and
-/// `driver::claude_code::stream_path` already carried that this function had silently
-/// gone without), or when `spawn_id` is EMPTY - [`crate::liveness::marker_filename`]'s
-/// own doc comment, the one degenerate shape the injective encoding does not close
-/// structurally (an empty input encodes to the empty string). This path is a REMOVAL
-/// target (`reap_then_remove_dir`), so the caller skips a `None` rather than joining a
-/// no-op onto the registered root. An empty `run_id` folds into the no-subdir path
-/// instead (mirroring the established no-run convention).
-///
-/// A thin [`crate::liveness::scratch_subpath`] call under [`SPAWN_SCRATCH_SUBDIR`] - the
-/// SAME shared layout [`crate::liveness::marker_path`] and
-/// `driver::claude_code::stream_path` build on, so the empty-root guard and the
-/// run/spawn nesting rule live in exactly one place across all three.
-pub fn spawn_scratch_path(scratch_root: &str, run_id: &str, spawn_id: &str) -> Option<PathBuf> {
-    crate::liveness::scratch_subpath(scratch_root, SPAWN_SCRATCH_SUBDIR, run_id, spawn_id)
-}
-
-/// The scratch root a spawn's assigned worktree sits in: the PARENT of `opts.dir`, since the
-/// conductor places every unit worktree at `<scratch_root>/rigger-wt-<slug>`
-/// (`conductor::unit_worktree_dir`). `None` for a worktree-less spawn (`isolation: none`,
-/// empty `dir`), which has no per-spawn scratch. The ONE derivation the park that ASSIGNS a
-/// spawn its scratch ([`ReplayDriver::spawn`]) and a blocking host's terminus that RECLAIMS it
-/// ([`reclaim_finished_spawn_scratch`]) share, so the two can never resolve different roots.
-fn spawn_scratch_root(opts: &SpawnOpts) -> Option<String> {
-    if opts.dir.is_empty() {
-        return None;
-    }
-    Path::new(&opts.dir)
-        .parent()
-        .map(|root| root.to_string_lossy().into_owned())
-}
-
-/// The reclaim ACTION itself: given an already-resolved `scratch_root`/`run_id`, reap spawn
-/// `spawn_id`'s per-spawn `agent-scratch` dir (spec 34, criterion 1) through the one
-/// reap-then-remove ([`crate::reap::reap_then_remove_dir`]), authorized under `scratch_root`.
-///
-/// The ONE reap authority every production site that ends a spawn converges on, so none can
-/// diverge on what "reclaim a spawn's scratch" means: the `rigger result` courier (success,
-/// reject, `--error`) and `rigger critique` in the binary, and the terminus of each blocking
-/// host that records or returns a result without that courier
-/// ([`reclaim_finished_spawn_scratch`] for the cli host, the headless host's own scratch root
-/// for `claude_code`). Lives beside [`spawn_scratch_path`] so assign and reclaim share one file.
-///
-/// Keyed on the SAME raw `spawn_id` at every call site - no unit/attempt extraction, so none
-/// can ever diverge from how `spawn::spawn_id` mints it. A DEGENERATE id
-/// ([`spawn_scratch_path`] returning `None`) is a no-op, never a fabricated path to reap.
-///
-/// A leaf an agent registered a git worktree inside is still removed whole: the nested
-/// worktree is not the leaf itself, so a `git worktree remove` of the leaf would fail and fall
-/// back to this same removal; the dangling admin entry it leaves is pruned by the next `git
-/// worktree prune` the worktree lifecycle runs (every unit-worktree clear on any host).
-pub fn reclaim_spawn_registered_scratch(scratch_root: &str, run_id: &str, spawn_id: &str) {
-    if let Some(path) = spawn_scratch_path(scratch_root, run_id, spawn_id) {
-        crate::reap::reap_then_remove_dir(&path, Path::new(scratch_root));
-    }
-}
-
-/// The scratch directory a blocking host's spawn `opts` owns: [`spawn_scratch_path`] under the
-/// scratch root its worktree sits in ([`spawn_scratch_root`]), the directory
-/// [`reclaim_finished_spawn_scratch`] removes at the spawn's terminus. `None` for a
-/// worktree-less spawn or a degenerate spawn id.
-pub(crate) fn blocking_spawn_scratch_dir(opts: &SpawnOpts) -> Option<PathBuf> {
-    spawn_scratch_path(&spawn_scratch_root(opts)?, &opts.run_id, &opts.id)
-}
-
-/// A blocking host's terminus reclaim: once the spawn `opts` names has finished (its process
-/// exited, whatever its outcome), reclaim the scratch rigger names for it under the scratch
-/// root its worktree sits in ([`spawn_scratch_root`]). A blocking host hands its result
-/// straight back to the conductor in-process, never through the `rigger result` courier that
-/// reclaims the scratch of a spawn it records, so without this every leaf would live for the
-/// life of the clone. A worktree-less spawn has nothing to reclaim. Best-effort, like every
-/// reclaim.
-pub fn reclaim_finished_spawn_scratch(opts: &SpawnOpts) {
-    if let Some(root) = spawn_scratch_root(opts) {
-        reclaim_spawn_registered_scratch(&root, &opts.run_id, &opts.id);
-    }
-}
-
-/// The variable that names the user cache home ([`cache_home_from`]'s `xdg`).
-pub const CACHE_HOME_ENV: &str = "XDG_CACHE_HOME";
-
-/// The user cache home: `$XDG_CACHE_HOME` when set and non-empty, else `.cache` under the home
-/// directory, else `None` in a homeless environment ([`rigger_os::home::xdg_or_home`], the
-/// rule the state home follows too). Takes the `XDG_CACHE_HOME` value and the home directory
-/// ([`rigger_os::home_dir`]) as plain arguments (never reading `std::env` itself) so it is a
-/// pure function a unit test can drive without depending on - or mutating - the real process
-/// environment.
-pub fn cache_home_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    rigger_os::home::xdg_or_home(xdg, home, &[".cache"])
-}
 
 /// What the current run's log holds for one spawn, read by [`read_or_park`].
 pub(crate) enum Logged {
@@ -316,41 +194,6 @@ mod tests {
             stage: "u".into(),
             ..SpawnOpts::new(test_spawn_host())
         }
-    }
-
-    /// The cache home is `.cache` under the home when `XDG_CACHE_HOME` is unset (the XDG-then-home
-    /// precedence is [`rigger_os::home::xdg_or_home`]'s, pinned there).
-    #[test]
-    fn the_cache_home_defaults_to_dot_cache_under_the_home() {
-        assert_eq!(
-            cache_home_from(None, Some("/home/u".into())),
-            Some(PathBuf::from("/home/u/.cache"))
-        );
-    }
-
-    #[test]
-    fn spawn_scratch_path_hex_escapes_a_dotdot_id_so_it_can_never_escape() {
-        // Regression for the spec-77 review reject: `cmd_result`'s positional spawn id carries
-        // NO format validation beyond non-empty, so a spawn id can itself be ".."
-        // (`rigger result ".." "<text>"`). `spawn_scratch_path` routes the raw id through
-        // `liveness::marker_filename`, which hex-escapes `.` (spec 77 Design
-        // `d77-injective-scratch-naming`) - prove it resolves to an ordinary, unique,
-        // non-traversal leaf rather than a fabricated no-op or a walk past its registered root.
-        assert_eq!(
-            spawn_scratch_path("/scratch", "r1", ".."),
-            Some(PathBuf::from("/scratch/agent-scratch/r1/_2e_2e"))
-        );
-    }
-
-    #[test]
-    fn spawn_scratch_path_is_none_rather_than_relative_for_an_empty_scratch_root() {
-        // Spec 104 round-4 REQUIRED FIX 3 regression: this call site went un-fixed while
-        // its two siblings (`liveness::marker_path`, `driver::claude_code::stream_path`)
-        // each hand-gained an identical empty-scratch_root guard in the same round - now
-        // all three delegate to the one shared `liveness::scratch_subpath`, so an empty
-        // root can never again collapse `Path::new("").join(SPAWN_SCRATCH_SUBDIR)` into a
-        // RELATIVE path under the caller's own current directory.
-        assert_eq!(spawn_scratch_path("", "r1", "u/implementer#0"), None);
     }
 
     #[test]
@@ -809,6 +652,7 @@ mod tests {
                 criteria: Vec::new(),
                 log: &|_| {},
                 check_emit: &crate::contextgraph::check_emit,
+                spawn_markers: &rigger_os::spawn_files::SpawnFiles,
                 spawn_host: test_spawn_host(),
                 code_store: None,
                 context: None,
@@ -883,6 +727,7 @@ mod tests {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -977,6 +822,7 @@ mod tests {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -1016,6 +862,7 @@ mod tests {
                 criteria: Vec::new(),
                 log: &|_| {},
                 check_emit: &crate::contextgraph::check_emit,
+                spawn_markers: &rigger_os::spawn_files::SpawnFiles,
                 spawn_host: test_spawn_host(),
                 code_store: None,
                 context: None,
@@ -1046,6 +893,7 @@ mod tests {
                 criteria: Vec::new(),
                 log: &|_| {},
                 check_emit: &crate::contextgraph::check_emit,
+                spawn_markers: &rigger_os::spawn_files::SpawnFiles,
                 spawn_host: test_spawn_host(),
                 code_store: None,
                 context: None,
@@ -1089,6 +937,7 @@ mod tests {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,
@@ -1163,6 +1012,7 @@ mod tests {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &crate::contextgraph::check_emit,
+            spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
             code_store: None,
             context: None,

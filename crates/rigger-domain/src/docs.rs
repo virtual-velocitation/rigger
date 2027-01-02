@@ -1985,6 +1985,47 @@ fn render_diagnose_churn_skill(ctx: &DocsContext) -> String {
     )
 }
 
+/// Render the `rigger-read-the-whole-tree` skill: a fresh reader judges the whole tree against the
+/// project's written principles, and every finding is decided. It carries no code-derived facts,
+/// so `ctx` is unused.
+fn render_read_the_whole_tree_skill(_ctx: &DocsContext) -> String {
+    render_operation_skill(
+        "rigger-read-the-whole-tree",
+        "Read the whole tree against the project's written principles - after a batch of work \
+         lands, at least weekly while work is landing, and whenever one structural defect is \
+         found, because one instance means the class. Read this before calling landed work clean \
+         because each piece passed its own review.",
+        &[],
+        &[
+            "Give the read to a fresh reader: hand it the tree and the project's written \
+             principles, and nothing about recent work. It judges the whole tree against the \
+             principles, not a diff against a criterion, and it is read-only.\n",
+            "Read for each of these:\n\n\
+             - names against what the thing holds: packages, modules, files, public types;\n\
+             - which part depends on which, against the declared direction, and every exception \
+             list in a test or a config;\n\
+             - what is specific to one host, OS, backend or tool outside its adapter;\n\
+             - logic that exists twice;\n\
+             - a file or module that holds several things;\n\
+             - each built operator-facing view against its approved design;\n\
+             - the count of suppressions (each annotation or setting that silences a check) \
+             against the last read.\n",
+            "One finding means the class: audit the whole tree for every instance of it before \
+             reporting, and report the class with each place it occurs.\n",
+            "Decide every finding. Fix it now when the fix is mechanical; otherwise record it as an \
+             obligation with an owner - `rigger emit DecisionMade` carrying `owed` with its \
+             `owner`, `reason` and `closes` - which `rigger owed` lists until it is closed. Never \
+             leave one as a note. Record the count of suppressions, so the next read has one to \
+             compare with.\n",
+        ],
+        "Do not record a finding as a lesson and move on: nobody owes a lesson a fix. And do not \
+         add an entry to an exception list to make a check pass: that hides the violation the \
+         check exists to show.\n",
+        "planning-a-spec for a finding whose fix is too large to make now; rigger-diagnose-churn \
+         for the DIFFERENT case of one unit that keeps failing review.\n",
+    )
+}
+
 /// The line stamped onto EVERY registry skill's rendered content (spec 68, Design): an
 /// agent must never install, replace, or modify the operator's own installed `rigger`
 /// binary. [`SkillEntry::render`] appends this ONCE, structurally, for every entry - it is
@@ -2025,9 +2066,9 @@ impl SkillEntry {
 /// The skill registry (spec 68, criterion 1): `using-rigger` (the driving discipline),
 /// `planning-a-spec` (the authoring discipline), the four-member per-operation family
 /// (spec 68, criterion 2), the three watch-discipline skills (spec 69, criterion 1),
-/// `spec-preflight` (spec 112, criterion 4) and `spec-meeting` (spec 205) - one skill per
-/// operation, joining this same list by appending entries, never by adding a second,
-/// independently-walked enumeration.
+/// `rigger-read-the-whole-tree`, `spec-preflight` (spec 112, criterion 4) and `spec-meeting`
+/// (spec 205) - one skill per operation, joining this same list by appending entries, never by
+/// adding a second, independently-walked enumeration.
 pub fn skill_registry() -> Vec<SkillEntry> {
     vec![
         SkillEntry {
@@ -2065,6 +2106,10 @@ pub fn skill_registry() -> Vec<SkillEntry> {
         SkillEntry {
             name: "rigger-diagnose-churn",
             body: DocBody::Rendered(render_diagnose_churn_skill),
+        },
+        SkillEntry {
+            name: "rigger-read-the-whole-tree",
+            body: DocBody::Rendered(render_read_the_whole_tree_skill),
         },
         SkillEntry {
             name: "spec-preflight",
@@ -2280,8 +2325,9 @@ mod tests {
     /// Spec 68, criterion 2 (extended by spec 69, criterion 1 with the three watch-discipline
     /// skills, by spec 112, criterion 4 with `spec-preflight` and by spec 205 with
     /// `spec-meeting`): the four-member per-operation family, the three watch skills, the
-    /// preflight skill AND the meeting skill are IN the registry, each name present exactly
-    /// once, alongside (not instead of) `using-rigger` and `planning-a-spec`.
+    /// whole-tree read, the preflight skill AND the meeting skill are IN the registry, each
+    /// name present exactly once, alongside (not instead of) `using-rigger` and
+    /// `planning-a-spec`.
     #[test]
     fn registry_names_all_four_per_operation_skills_exactly_once_each() {
         let names: Vec<&str> = skill_registry().iter().map(|e| e.name).collect();
@@ -2295,6 +2341,7 @@ mod tests {
             "rigger-watch-a-run",
             "rigger-restore-the-dash",
             "rigger-diagnose-churn",
+            "rigger-read-the-whole-tree",
             "spec-preflight",
             "spec-meeting",
         ] {
@@ -2306,8 +2353,8 @@ mod tests {
         }
         assert_eq!(
             names.len(),
-            11,
-            "the registry must have exactly 11 entries; got {names:?}"
+            12,
+            "the registry must have exactly 12 entries; got {names:?}"
         );
     }
 

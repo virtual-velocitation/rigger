@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    clone_stamp, conductor, config, config_store, current_run_units, derived_events_held,
+    footprint_advisories, footprint_report, format_residue, git_repo_at, gitsemver,
+    graph_passed_over_note, graph_rebuild_owed_note, hooks, human_size, if_any, instructions,
+    live_slugs, metrics, open_project_code_store, open_sqlite_store, project_in_tree,
+    project_instruction_layer, read_model_drift, read_project_id, rendered_docs, resolve_store,
+    run_stream_of, runscope, scan_residue, spec_lint_warning_lines, store_selection,
+    store_to_read_in, subprocess, version_line, watch, write_docs, Direction, EventStore, Filter,
+    FootprintCategory, GateRequirements, Namespaced, Path, PathBuf, Res, RunUnits, Site,
+    StoreLocation, StoreSelection, BUILD_PROVENANCE, GITSEMVER_VERSION, PROJECT_ID_FILE,
+    RIGGER_DIR,
+};
 use std::time::{Duration, Instant};
 
 /// Whether the tracked `.rigger/project.id` is present (and non-blank) for the project at
@@ -1076,6 +1087,10 @@ pub(crate) fn cmd_instructions(_args: &[String]) -> Res {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        legacy_identity_at, project_identity_at, skill_source_rel, Stamp, Store,
+        HANDBOOK_DISCIPLINE_REL, PLANNING_FIELD_GUIDE_REL,
+    };
     use super::*;
 
     /// THE LIVE UNITS ARE THIS CLONE'S: over a record on which another clone started its run since,

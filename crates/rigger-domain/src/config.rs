@@ -45,13 +45,13 @@ pub fn err(msg: impl Into<String>) -> Error {
 /// violation, on any config struct, at any nesting depth, reads the same way. What the
 /// parser wrote after the field's name follows: the keys it accepts there, and the position
 /// where it gives one (spec 231). Every OTHER parse error (a type mismatch, a missing field,
-/// malformed YAML, ...) is not this shape and passes through with `serde_yaml`'s own message
+/// malformed YAML, ...) is not this shape and passes through with `yaml_serde`'s own message
 /// unchanged.
 ///
 /// THE DOTTED PATH IS TRACKED STRUCTURALLY (spec 102 Design, amended at
-/// rigger-run@3df56f8): it comes from [`serde_path_to_error`] wrapping the `serde_yaml`
+/// rigger-run@3df56f8): it comes from [`serde_path_to_error`] wrapping the `yaml_serde`
 /// deserializer, never from searching the rendered error text. Three earlier rounds tried
-/// exactly that - reformatting `serde_yaml`'s own already-path-prefixed message by
+/// exactly that - reformatting `yaml_serde`'s own already-path-prefixed message by
 /// scanning it for delimiters (`": "`, `` "unknown field `" ``, `` "`, expected " ``) -
 /// and each round's fix admitted a new way an operator-controlled key or value could echo
 /// whichever delimiter the scan anchored on, up to a genuinely ambiguous input (an unknown
@@ -70,7 +70,7 @@ pub fn err(msg: impl Into<String>) -> Error {
 /// mismatch whose invalid VALUE happens to contain the text `"unknown field \`"`) reuses
 /// that same structural certainty instead of scanning for a marker: with the exact,
 /// already-trusted parent path and field name in hand, the only question left is whether
-/// `serde_yaml`'s own message is literally `"<parent>: unknown field \`<field>\`..."` (or,
+/// `yaml_serde`'s own message is literally `"<parent>: unknown field \`<field>\`..."` (or,
 /// at the document root, `"unknown field \`<field>\`..."`) - a plain prefix check against
 /// two known strings, never a search for a delimiter that content elsewhere in the message
 /// could also contain, so it cannot be fooled by what either string happens to hold.
@@ -78,7 +78,7 @@ pub fn err(msg: impl Into<String>) -> Error {
 /// Two bugs in HOW that plan is carried out (not in where the path comes from) surfaced a
 /// round later, both in this function's own recomposition of `e.path()`'s segments back
 /// into text: (1) the parent-path join was unconditional `.join(".")` over pre-stringified
-/// segments, which puts a "." before a `Segment::Seq` index - `serde_yaml`'s own rendering
+/// segments, which puts a "." before a `Segment::Seq` index - `yaml_serde`'s own rendering
 /// (and `serde_path_to_error::Path`'s own `Display`, relied on for the FULL path) never
 /// does, so the classification silently missed every unknown field inside a `Vec<T>`
 /// element. (2) the reported path joined a `Segment::Map` key's raw text with the same "."
@@ -94,7 +94,7 @@ pub fn parse_yaml_naming_unknown_keys<T>(body: &str) -> Result<T, String>
 where
     T: serde::de::DeserializeOwned,
 {
-    let de = serde_yaml::Deserializer::from_str(body);
+    let de = yaml_serde::Deserializer::from_str(body);
     serde_path_to_error::deserialize(de).map_err(|e| {
         // Segments computed from the tracker's path BEFORE `into_inner` consumes `e`.
         let segments: Vec<serde_path_to_error::Segment> = e.path().iter().cloned().collect();
@@ -104,7 +104,7 @@ where
             // unknown-key shape by construction.
             return inner_msg;
         };
-        // RAW (unescaped) rendering: must match `serde_yaml`'s own message text exactly, so
+        // RAW (unescaped) rendering: must match `yaml_serde`'s own message text exactly, so
         // it uses the same Seq-skips-separator rule that text does, never escaping (escaping
         // would make a dot-bearing key's `expected_prefix` diverge from `inner_msg`, which
         // never escapes either).
@@ -126,7 +126,7 @@ where
 }
 
 /// Render `segments` as a dotted path, reproducing `serde_path_to_error::Path`'s (and
-/// `serde_yaml`'s own internal `Path`'s) separator rule: no "." before a `Segment::Seq`
+/// `yaml_serde`'s own internal `Path`'s) separator rule: no "." before a `Segment::Seq`
 /// index, so `[N]` glues to its parent exactly like both libraries' `Display` impls already
 /// do. Neither exposes a public way to build a `Path` over a sub-slice of segments, so this
 /// is the only way to keep a PREFIX rendering (`segments[..len-1]`) in step with their
@@ -135,7 +135,7 @@ where
 /// `escape_keys` additionally backslash-escapes a literal "." or "\\" inside a
 /// `Segment::Map`/`Segment::Enum` key's own text, so the returned string can always be told
 /// apart from one where that "." was a real separator: with escaping off this exactly
-/// reproduces the raw text `serde_yaml` embeds in its own message (needed to classify it);
+/// reproduces the raw text `yaml_serde` embeds in its own message (needed to classify it);
 /// with escaping on it produces the path reported to the operator.
 fn render_path_segments(segments: &[serde_path_to_error::Segment], escape_keys: bool) -> String {
     use serde_path_to_error::Segment;
@@ -241,18 +241,18 @@ fn effort_text<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    fn text(value: serde_yaml::Value) -> String {
+    fn text(value: yaml_serde::Value) -> String {
         match value {
-            serde_yaml::Value::String(written) => written,
-            serde_yaml::Value::Number(number) => number.to_string(),
-            serde_yaml::Value::Bool(flag) => flag.to_string(),
-            serde_yaml::Value::Tagged(tagged) => text(tagged.value),
-            serde_yaml::Value::Null
-            | serde_yaml::Value::Sequence(_)
-            | serde_yaml::Value::Mapping(_) => String::new(),
+            yaml_serde::Value::String(written) => written,
+            yaml_serde::Value::Number(number) => number.to_string(),
+            yaml_serde::Value::Bool(flag) => flag.to_string(),
+            yaml_serde::Value::Tagged(tagged) => text(tagged.value),
+            yaml_serde::Value::Null
+            | yaml_serde::Value::Sequence(_)
+            | yaml_serde::Value::Mapping(_) => String::new(),
         }
     }
-    serde_yaml::Value::deserialize(deserializer).map(text)
+    yaml_serde::Value::deserialize(deserializer).map(text)
 }
 
 /// Gate is a verification command plus how much it is trusted.
@@ -2270,7 +2270,7 @@ mod tests {
             let text = format!(
                 "defaults: {{speculation_width: {width}}}\nstages:\n  {implement}\n  s: {stage}\n"
             );
-            let workflow: Workflow = serde_yaml::from_str(&text).unwrap();
+            let workflow: Workflow = yaml_serde::from_str(&text).unwrap();
             let raced = workflow.effective_speculation_width(&workflow.stages["s"]);
             assert_eq!(raced, want, "{text}");
         }
