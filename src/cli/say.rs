@@ -11,7 +11,12 @@
 //! through a [`Bell`].
 
 use super::talk::{Did, Done};
-use super::*;
+use super::{
+    clone_stamp, guard, handed_stamp, if_any, on_the_run, open_progress_backend,
+    over_the_run_store_at, owned, relaunch, require_store_dir, session_spawn, store_to_report,
+    this_clone, IfMoved, KeptStore, Namespaced, Path, Res, StoreLocation, StoreSelection,
+    EVENT_LOG,
+};
 use rigger::claude_typed::TypedInSession;
 use rigger::eventstore::utc;
 use rigger::message_store::{self, Heard, Said};

@@ -3,7 +3,9 @@
 
 use super::say::unknown;
 use super::talk::{Did, Done};
-use super::*;
+use super::{
+    on_the_run, over_the_run_store_at, relaunch, require_store_dir, this_clone, IfMoved, Res,
+};
 use rigger::labels::{Label, Listens};
 use rigger::listening::Asked;
 use rigger::listening_store::{self, Listing};

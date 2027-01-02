@@ -4,7 +4,7 @@
 //! running the gate again on the same commit. With no driver serving, the verb runs the gate for
 //! information only and records nothing ([`conductor::run_gate_for_information`]).
 
-use super::*;
+use super::{conductor, load_run_config, over_the_run_store, ExecRunner, Path, Res, Site};
 
 use rigger::gate_channel::{GateReply, GateRequest};
 

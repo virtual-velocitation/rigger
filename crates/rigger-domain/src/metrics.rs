@@ -3367,7 +3367,6 @@ mod tests {
         ev(TYPE_UNIT_STATUS, r#"{"id":"b","status":"canary-run"}"#)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn canary_outcome(
         id: &str,
         class: &str,
@@ -3399,7 +3398,6 @@ mod tests {
 
     /// Like [`canary_outcome`] but also carries a `findings_raised` per-tier map (the
     /// FINDINGS VOLUME criterion's field), for the tests that fold that measure.
-    #[allow(clippy::too_many_arguments)]
     fn canary_outcome_with_findings(
         id: &str,
         class: &str,

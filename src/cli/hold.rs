@@ -3,7 +3,7 @@
 //! the clone's own, whichever other runs are live on the record (spec 215). Both append
 //! through the run's folding store, on the compare-and-append every hold writer shares.
 
-use super::*;
+use super::{on_the_run, runscope, runscope_store, Res};
 
 /// `rigger hold --reason <text>`: hold the current run for the operator, the text the hold's
 /// action, an empty text included, carrying the open hold's latest model forward, and name the

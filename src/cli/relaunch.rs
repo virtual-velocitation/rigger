@@ -48,7 +48,13 @@
 //! reaped by the login that finds no relaunch owed: a run that ended, a run last started without
 //! the flag, a record a relaunch cleared, and a project or store since removed.
 
-use super::*;
+use super::{
+    append_line, conductor, env_conn, ledger, main_worktree_or_refuse, moved_from, on_the_run,
+    over_the_run_store_at, require_store_dir_in, resolve_run_base, running_executable, runscope,
+    runscope_store, stderr_line, step_lock, watch, EventStore, HeldLock, IfMoved, Path, PathBuf,
+    Position, Res, RunArgs, Site, StoreKind, StoreLocation, StoreSelection, AT_LOGIN_FLAG,
+    CONN_ENV, RELAUNCH_AT_LOGIN_FLAG, RIGGER_DIR,
+};
 use rigger::interrupt::{empty_on_interrupt, InterruptTrigger};
 use rigger::login_start::{run_key, sweep, LoginStart};
 use rigger::operator_lines::{a_start_sets_it_going, start_by_hand, STATUS_SETS_IT_GOING};
@@ -1160,6 +1166,7 @@ fn standing_executable() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{acquire_step_lock, Event, ExpectedRevision, Namespaced, Store};
     use super::*;
 
     /// A driver is at work only while the step lock holds a record and is held, or while the relaunch

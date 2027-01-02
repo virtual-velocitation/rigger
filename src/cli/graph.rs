@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    community, conductor, configured_grounder, contextgraph, fold_clause, if_any, json_type_name,
+    mcpserver, open_graph, open_head, open_project_code_store, over_the_run_store_at,
+    owning_graph_to_read, refresh_registry_entry, relaunch, require_store_dir,
+    require_store_dir_in, resolve_store, session_spawn, store_to_write_in, tree_source,
+    ContextGraph, IfMoved, Located, Path, PathBuf, Position, ReadGraph, Res, Sidecar, Site,
+    SiteOpens,
+};
 use rigger::code_facts::Recorded;
 use rigger::operator_lines;
 use rigger_domain::code_view::{tests_hidden_line, Tests, ViewFilter};
@@ -1035,6 +1042,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{RIGGER_DIR, WORKFLOW_FILE};
     use super::*;
     use std::cell::Cell;
 

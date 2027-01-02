@@ -1733,12 +1733,12 @@ async fn forward_loop(
                     return;
                 }
             }
-            Ok(Ok(None)) => {}
+            // `Err` is a timeout; re-check stop
+            Ok(Ok(None)) | Err(_) => {}
             Ok(Err(e)) => {
                 *err.lock().unwrap() = Some(e.to_string());
                 return;
             }
-            Err(_) => {} // timeout; re-check stop
         }
     }
 }

@@ -2392,7 +2392,6 @@ impl PartRecordView {
 /// ready-to-release handoff names (spec 38, criterion 3), threaded from the serving command, with
 /// the pieces waiting for a question, which read as waiting on it, and those that went on with
 /// its answer, which read as answered (spec 202).
-#[allow(clippy::too_many_arguments)]
 pub fn build_state(
     events: &[Event],
     graph: &Graph,
@@ -4433,7 +4432,6 @@ impl Response {
 
     fn reason(&self) -> &'static str {
         match self.status {
-            200 => "OK",
             400 => "Bad Request",
             403 => "Forbidden",
             404 => "Not Found",
@@ -4477,7 +4475,6 @@ impl Response {
 /// `run_branch`/`base` name the release target for the ready-to-release handoff (spec 38,
 /// criterion 3) the `/api/state` body carries on a done run, which says nothing of questions here:
 /// the server answers them beside its events ([`DashInputs`]).
-#[allow(clippy::too_many_arguments)]
 pub fn route(
     method: &str,
     target: &str,
@@ -4679,7 +4676,6 @@ fn count_withheld(withheld: &Graph, held: impl FnOnce() -> Vec<String>) -> usize
 /// the overview reports, and that describes `graph_label`, which the run snapshot states and each
 /// graph view states with its own count. `root` is the project's folder the events were read at, ""
 /// where that is not known.
-#[allow(clippy::too_many_arguments)]
 fn route_hiding(
     method: &str,
     target: &str,
@@ -5287,7 +5283,6 @@ fn report_error(
 /// `/api/state`, and any later one acting on it - calls it over the root and the run events of its
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
-#[allow(clippy::too_many_arguments)]
 pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, V, I, C, B>(
     listener: TcpListener,
     provider: F,
@@ -5549,7 +5544,6 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
-#[allow(clippy::too_many_arguments)]
 fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, J, U, I, C, B>(
     request: Request,
     provider: &Arc<F>,
