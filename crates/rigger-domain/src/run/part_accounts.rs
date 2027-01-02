@@ -4417,7 +4417,7 @@ mod tests {
     /// WHAT A RUN WROTE OVER THE OWNER'S WORDS is the account of each file he corrected that now exists for the
     /// run, where a piece of it landed that over his correction, directly or through another account of the run;
     /// by the name the file has now. Nothing is of one written over what another run had put in place of his words,
-    /// of a confirmation, or of a file he corrected again or whose account he accepted since.
+    /// of a confirmation, or of a file he corrected again or whose account he accepted since, or that the run deleted.
     #[test]
     fn what_a_run_wrote_over_the_owners_words_is_told_while_he_has_not_spoken_again() {
         let over_one = |id: &str| json!({"correction": id});
@@ -4444,6 +4444,13 @@ mod tests {
                 ("u", vec![]),
                 ("", vec![]),
             ],
+            here: vec!["new"],
+            ..line()
+        };
+        // `v` did with the file what `renamed` tells once `u` had landed, and the tree holds `here` now.
+        let gone = |renamed, here| LineSeen {
+            in_tree: vec![("", vec![]), ("v", renamed), ("u", vec![]), ("", vec![])],
+            here,
             ..line()
         };
         let confirms = |path: &str| {
@@ -4598,6 +4605,18 @@ mod tests {
                 "corrected again since by that name",
                 [c("1", FILE), u(), confirms("new"), c("2", "new")].concat(),
                 moved(),
+                &[],
+            ),
+            (
+                "deleted since by another piece",
+                [c("1", FILE), u()].concat(),
+                gone(vec![], vec![]),
+                &[],
+            ),
+            (
+                "deleted since by another piece, which gave another file its path",
+                [c("1", FILE), u()].concat(),
+                gone(vec![(FILE, "g")], vec![FILE]),
                 &[],
             ),
             (
