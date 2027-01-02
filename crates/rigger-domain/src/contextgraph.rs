@@ -1,5 +1,5 @@
 //! The context graph's domain model and its interface: the node, edge and relation vocabulary, the
-//! graph and call-graph values, the event types and payloads the offline passes record, and the
+//! graph and call-graph values, the event types and payloads of the log, and the
 //! `RecordFold`, `ContextGraph` and `Neighbors` traits, plus the pure query engine over a projected [`Graph`] (`query`). The
 //! sqlite projector lives in `rigger-graph`.
 
@@ -32,11 +32,12 @@ pub const KIND_LESSON: &str = "lesson";
 /// A workflow STAGE node (spec 92 criterion 2, THE WHOLE PRODUCT IS COVERED): one entry of the
 /// project's own `.rigger/workflow.yml` `stages:` map (`plan`, `implement`, `checkin`, ...) - the
 /// workflow DEFINITION itself, never a live run's per-unit instance (spec 43 de-noised those; a
-/// `stage` node is definitional, folded from a `DocConceptExtracted` event exactly like a
-/// `design-doc`, never from a run's `UnitStarted`/`UnitIntegrated`). Its id is `stage:<name>`,
-/// matching the Design text's own `stage:implement` example. Distinct from [`KIND_UNIT`] (a
-/// de-noised run-instance kind no fold projects any more) and reuses [`KIND_GATE`] / [`KIND_AGENT`]
-/// for the sibling `gate:<name>` / `agent:<name>` definition nodes this same pass folds.
+/// `stage` node is definitional, read from the workflow file by the code graph
+/// ([`crate::code_graph`]) exactly like a `design-doc`, never from a run's
+/// `UnitStarted`/`UnitIntegrated`). Its id is `stage:<name>`, matching the Design text's own
+/// `stage:implement` example. Distinct from [`KIND_UNIT`] (a de-noised run-instance kind no fold
+/// projects any more) and reuses [`KIND_GATE`] / [`KIND_AGENT`] for the sibling `gate:<name>` /
+/// `agent:<name>` definition nodes the same file gives.
 pub const KIND_STAGE: &str = "stage";
 /// A review finding a lens / adversary raised about a unit's files. It is the
 /// cross-agent memory the three review tiers communicate THROUGH: a reviewer emits
@@ -44,9 +45,9 @@ pub const KIND_STAGE: &str = "stage";
 /// later tiers (and concurrent lenses) RETRIEVE it via grounding, never via the
 /// conductor hand-threading one agent's stdout into another's prompt.
 pub const KIND_FINDING: &str = "finding";
-/// A definition site extracted from source (a function, type, module, and so on): the code
-/// half of the one graph (spec 29a). Folded from a `CodeEntityExtracted` event, so code
-/// structure is a rebuildable projection over the log, not a mutable side index. Its id is
+/// A definition site extracted from source (a function, type, module, and so on): the code half of
+/// the one graph (spec 29a). Made by the code graph ([`crate::code_graph`]) from a file's facts, so
+/// code structure is derived from the tree and never recorded on the log. Its id is
 /// `<file>::<path>`, the path its language gives it in the file (spec 119, IDS FOLLOW THE
 /// LANGUAGE'S PATH: `T::new`, `S.field`, a file-level definition's own name); its attrs carry the
 /// name, its leaf, the rigger `Kind` string, the 1-based line, and the language it was parsed as.
@@ -91,9 +92,9 @@ pub const CODE_KIND_VARIANT: &str = "variant";
 /// The code kind of a variable.
 pub const CODE_KIND_VARIABLE: &str = "variable";
 /// Every code kind, in the order that settles a node the definitions of one file share: of the
-/// definitions one generation of a file asserts on one node, the node takes the kind and line of
-/// the one whose kind comes first here, the lower line and then the lesser kind string breaking
-/// a tie. A kind string outside the list ranks with [`CODE_KIND_OTHER`], last.
+/// definitions of one file sharing a node, the node takes the kind and line of the one whose kind
+/// comes first here, the lower line and then the lesser kind string breaking a tie. A kind string
+/// outside the list ranks with [`CODE_KIND_OTHER`], last.
 pub const CODE_KIND_PRECEDENCE: [&str; 16] = [
     CODE_KIND_TYPE,
     CODE_KIND_TRAIT,
@@ -140,55 +141,56 @@ pub fn is_call_target(kind: Option<&str>) -> bool {
 
 /// Whether a node of `kind` holds a grouping attachment of relation `rel`: a community's
 /// `IN_COMMUNITY` edge only from a `file` or a `code-entity`, a concept's `REALIZES` from any
-/// member. The fold detaches and revives by it, and the composed view joins the tree's groupings
-/// by it.
+/// member. The composed view joins the tree's groupings by it.
 pub fn holds_attachment(kind: &str, rel: &str) -> bool {
     rel != REL_IN_COMMUNITY || [KIND_FILE, KIND_CODE_ENTITY].contains(&kind)
 }
 
 /// A source file container node (spec 29a): the `<rel-path>` node that holds a file's top-level
-/// extracted definitions through `CONTAINS`, each nested one hanging off its parent instead
-/// (spec 119, CONTAINS IS STRUCTURE). Folded alongside the entities, so a query can reach a
-/// file's structure the same way it reaches the decisions that govern the file.
+/// extracted definitions through `CONTAINS`, each nested one hanging off its parent instead (spec
+/// 119, CONTAINS IS STRUCTURE). Made alongside the entities, so a query can reach a file's
+/// structure the same way it reaches the decisions that govern the file.
 pub const KIND_FILE: &str = "file";
 /// A design-intent doc / doc-section node (spec 29b): a reference-architecture doc,
 /// `architecture.md`, or an addendum (and its `##` sections) ingested as first-class design
-/// knowledge. Folded from a `DocConceptExtracted` event, so the reference architecture becomes a
-/// set of queryable nodes in the very graph it specifies. Its id is the doc's relative path (a
-/// whole-doc node) or `<doc>#<section-slug>` (a section node); its attrs carry the title and the
-/// source doc. This is the design half of the one graph (the RA / addenda / `architecture.md`).
+/// knowledge. Made by the code graph ([`crate::code_graph`]) from the doc, so the reference
+/// architecture becomes a set of queryable nodes in the very graph it specifies. Its id is the
+/// doc's relative path (a whole-doc node) or `<doc>#<section-slug>` (a section node); its attrs
+/// carry the title and the source doc. This is the design half of the one graph (the RA / addenda /
+/// `architecture.md`).
 pub const KIND_DESIGN_DOC: &str = "design-doc";
 /// A load-bearing architecture-decision node (spec 29b): an ADR, a `design-intent-gaps` entry, or
-/// any recorded decision that CONSTRAINS the code. Folded from a `DocConceptExtracted` event, so
-/// an agent editing a subsystem reaches the load-bearing decision that binds it. Distinct from the
-/// dev-loop `decision` kind (a `DecisionMade` from the run's own event stream): an `arch-decision`
-/// is design knowledge ingested from a doc, keyed by its source path.
+/// any recorded decision that CONSTRAINS the code. Made by the code graph ([`crate::code_graph`])
+/// from the doc, so an agent editing a subsystem reaches the load-bearing decision that binds it.
+/// Distinct from the dev-loop `decision` kind (a `DecisionMade` from the run's own event stream):
+/// an `arch-decision` is design knowledge ingested from a doc, keyed by its source path.
 pub const KIND_ARCH_DECISION: &str = "arch-decision";
 /// A handbook-rule node (spec 29b): a spec-shape or loop-discipline rule that GOVERNS authoring.
-/// Folded from a `DocConceptExtracted` event, so a reviewer reaches the rule that governs a file.
+/// Made by the code graph ([`crate::code_graph`]) from the doc, so a reviewer reaches the rule that
+/// governs a file.
 pub const KIND_HANDBOOK_RULE: &str = "handbook-rule";
 /// A rationale node (spec 29b): a `# WHY:` / `# NOTE:` inline comment attached to a code entity,
-/// capturing the LOCAL design intent behind that code. Folded from a `DocConceptExtracted` event;
-/// its id is `<file>#L<line>` (the comment's source site), so a later criterion can link it to the
-/// entity it explains.
+/// capturing the LOCAL design intent behind that code. Made by the code graph
+/// ([`crate::code_graph`]) from the comment; its id is `<file>#L<line>` (the comment's source
+/// site), so a later criterion can link it to the entity it explains.
 pub const KIND_RATIONALE: &str = "rationale";
 /// A coupling-community node (spec 53): a derived subsystem - a set of code entities and files that
 /// call and reference each other densely, regardless of directory - grouped by the offline,
 /// deterministic community-detection pass. Its id is `community/<resolution>/<n>` (so distinct
 /// resolution grains coexist as distinct communities); its attrs carry the `resolution`, the pass's
-/// content `hash`, and a deterministic `label` (its highest-degree member's label). Folded from a
-/// `CommunityAssigned` event, never computed at request time, so the `lens=code` view is a pure read
-/// over an already-projected grouping.
+/// content `hash`, and a deterministic `label` (its most-coupled member's name). Computed by
+/// [`crate::groupings`] over the code view: the default grain when the code store advances, any
+/// other when a reader asks for it.
 pub const KIND_COMMUNITY: &str = "community";
-/// A concept node (spec 54, the CONCEPTS lens): a derived IDEA the project is about - "the knowledge
-/// graph", "review adjudication" - a connected region of the INTENT layer (design docs, handbook
-/// rules, specs, rationale) plus the code that layer governs/specifies/constrains/explains, grouped
-/// by the offline, deterministic derivation. Concepts cannot be read off ids or directories; they
-/// span both. Its id is `concept/<resolution>/<n>` (so distinct resolution grains coexist as distinct
-/// concepts); its attrs carry the `resolution`, the pass's content `hash`, and a deterministic
-/// `label` (the title of its most-central document member). Folded from a `ConceptDerived` event,
-/// never computed at request time, so the `lens=concepts` view is a pure read over an
-/// already-projected grouping.
+/// A concept node (spec 54, the CONCEPTS lens): a derived IDEA the project is about - "the
+/// knowledge graph", "review adjudication" - a connected region of the INTENT layer (design docs,
+/// handbook rules, specs, rationale) plus the code that layer
+/// governs/specifies/constrains/explains, grouped by the offline, deterministic derivation.
+/// Concepts cannot be read off ids or directories; they span both. Its id is
+/// `concept/<resolution>/<n>` (so distinct resolution grains coexist as distinct concepts); its
+/// attrs carry the `resolution`, the pass's content `hash`, and a deterministic `label` (the title
+/// of its most-central document member). Computed by [`crate::groupings`] over the code view: the
+/// default grain when the code store advances, any other when a reader asks for it.
 pub const KIND_CONCEPT: &str = "concept";
 
 // Edge relationships.
@@ -204,135 +206,133 @@ pub const REL_ASSIGNED_TO: &str = "ASSIGNED_TO";
 /// the `by` agent to the finding node).
 pub const REL_RAISED: &str = "RAISED";
 /// A definition's parent CONTAINS it (spec 29a; spec 119, CONTAINS IS STRUCTURE): the structural
-/// edge from an enum to its variant, a struct, union or variant to its field, an impl or trait
-/// to its associated item, an inline mod or enclosing fn to its item, and from a `file` node to
-/// each `code-entity` node folded from a definition of that file with no parent; and from a
-/// `mod x;` node to the file its module row resolves to (spec 117, MODULE ROOTS AT READ), which
-/// declares a module and couples nothing ([`declares_a_module`]).
+/// edge from an enum to its variant, a struct, union or variant to its field, an impl or trait to
+/// its associated item, an inline mod or enclosing fn to its item, and from a `file` node to each
+/// `code-entity` node of a definition of that file with no parent; and from a `mod x;` node to the
+/// file its module row resolves to (spec 117, MODULE ROOTS AT READ), which declares a module and
+/// couples nothing ([`declares_a_module`]).
 pub const REL_CONTAINS: &str = "CONTAINS";
-/// A file REFERENCES a code symbol (spec 29a): the structural edge folded from a call reference's
-/// `EdgeInferred` event (one with no `ref_kind`; a tagged one folds none, spec 117), from the
-/// referencing `file` node to the referenced symbol's file-scoped `code-entity` id. A confidence
-/// tier is layered onto this edge by a later criterion; this criterion only makes the structural
-/// edge exist.
+/// A file REFERENCES a code symbol (spec 29a): the structural edge the resolver makes
+/// ([`crate::resolve::Resolver::each_mention_link`]) of a call, from the `file` node to where the
+/// call lands, and of a tagged reference, from the definition enclosing it (the `file` node when
+/// none does) to the one candidate its rule takes (spec 117).
 pub const REL_REFERENCES: &str = "REFERENCES";
 /// A caller-attributed call edge (spec 37): `<file>::<caller> --CALLS--> <callee>` from the
 /// definition enclosing the call, or `<file> --CALLS--> <callee>` from the file when the call sits
 /// outside every definition (a module-level call), so every call has a caller. A tagged reference
-/// (a top-level `use`/import) folds no CALLS edge (spec 117).
-/// It is added ALONGSIDE the file-level [`REL_REFERENCES`] edge (purely additive; the same callee
-/// resolution the REFERENCES edge uses), so one `subgraph` around a symbol answers "who calls it" by
-/// function or module, not merely "referenced from which file". Re-extraction supersedes a file's
-/// CALLS edges under the same `fresh` batch boundary as its other structural edges (spec 29a).
+/// (a top-level `use`/import) makes no CALLS edge (spec 117). It is added ALONGSIDE the file-level
+/// [`REL_REFERENCES`] edge (purely additive; the same callee resolution the REFERENCES edge uses),
+/// so one `subgraph` around a symbol answers "who calls it" by function or module, not merely
+/// "referenced from which file".
 pub const REL_CALLS: &str = "CALLS";
 /// A `design-doc` SPECIFIES (designs) a code node (spec 29b): the design-intent edge from a
 /// reference-architecture / `architecture.md` / addendum node to the subsystem it designs, so a
-/// `subgraph` traversal from a touched file reaches the RA section that designed it. Folded from a
-/// `DocLinkExtracted` event at [`TIER_EXTRACTED`] (an explicit design fact recorded on the log).
+/// `subgraph` traversal from a touched file reaches the RA section that designed it. Made by the
+/// code graph ([`crate::code_graph`]) at [`TIER_EXTRACTED`] (an explicit design fact).
 pub const REL_SPECIFIES: &str = "SPECIFIES";
-/// An `arch-decision` CONSTRAINS a code node (spec 29b): the design-intent edge from a
-/// load-bearing decision / ADR / `design-intent-gaps` entry to the code it binds, so an agent
-/// editing a subsystem reaches the decision that constrains it. Folded from a `DocLinkExtracted`
-/// event at [`TIER_EXTRACTED`]. A `handbook-rule` reuses [`REL_GOVERNS`] for its rule-governs-code
-/// edge (no second governs relation is minted).
+/// An `arch-decision` CONSTRAINS a code node (spec 29b): the design-intent edge from a load-bearing
+/// decision / ADR / `design-intent-gaps` entry to the code it binds, so an agent editing a
+/// subsystem reaches the decision that constrains it. Made by the code graph ([`crate::code_graph`])
+/// at [`TIER_EXTRACTED`]. A `handbook-rule` reuses [`REL_GOVERNS`] for its rule-governs-code edge
+/// (no second governs relation is minted).
 pub const REL_CONSTRAINS: &str = "CONSTRAINS";
-/// A `rationale` EXPLAINS a code node (spec 29b): the design-intent edge from a `# WHY:` / `# NOTE:`
-/// comment site to the code it explains (its file), so a traversal reaches the local intent behind
-/// an entity. Folded from a `DocLinkExtracted` event at [`TIER_EXTRACTED`]. Lower-case by spec, to
-/// read as a design-intent relation distinct from the upper-case dev-loop / code rels.
+/// A `rationale` EXPLAINS a code node (spec 29b): the design-intent edge from a `# WHY:` / `#
+/// NOTE:` comment site to the code it explains (its file), so a traversal reaches the local intent
+/// behind an entity. Made by the code graph ([`crate::code_graph`]) at [`TIER_EXTRACTED`].
+/// Lower-case by spec, to read as a design-intent relation distinct from the upper-case dev-loop /
+/// code rels.
 pub const REL_EXPLAINS: &str = "explains";
-/// A `design-doc` REFERENCES another doc / code node (spec 29b): the design-intent edge folded from
-/// a markdown link / ADR citation (doc->doc or doc->code), so a cited addendum or subsystem is
-/// reachable from the doc that cites it. Folded from a `DocLinkExtracted` event at
+/// A `design-doc` REFERENCES another doc / code node (spec 29b): the design-intent edge made from a
+/// markdown link / ADR citation (doc->doc or doc->code), so a cited addendum or subsystem is
+/// reachable from the doc that cites it. Made by the code graph ([`crate::code_graph`]) at
 /// [`TIER_EXTRACTED`]. Lower-case `references` (a doc citation) is deliberately distinct from the
 /// upper-case [`REL_REFERENCES`] code-symbol structural edge (spec 29a) - two relations, two id
 /// spaces, never conflated.
 pub const REL_DOC_REFERENCES: &str = "references";
 /// A code node is `IN_COMMUNITY` a derived coupling community (spec 53): the membership edge from a
-/// code entity / file node to its [`KIND_COMMUNITY`] super-node, folded from a `CommunityAssigned`
-/// event. Every node carries at most ONE live membership per resolution grain (a re-run at a
-/// resolution supersedes that grain's prior memberships; other grains stay live), so the
-/// `lens=code` view buckets each member by its one live community. Folded at [`TIER_INFERRED`] - a
-/// derived grouping, one confidence step below the explicit structural edges it is detected over.
+/// code entity / file node to its [`KIND_COMMUNITY`] super-node, joined on by the composed graph
+/// ([`crate::composed`]) from the computed groupings. Every node carries at most ONE membership per
+/// resolution grain, so the `lens=code` view buckets each member by its one community. Its tier is
+/// [`TIER_INFERRED`] - a derived grouping, one confidence step below the explicit structural edges
+/// it is detected over.
 pub const REL_IN_COMMUNITY: &str = "IN_COMMUNITY";
 /// A test entity TESTS the community or concept whose product it proves (the code store's test
 /// views): the edge from the test entity to the cluster holding the plurality of the product
 /// definitions it proves, drawn as that cluster's "tests" group. It is never membership: a
 /// cluster's members stay product code under every filter. Present only when tests are shown.
 pub const REL_TESTS: &str = "TESTS";
-/// A node REALIZES a derived concept (spec 54): the membership edge from a member node (a design-doc,
-/// handbook-rule, spec, rationale, or the code entity / file the intent layer attaches to) to its
-/// [`KIND_CONCEPT`] super-node, folded from a `ConceptRealized` event. Direction: the concept is
-/// realized BY its members (`<member> --REALIZES--> <concept>`), recorded in ONE direction
-/// consistently so the projection queries it uniformly. Every node carries at most ONE live
-/// membership per resolution grain (a re-run at a resolution supersedes that grain's prior
-/// memberships; other grains stay live), so the `lens=concepts` view buckets each member by its one
-/// live concept. Folded at [`TIER_INFERRED`] - a derived grouping, one confidence step below the
-/// explicit intent edges it is detected over, mirroring the 53 `IN_COMMUNITY` split.
+/// A node REALIZES a derived concept (spec 54): the membership edge from a member node (a
+/// design-doc, handbook-rule, spec, rationale, or the code entity / file the intent layer attaches
+/// to) to its [`KIND_CONCEPT`] super-node, joined on by the composed graph ([`crate::composed`])
+/// from the computed groupings. Direction: the concept is realized BY its members (`<member>
+/// --REALIZES--> <concept>`), recorded in ONE direction consistently so every query reads it one
+/// way. The derivation places each member in at most ONE concept per resolution grain; a decision
+/// governing a member document realizes that document's concepts besides. Its tier is
+/// [`TIER_INFERRED`] - a derived grouping, one confidence step below the explicit intent edges it
+/// is detected over, mirroring the 53 `IN_COMMUNITY` split.
 pub const REL_REALIZES: &str = "REALIZES";
-/// A workflow `stage` NEEDS another stage (spec 92 criterion 2): the dependency edge folded from a
-/// stage's `needs:` list in `.rigger/workflow.yml` (`stage:implement --NEEDS--> stage:plan-critique`),
-/// so "how is a stage's needs satisfied" has both this definition edge and the conductor's
-/// `need_satisfied` function on one page. Folded from a `DocLinkExtracted` event at
-/// [`TIER_EXTRACTED`], mirroring the design-intent relations - a definitional fact, not a derived
-/// grouping.
+/// A workflow `stage` NEEDS another stage (spec 92 criterion 2): the dependency edge made from a
+/// stage's `needs:` list in `.rigger/workflow.yml` (`stage:implement --NEEDS-->
+/// stage:plan-critique`), so "how is a stage's needs satisfied" has both this definition edge and
+/// the conductor's `need_satisfied` function on one page. Made by the code graph
+/// ([`crate::code_graph`]) at [`TIER_EXTRACTED`], mirroring the design-intent relations - a
+/// definitional fact, not a derived grouping.
 pub const REL_NEEDS: &str = "NEEDS";
-/// A workflow `stage` RUNS a gate or its assigned agent (spec 92 criterion 2): the edge folded from
-/// a stage's `gates:` list (`stage:checkin --RUNS--> gate:<name>`) and from its `agent:` /
-/// `agents:` field (`stage:implement --RUNS--> agent:rust-engineer`) - both read as "this stage's
-/// execution runs X". Folded from a `DocLinkExtracted` event at [`TIER_EXTRACTED`].
+/// A workflow `stage` RUNS a gate or its assigned agent (spec 92 criterion 2): the edge made from a
+/// stage's `gates:` list (`stage:checkin --RUNS--> gate:<name>`) and from its `agent:` / `agents:`
+/// field (`stage:implement --RUNS--> agent:rust-engineer`) - both read as "this stage's execution
+/// runs X". Made by the code graph ([`crate::code_graph`]) at [`TIER_EXTRACTED`].
 pub const REL_RUNS: &str = "RUNS";
 /// An `agent` REVIEWS a workflow stage (spec 92 criterion 2): the edge from a reviewer role to the
 /// stage its verdict gates - a standalone stage's own `adversary:` / `adjudicator:` fields (e.g.
 /// `plan-critique`), or a per-unit stage's effective review panel's OWN top-level roster
 /// (`defaults.review`, or its own `review:` override) - lenses, adversary, and adjudicator alike.
-/// Deliberately EXCLUDES a panel's opt-in `tiers.light` reduced roster (see
-/// [`REL_REVIEWS_LIGHT`]): a real run routes each unit to the light OR the full panel exclusively
-/// by observable risk (`config::Workflow::tiers` doc), never both, so this edge must name only the
-/// roster a unit at this edge's stage actually gets when it is NOT routed light. Folded from a
-/// `DocLinkExtracted` event at [`TIER_EXTRACTED`].
+/// Deliberately EXCLUDES a panel's opt-in `tiers.light` reduced roster (see [`REL_REVIEWS_LIGHT`]):
+/// a real run routes each unit to the light OR the full panel exclusively by observable risk
+/// (`config::Workflow::tiers` doc), never both, so this edge must name only the roster a unit at
+/// this edge's stage actually gets when it is NOT routed light. Made by the code graph
+/// ([`crate::code_graph`]) at [`TIER_EXTRACTED`].
 pub const REL_REVIEWS: &str = "REVIEWS";
 /// An `agent` REVIEWS a workflow stage under its `tiers.light` REDUCED roster only (spec 92
 /// criterion 2, spec 03 "adaptive review depth"): the edge from a light-tier-only reviewer role to
 /// the stage a LOW-risk unit routes it to. Kept as a DISTINCT relation from [`REL_REVIEWS`] on
 /// purpose - `config::ReviewPanel::agent_ids()` unions this roster with the full panel's for
 /// REFERENTIAL VALIDATION (a different question: "does this id resolve to a real agent"), but
-/// folding both into one undistinguished edge would assert that a light-only agent reviews a
+/// merging both into one undistinguished edge would assert that a light-only agent reviews a
 /// HIGH-risk unit at that stage (and the reverse for a full-panel-only agent under a LOW-risk
-/// routing) - a real accuracy defect this relation exists to avoid. Folded from a
-/// `DocLinkExtracted` event at [`TIER_EXTRACTED`].
+/// routing) - a real accuracy defect this relation exists to avoid. Made by the code graph
+/// ([`crate::code_graph`]) at [`TIER_EXTRACTED`].
 pub const REL_REVIEWS_LIGHT: &str = "REVIEWS_LIGHT";
 
-// Edge confidence tiers (spec 29a, addendum 6.2). Every folded edge carries one, the
-// `precise`/`safe` split of the two-view blast radius made a first-class edge attribute. The
-// three tiers partition the call-reference set, so the graph keeps EVERY call reference but one
-// a path qualifier naming no product type or trait gives no link (spec 117, RESOLVER AT READ; a
-// tagged reference, one carrying a `ref_kind`, folds no edge - spec 117): a later traversal
-// reads the EXTRACTED sub-graph as the precise prompt seed and the structural reach
-// EXTRACTED u INFERRED as the blast radius's safe view (addendum 2.4).
-/// An explicit-in-source structural fact: a definition's containment, a reference resolved to
-/// its ONE same-file call-target candidate ([`is_call_target`]) (a call / import / inherit of a
-/// known local symbol; a data member or a declaration of the name is no candidate), or a
-/// qualified reference resolved to the ONE candidate its qualifier narrows to, in any file. The
-/// highest confidence tier - the precise seed. Every non-code dev-loop edge (DECIDED / GOVERNS /
-/// ABOUT / SUPERSEDES / ...) also folds EXTRACTED: they are explicit facts recorded on the log.
+// Edge confidence tiers (spec 29a, addendum 6.2). Every edge carries one, the `precise`/`safe`
+// split of the two-view blast radius made a first-class edge attribute. The three tiers partition
+// the call-reference set, so the graph keeps EVERY call reference but one a path qualifier naming
+// no product type or trait gives no link (spec 117, RESOLVER AT READ; a tagged reference makes an
+// edge only onto the one candidate its rule takes): a later traversal reads the EXTRACTED sub-graph
+// as the precise prompt seed and the structural reach EXTRACTED u INFERRED as the blast radius's
+// safe view (addendum 2.4).
+/// An explicit-in-source structural fact: a definition's containment, a reference resolved to its
+/// ONE same-file call-target candidate ([`is_call_target`]) (a call / import / inherit of a known
+/// local symbol; a data member or a declaration of the name is no candidate), or a qualified
+/// reference resolved to the ONE candidate its qualifier narrows to, in any file. The highest
+/// confidence tier - the precise seed. Every edge the record fold makes (GOVERNS / ABOUT /
+/// SUPERSEDES) is EXTRACTED too: an explicit fact recorded on the log.
 pub const TIER_EXTRACTED: &str = "extracted";
 /// A derived / transitive link: a reference landed on its file's placeholder `<file>::%<name>` -
-/// its file holding no ONE call-target candidate ([`is_call_target`]) of the name when it folded,
-/// or its qualifier narrowing it to several - whose name some call target the graph knows DOES
-/// define: in another file, more than once in its own, or once in its own when that definition
-/// folded after the reference (the definition arm's upgrade promotes it). The reference is
-/// inferred to reach a definition - real, but one confidence step below an EXTRACTED reference.
-/// A tagged reference lands on the definition itself (spec 117, RESOLVER AT READ): the one
-/// candidate of its tag's kinds in the view, which lies in another file, or, for a `field`
-/// reference, the one field or property in the view, its own file included.
+/// its file holding no ONE call-target candidate ([`is_call_target`]) of the name, or its qualifier
+/// narrowing it to several - whose name some call target the graph knows DOES define: in another
+/// file, or more than once in its own. The reference is inferred to reach a definition - real, but
+/// one confidence step below an EXTRACTED reference. A tagged reference lands on the definition
+/// itself (spec 117, RESOLVER AT READ): the one candidate of its tag's kinds in the view, which
+/// lies in another file, or, for a `field` reference, the one field or property in the view, its
+/// own file included. A test call lands there too, on the one definition it proves.
 pub const TIER_INFERRED: &str = "inferred";
 /// A text-only occurrence: a reference whose name no call target ([`is_call_target`]) defines
 /// ANYWHERE the graph knows - a macro body, a reflection string, a dynamic name, an external
-/// symbol, or a name only a data member or a declaration carries. It is kept on the graph,
-/// dropped only when a path qualifier naming no product type or trait gives it no link (spec 117,
-/// RESOLVER AT READ), but tiered lowest: the structural pass cannot confirm it resolves to any
-/// definition, so the blast radius never crosses it (addendum 2.4).
+/// symbol, or a name only a data member or a declaration carries. It is kept on the graph, dropped
+/// only when a path qualifier naming no product type or trait gives it no link (spec 117, RESOLVER
+/// AT READ), but tiered lowest: the resolver cannot confirm it resolves to any definition, so the
+/// blast radius never crosses it (addendum 2.4).
 pub const TIER_AMBIGUOUS: &str = "ambiguous";
 
 /// The metadata key carrying the acting agent on an event (the DECIDED source).
@@ -360,9 +360,9 @@ pub struct Edge {
     pub valid_from: i64,
     pub valid_to: Option<i64>,
     pub source: Position,
-    /// The confidence tier this edge was folded at: one of [`TIER_EXTRACTED`], [`TIER_INFERRED`],
-    /// [`TIER_AMBIGUOUS`] (spec 29a, addendum 6.2). The `precise`/`safe` blast-radius split made a
-    /// first-class edge attribute; a later traversal filters on it.
+    /// The edge's confidence tier: one of [`TIER_EXTRACTED`], [`TIER_INFERRED`], [`TIER_AMBIGUOUS`]
+    /// (spec 29a, addendum 6.2). The `precise`/`safe` blast-radius split made a first-class edge
+    /// attribute; a later traversal filters on it.
     pub tier: EdgeTerm,
 }
 
@@ -807,144 +807,113 @@ pub const TYPE_ALIAS_UNRESOLVED: &str = "AliasUnresolved";
 /// KIND_FINDING node ABOUT each file it cites (a `path:line` citation names its file), the
 /// acting reviewer kept as the node's `by` attribute, never a RAISED edge (spec 43).
 pub const TYPE_REVIEW_FINDING: &str = "ReviewFinding";
-/// One definition extracted from a source file (spec 29a): the extraction pass emits one per
-/// path (spec 119, ONE PATH, ONE EVENT), and the fold turns it into a
-/// `code-entity` node plus a `CONTAINS` edge from its parent, the file container node when it has
-/// none (spec 119).
+/// One definition extracted from a source file (spec 29a): the extraction pass recorded one per
+/// path (spec 119, ONE PATH, ONE EVENT). An older log holds them: the store refuses a new one
+/// ([`crate::retention::DERIVED_TYPES`]), and the record fold folds one to nothing. A `code-entity`
+/// node and its `CONTAINS` edge come from the code graph ([`crate::code_graph`]).
 pub const TYPE_CODE_ENTITY_EXTRACTED: &str = "CodeEntityExtracted";
-/// One reference extracted from a source file (spec 29a): the extraction pass emits one per
-/// reference, and the fold turns a call reference into a `REFERENCES` structural
-/// edge from the file container node to the referenced symbol's code-entity id; a tagged one
-/// (`ref_kind`, spec 117) folds its file container node alone.
+/// One reference extracted from a source file (spec 29a): the extraction pass recorded one per
+/// reference. An older log holds them: the store refuses a new one
+/// ([`crate::retention::DERIVED_TYPES`]), and the record fold folds one to nothing. The
+/// `REFERENCES` and `CALLS` edges come from the code graph ([`crate::code_graph`]).
 pub const TYPE_EDGE_INFERRED: &str = "EdgeInferred";
 /// One design-intent concept extracted from a doc (spec 29b): the design-intent extraction pass
-/// emits one per concept, and the fold turns it into a `design-doc` /
-/// `arch-decision` / `handbook-rule` / `rationale` node.
+/// recorded one per concept. An older log holds them: the store refuses a new one
+/// ([`crate::retention::DERIVED_TYPES`]), and the record fold folds one to nothing. The
+/// `design-doc`, `arch-decision`, `handbook-rule` and `rationale` nodes come from the code graph
+/// ([`crate::code_graph`]).
 pub const TYPE_DOC_CONCEPT_EXTRACTED: &str = "DocConceptExtracted";
-/// One design-intent link extracted from a doc (spec 29b): the design-intent extraction pass emits
-/// one per link, and the fold turns it into a typed design-intent edge -
-/// `design-doc --SPECIFIES--> code`, `arch-decision --CONSTRAINS--> code`,
-/// `handbook-rule --GOVERNS--> code` (reusing `REL_GOVERNS`), `rationale --explains--> code`, and
-/// `design-doc --references--> doc`.
+/// One design-intent link extracted from a doc (spec 29b): the design-intent extraction pass
+/// recorded one per link. An older log holds them: the store refuses a new one
+/// ([`crate::retention::DERIVED_TYPES`]), and the record fold folds one to nothing. The typed
+/// design-intent edges come from the code graph ([`crate::code_graph`]) - `design-doc --SPECIFIES-->
+/// code`, `arch-decision --CONSTRAINS--> code`, `handbook-rule --GOVERNS--> code` (reusing
+/// `REL_GOVERNS`), `rationale --explains--> code`, and `design-doc --references--> doc`.
 pub const TYPE_DOC_LINK_EXTRACTED: &str = "DocLinkExtracted";
 
-/// Whether folding a batch of `type_` SUPERSEDES the subject's prior assertions (retiring them and
-/// re-asserting at the new batch's valid-time) rather than RE-ASSERTING them in place.
+/// Whether a recorded batch of `type_` SUPERSEDES the subject's prior recordings (retiring them and
+/// standing at its own valid-time) rather than RE-ASSERTING them in place.
 ///
-/// The two halves of the derived index fold differently, and this is the ONE statement of which is
-/// which. The CODE half (`CodeEntityExtracted` / `EdgeInferred`) carries a `fresh` batch head that
-/// retires the file's prior structural edges before the batch folds its own (spec 29a criterion
-/// 3), so a re-extraction REPLACES: the live edge's valid-time is the LATEST batch's. The DESIGN
-/// half (`DocLinkExtracted` / `DocConceptExtracted`) RE-ASSERTS: a newer generation of the file
-/// (see `ingest::derived_generation`) retires the links the prior generation asserted, and each link
-/// the newer generation asserts again is revived in place, keeping the EARLIEST valid-time (spec
-/// 40: the fact has held since it first became true). A link a generation DROPPED and a later one
-/// asserts again is a new fact from its return: only an unbroken run of generations carries a
-/// date.
-///
-/// It lives HERE, beside the type constants and the fold that implements it, because it is a FACT
-/// ABOUT THE FOLD. It is published because log MAINTENANCE has to respect it: a compaction that
-/// deletes a key's earlier recordings must carry the earliest valid-time onto the survivor for the
-/// re-asserting half (or silently re-date the fact) and must NOT for the superseding half (whose
-/// live valid-time is the surviving recording's own). One predicate, so the fold and the
-/// maintenance can never come to disagree about which half a type is in.
+/// The record fold folds neither half of the derived index to anything; an older log's recordings of
+/// both are still read, and this is the ONE statement of which half a type is in, for the live
+/// selection of a log's recordings ([`crate::ingest::derived_index_identity`]). The CODE half
+/// (`CodeEntityExtracted` / `EdgeInferred`) SUPERSEDES: a re-extraction replaces the file's prior
+/// batch, and the surviving recording keeps its own valid-time. The DESIGN half (`DocLinkExtracted` /
+/// `DocConceptExtracted`) RE-ASSERTS: a fact a newer generation of the file (see
+/// [`crate::ingest::derived_generation`]) asserts again keeps the EARLIEST valid-time (spec 40: the
+/// fact has held since it first became true). A link a generation DROPPED and a later one asserts
+/// again is a new fact from its return: only an unbroken run of generations carries a date.
 pub fn refold_supersedes_prior_edges(type_: &str) -> bool {
     matches!(type_, TYPE_CODE_ENTITY_EXTRACTED | TYPE_EDGE_INFERRED)
 }
-/// One community membership the offline detection pass emits (spec 53): the pass records one
-/// `CommunityAssigned` per member node, and the fold turns it into a `KIND_COMMUNITY`
-/// super-node plus a live `IN_COMMUNITY` membership edge.
+/// One community membership the offline detection pass emitted (spec 53): the pass recorded one
+/// `CommunityAssigned` per member node. An older log holds them: the store refuses a new one
+/// ([`crate::retention::DERIVED_TYPES`]), and the record fold folds one to nothing. The groupings
+/// are computed ([`crate::groupings`]).
 pub const TYPE_COMMUNITY_ASSIGNED: &str = "CommunityAssigned";
-/// One concept the offline intent-derivation pass emits (spec 54): the pass records one
-/// `ConceptDerived` per derived concept, and the fold turns it into a
-/// [`KIND_CONCEPT`] super-node carrying the pass-computed `label`. The FIRST event of a
-/// pass carries `fresh`, the supersession boundary the fold retires the grain's prior membership on.
+/// One concept the offline intent-derivation pass emitted (spec 54): the pass recorded one
+/// `ConceptDerived` per derived concept, the FIRST event of a pass carrying `fresh`. An older log
+/// holds them: the store refuses a new one ([`crate::retention::DERIVED_TYPES`]), and the record
+/// fold folds one to nothing. The groupings are computed ([`crate::groupings`]).
 pub const TYPE_CONCEPT_DERIVED: &str = "ConceptDerived";
-/// One concept membership the offline intent-derivation pass emits (spec 54): the pass records one
-/// `ConceptRealized` per member, and the fold turns it into a live
-/// `<member> --REALIZES--> <concept>` edge.
+/// One concept membership the offline intent-derivation pass emitted (spec 54): the pass recorded
+/// one `ConceptRealized` per member. An older log holds them: the store refuses a new one
+/// ([`crate::retention::DERIVED_TYPES`]), and the record fold folds one to nothing. The groupings
+/// are computed ([`crate::groupings`]).
 pub const TYPE_CONCEPT_REALIZED: &str = "ConceptRealized";
 
 /// The `CommunityAssigned` payload (spec 53): one membership the offline community-detection pass
-/// emits. Like the 29a/29b payloads it is the ONE serialization contract shared by both sides of the
-/// log - the detection pass (a later unit) constructs and serializes it, and this
-/// fold deserializes it - so the field names can never drift between emitter and
-/// folder. The fold projects it into a [`KIND_COMMUNITY`] node plus a live
-/// `<node> --IN_COMMUNITY--> <community>` edge; the community node's deterministic `label` is
-/// computed BY the fold (the highest-degree live member), so nothing waits on a model and a rebuild
-/// re-derives it byte-identically.
+/// emitted. An older log holds it; what reads it is the graph crate's payload check
+/// (`check_fold_payload`), and the record fold folds it to nothing.
 #[derive(Serialize, Deserialize)]
 pub struct CommunityAssigned {
-    /// The member node id being assigned: an existing code-entity (`<file>::<path>`) or file node.
+    /// The member node id assigned: an existing code-entity (`<file>::<path>`) or file node.
     pub node: String,
     /// The community id this member joins: `community/<resolution>/<n>`. Encodes the resolution
-    /// grain, so distinct grains coexist as distinct communities and the `fresh` reset can scope
-    /// itself to one grain by the `community/<resolution>/` prefix.
+    /// grain, so distinct grains are distinct communities.
     pub community: String,
-    /// The resolution grain this pass ran at (default 1.0). Folded onto the community node's
-    /// `resolution` attr so the `lens=code` view can select a grain.
+    /// The resolution grain this pass ran at (default 1.0).
     #[serde(default)]
     pub resolution: f64,
     /// The pass's content hash (a deterministic digest of the input coupling graph + resolution).
-    /// Folded onto the community node's `hash` attr, so a consumer can tell which pass produced a
-    /// grouping without re-running detection.
     #[serde(default)]
     pub hash: String,
     /// Set `true` on the FIRST event of a pass (mirrors [`CodeEntityExtracted::fresh`]). It marks
-    /// the pass boundary: the fold SUPERSEDES (sets `valid_to` on, never deletes) every live
-    /// `IN_COMMUNITY` edge of THIS resolution grain before folding this pass's memberships, so a
-    /// re-run at a resolution REPLACES that grain's assignment set rather than accreting - and
-    /// leaves every OTHER resolution grain's memberships live. On the first-ever pass it supersedes
-    /// nothing. Rides the existing event and defaults `false`, so a pre-field log folds as
+    /// the pass boundary. Defaults `false`, so an event recorded before the field existed reads as
     /// non-boundary.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
 }
 
-/// The `ConceptDerived` payload (spec 54): one concept the offline intent-derivation pass emits. Like
-/// the 53 `CommunityAssigned` payload it is the ONE serialization contract shared by both sides of
-/// the log - the derivation pass (`concepts`) constructs and serializes it, and this
-/// fold deserializes it - so the field names can never drift between emitter and
-/// folder. The fold projects it into a [`KIND_CONCEPT`] super-node carrying the pass-computed
-/// `label`. Unlike the community fold (which computes a label from the folded members), a concept's
-/// label rides on the event because it comes from the INTENT layer (a document title), which the pass
-/// reads once and pins here - so nothing waits on a model and a rebuild re-derives it byte-identically
-/// from the recorded events.
+/// The `ConceptDerived` payload (spec 54): one concept the offline intent-derivation pass emitted.
+/// An older log holds it; what reads it is the graph crate's payload check (`check_fold_payload`),
+/// and the record fold folds it to nothing.
 #[derive(Serialize, Deserialize)]
 pub struct ConceptDerived {
     /// The concept id: `concept/<resolution>/<n>`. Encodes the resolution grain, so distinct grains
-    /// coexist as distinct concepts and the `fresh` reset scopes itself to one grain by the
-    /// `concept/<resolution>/` prefix.
+    /// are distinct concepts.
     pub concept: String,
     /// The concept's deterministic label: the title of its most-central document member (highest
     /// intent-degree, ties lexicographic), or its most-central member's label if it has no document
-    /// member. Folded onto the concept node's `label` attr.
+    /// member.
     #[serde(default)]
     pub label: String,
-    /// The resolution grain this pass ran at (default 1.0). Folded onto the concept node's
-    /// `resolution` attr so the `lens=concepts` view can select a grain.
+    /// The resolution grain this pass ran at (default 1.0).
     #[serde(default)]
     pub resolution: f64,
     /// The pass's content hash (a deterministic digest of the input intent layer + resolution).
-    /// Folded onto the concept node's `hash` attr, so a consumer can tell which pass produced a
-    /// grouping without re-running the derivation.
     #[serde(default)]
     pub hash: String,
     /// Set `true` on the FIRST event of a pass (mirrors [`CommunityAssigned::fresh`]). It marks the
-    /// pass boundary: the fold SUPERSEDES (sets `valid_to` on, never deletes) every live `REALIZES`
-    /// edge of THIS resolution grain and drops the grain's now-orphan concept nodes before folding
-    /// this pass's concepts, so a re-run at a resolution REPLACES that grain's grouping rather than
-    /// accreting - and leaves every OTHER resolution grain's memberships live. On the first-ever pass
-    /// it supersedes nothing. Rides the event and defaults `false`, so a pre-field log folds as
+    /// pass boundary. Defaults `false`, so an event recorded before the field existed reads as
     /// non-boundary.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
 }
 
-/// The `ConceptRealized` payload (spec 54): one concept membership the offline intent-derivation pass
-/// emits. The ONE serialization contract shared by both sides of the log - the pass constructs it,
-/// this fold deserializes it - so the field names can never drift. The fold projects
-/// it into a live `<node> --REALIZES--> <concept>` edge at [`TIER_INFERRED`].
+/// The `ConceptRealized` payload (spec 54): one concept membership the offline intent-derivation
+/// pass emitted. An older log holds it; what reads it is the graph crate's payload check
+/// (`check_fold_payload`), and the record fold folds it to nothing.
 #[derive(Serialize, Deserialize)]
 pub struct ConceptRealized {
     /// The member node id joining the concept: a design-doc / handbook-rule / spec / rationale node,
@@ -1673,10 +1642,9 @@ pub fn around(p: &dyn ContextGraph, seed: &[String], depth: i64) -> Result<Aroun
     })
 }
 
-/// The `CodeEntityExtracted` payload (spec 29a): one definition the extraction pass emits. It
-/// is the ONE serialization contract shared by both sides of the log - the emit
-/// pass (`grounder::symbols`) constructs and serializes it, and the fold
-/// deserializes it - so the field names can never drift between emitter and folder.
+/// The `CodeEntityExtracted` payload (spec 29a): one definition the extraction pass emitted. An
+/// older log holds it; what reads it is the graph crate's payload check (`check_fold_payload`), and
+/// the record fold folds it to nothing.
 #[derive(Serialize, Deserialize)]
 pub struct CodeEntityExtracted {
     /// The definition's file, as a normalized relative path (the file container node id).
@@ -1685,8 +1653,8 @@ pub struct CodeEntityExtracted {
     pub name: String,
     /// Spec 119 (IDS FOLLOW THE LANGUAGE'S PATH): the definition's id path in its file when it
     /// differs from `name` (`T::new`, `S.field`), so its node is `<file>::<path>`. Absent or empty
-    /// reads as `name` ([`CodeEntityExtracted::id_path`]), the form every event recorded before
-    /// the field existed replays as; serde-defaulted and omitted when absent.
+    /// reads as `name` ([`CodeEntityExtracted::id_path`]), the form of every event recorded before
+    /// the field existed; serde-defaulted and omitted when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Spec 119 (CONTAINS IS STRUCTURE): the id path of the definition this one's `CONTAINS`
@@ -1704,25 +1672,16 @@ pub struct CodeEntityExtracted {
     #[serde(default)]
     pub lang: String,
     /// Set `true` on the FIRST event of a file's extraction batch (spec 29a criterion 3). It marks
-    /// the batch boundary: the fold SUPERSEDES (sets `valid_to` on, never deletes) the file's prior
-    /// live structural edges before folding this batch, so re-extracting a changed file REPLACES
-    /// its structural edges rather than accreting duplicates. On the initial extraction it
-    /// supersedes nothing (the file has no prior edges); on a later re-extraction it retires the
-    /// previous pass. Rides the existing event - the batch boundary is a property of the extraction
-    /// pass, not a fact meriting its own event type - and defaults `false`, so a historical event
-    /// recorded before the field existed folds as a non-boundary event.
+    /// the batch boundary. Defaults `false`, so an event recorded before the field existed reads as
+    /// non-boundary.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
     /// Spec 92 criterion 2 round 4 (review REJECT `adj-u2c2-r3-verdict-reject`, finding
-    /// `adv-u2c2-partial-marker-unimplemented`): mirrors
-    /// [`crate::grounder::symbols::model::FileSymbols::partial`] - whether this file's parse hit a
-    /// tree-sitter ERROR node, so its extracted structure only covers as far as the parse reached.
-    /// The fold stamps this onto the `KIND_FILE` node's own `partial` attrs key (through the SAME
-    /// `ensure_node` attrs authority it already uses for `lang`/`title`, never a second
-    /// attrs-writing path) whenever ANY event of the file's batch carries it, so a degraded parse is
-    /// visible on the node rather than silently presented as complete. Serde-defaulted and omitted
-    /// when `false`, so the overwhelmingly common well-formed file's wire form is byte-identical to
-    /// before this field existed.
+    /// `adv-u2c2-partial-marker-unimplemented`): whether this file's parse hit a tree-sitter ERROR
+    /// node, so its extracted structure only covers as far as the parse reached. A `file` node's
+    /// own `partial` attr comes from the file's facts ([`crate::code_facts::FileFacts::partial`]).
+    /// Serde-defaulted and omitted when `false`, so the overwhelmingly common well-formed file's
+    /// wire form is byte-identical to before this field existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
 }
@@ -1934,12 +1893,12 @@ pub fn declares_a_module(rel: &str, target_kind: Option<&str>) -> bool {
     rel == REL_CONTAINS && target_kind == Some(KIND_FILE)
 }
 
-/// The `EdgeInferred` payload (spec 29a): one reference the extraction pass emits. Shares the
-/// same one-contract discipline as [`CodeEntityExtracted`]: its shape
-/// judged by the graph crate's payload check (`check_fold_payload`), and folded to nothing.
+/// The `EdgeInferred` payload (spec 29a): one reference the extraction pass emitted. An older log
+/// holds it; what reads it is the graph crate's payload check (`check_fold_payload`), and the
+/// record fold folds it to nothing.
 #[derive(Serialize, Deserialize)]
 pub struct EdgeInferred {
-    /// The referencing file, as a normalized relative path (the edge's `from` node id).
+    /// The referencing file, as a normalized relative path (its `file` node's id).
     pub file: String,
     /// The referenced symbol's name.
     pub name: String,
@@ -1947,46 +1906,36 @@ pub struct EdgeInferred {
     #[serde(default)]
     pub lang: String,
     /// The extraction-batch boundary marker; see [`CodeEntityExtracted::fresh`]. A refs-only file
-    /// (no definitions) carries it on its first reference instead, so every re-extracted file
-    /// supersedes its prior edges regardless of whether it defines anything.
+    /// (no definitions) carries it on its first reference instead.
     ///
     /// Spec 86 criterion 2 (round 2) double duty: on a TEST-ORIGIN event (`is_test`), this same
-    /// flag instead marks the boundary of the referencing file's own EVIDENCE batch (stamped by
-    /// the evidence pass that wrote it, never the structural pass), and the fold
-    /// reads it as `supersede_file_proof`'s trigger rather than `supersede_file_edges`'s - the two
-    /// concerns share the field because they share the same "first event of this file's re-emitted
-    /// batch" shape, never because one is defined in terms of the other.
+    /// flag instead marks the boundary of the referencing file's own EVIDENCE batch (stamped by the
+    /// evidence pass that wrote it, never the structural pass).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
     /// The enclosing definition this reference was attributed to during extraction (spec 37): the
-    /// caller's path in its file (spec 119 criterion 8: `T::new`; a payload recorded before
-    /// paths carries its leaf, folding to that flat id as its definition then did; a `ts-tags-v3`
-    /// index persisted before criterion 8 lowers none, loading as absent since criterion 9 bumped
-    /// the index version to `ts-tags-v4`), same-file, the innermost
-    /// enclosing function before any other definition (spec 116). `None` for a top-level
-    /// reference outside every definition (an import or a module-level call; an impl header's
-    /// `impl` mentions of its trait and self type attribute to the impl block, a definition of its
-    /// own, even inside a function, spec 117 RUST TAGS IMPL HEADERS). The emit pass carries what
-    /// extraction attributed onto the `SymRef`; the fold,
-    /// when it is present on a call reference (no `ref_kind`), adds a `<file>::<caller> --CALLS-->
-    /// <callee>` edge ALONGSIDE the existing file-level `REFERENCES` edge (a later criterion owns
-    /// that fold). Serde-defaulted and omitted when `None`, so a pre-37 log folds as caller-less
-    /// and a caller-less reference serializes byte-identically to before - the CALLS edge is purely
-    /// additive to the code layer.
+    /// caller's path in its file (spec 119 criterion 8: `T::new`; a payload recorded before paths
+    /// carries its leaf; a `ts-tags-v3` index persisted before criterion 8 lowers none, loading as
+    /// absent since criterion 9 bumped the index version to `ts-tags-v4`), same-file, the innermost
+    /// enclosing function before any other definition (spec 116). `None` for a top-level reference
+    /// outside every definition (an import or a module-level call; an impl header's `impl` mentions
+    /// of its trait and self type attribute to the impl block, a definition of its own, even inside
+    /// a function, spec 117 RUST TAGS IMPL HEADERS). Serde-defaulted and omitted when `None`, so a
+    /// pre-37 event reads as caller-less and a caller-less reference serializes byte-identically to
+    /// before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
-    /// The reference's 1-based source line (spec 86 criterion 2). Unused by a STRUCTURAL reference
-    /// (the REFERENCES/CALLS edges it folds carry no line today) so the production emit for an
-    /// ordinary reference leaves this `0`; the evidence pass that wrote a test-origin event is the
-    /// one writer that populated it for real, since a `proven_by` evidence entry needs the exact
-    /// call site. Serde-defaulted and omitted when `0` (never a real 1-based line), so an ordinary
-    /// reference's wire form stays byte-identical to before this criterion.
+    /// The reference's 1-based source line (spec 86 criterion 2). A STRUCTURAL reference leaves it
+    /// `0`; the evidence pass that wrote a test-origin event is the one writer that populated it,
+    /// since an evidence entry needs the exact call site. Serde-defaulted and omitted when `0`
+    /// (never a real 1-based line), so an ordinary reference's wire form stays byte-identical to
+    /// before this criterion.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub line: u32,
     /// Spec 86 criterion 2: marks this event as TEST-ORIGIN EVIDENCE rather than a structural fact -
     /// written only by the evidence pass, never by the ordinary structural pass. The record fold folds
     /// the event to nothing, as it does every `EdgeInferred`, so it makes no node and no edge; an
-    /// entity's `proven_by` count and evidence list come from the code view
+    /// entity's `proven_by` count and evidence list come from the code graph
     /// ([`crate::code_graph`]). Serde-defaulted and
     /// omitted when `false`, so an ordinary reference's wire form is unaffected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2015,21 +1964,19 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
-/// The `DocConceptExtracted` payload: one entity a DEFINITION-extraction pass emits, either the
+/// The `DocConceptExtracted` payload: one entity a DEFINITION-extraction pass emitted, either the
 /// design-intent pass (spec 29b: a reference-architecture doc, an ADR, a handbook rule, or an
 /// inline rationale comment) or the workflow-definition pass (spec 92 criterion 2: a
 /// `.rigger/workflow.yml` stage, gate, or agent role). Both are the SAME shape - a document parsed
 /// into typed, identified concepts - so they share this ONE serialization contract rather than a
-/// second entity-extraction event type (spec 92's no-new-event-type constraint): the
-/// emit pass constructs and serializes it, and the fold deserializes it, so the
-/// field names can never drift between emitter and folder. The fold ingests it into a node whose
-/// kind is `kind` (one of the seven `KIND_*` the two passes produce, below); a payload carrying any
-/// other kind string folds nothing.
+/// second entity-extraction event type (spec 92's no-new-event-type constraint). An older log holds
+/// it; the graph crate's payload check (`check_fold_payload`) and [`asserted_fact`] read it, and
+/// the record fold folds it to nothing.
 #[derive(Serialize, Deserialize)]
 pub struct DocConceptExtracted {
     /// The node kind: [`KIND_DESIGN_DOC`], [`KIND_ARCH_DECISION`], [`KIND_HANDBOOK_RULE`], or
     /// [`KIND_RATIONALE`] from the design-intent pass; [`KIND_STAGE`], [`KIND_GATE`], or
-    /// [`KIND_AGENT`] from the workflow-definition pass. The two passes together only ever produce
+    /// [`KIND_AGENT`] from the workflow-definition pass. The two passes together only ever produced
     /// these seven.
     pub kind: String,
     /// The stable node id: a doc's relative path (a `design-doc` whole-doc node), `<doc>#<slug>`
@@ -2037,24 +1984,20 @@ pub struct DocConceptExtracted {
     /// (a `rationale` comment site).
     pub id: String,
     /// The concept's human-readable title / summary (the doc heading, the decision title, the rule
-    /// text, or the rationale comment). Folded onto the node's `title` attr.
+    /// text, or the rationale comment).
     #[serde(default)]
     pub title: String,
-    /// The source doc / file this concept was extracted from. Folded onto the node's `doc` attr,
-    /// so a later criterion (the design-intent EDGES) can key its links off the concept's origin.
+    /// The source doc / file this concept was extracted from.
     #[serde(default)]
     pub doc: String,
 }
 
-/// The `DocLinkExtracted` payload: one typed link a DEFINITION-extraction pass emits, mirroring
+/// The `DocLinkExtracted` payload: one typed link a DEFINITION-extraction pass emitted, mirroring
 /// [`DocConceptExtracted`]'s two producers - the design-intent pass (spec 29b) or the
-/// workflow-definition pass (spec 92 criterion 2: a stage's `needs:` / `gates:` / `agent:` /
-/// review roster, read straight off `.rigger/workflow.yml`). One serialization contract, never a
-/// second edge-extraction event type: the emit pass constructs and serializes it,
-/// and the fold deserializes it, so the field names can never drift between
-/// emitter and folder. The fold folds it into a typed edge whose relation is `rel` (one of the
-/// nine relations the two passes produce, below); a payload carrying any other relation folds
-/// nothing (defensive).
+/// workflow-definition pass (spec 92 criterion 2: a stage's `needs:` / `gates:` / `agent:` / review
+/// roster, read straight off `.rigger/workflow.yml`). One serialization contract, never a second
+/// edge-extraction event type. An older log holds it; the graph crate's payload check
+/// (`check_fold_payload`) and [`asserted_fact`] read it, and the record fold folds it to nothing.
 #[derive(Serialize, Deserialize)]
 pub struct DocLinkExtracted {
     /// The link's source node id (the node the edge emanates from): a doc's relative path (a
@@ -2068,24 +2011,22 @@ pub struct DocLinkExtracted {
     pub to: String,
     /// The relation: from the design-intent pass, one of [`REL_SPECIFIES`] / [`REL_CONSTRAINS`] /
     /// [`REL_GOVERNS`] / [`REL_EXPLAINS`] / [`REL_DOC_REFERENCES`]; from the workflow-definition
-    /// pass, one of [`REL_NEEDS`] / [`REL_RUNS`] / [`REL_REVIEWS`] / [`REL_REVIEWS_LIGHT`]. The
-    /// two passes together only ever produce these nine; a payload carrying any other relation
-    /// folds nothing.
+    /// pass, one of [`REL_NEEDS`] / [`REL_RUNS`] / [`REL_REVIEWS`] / [`REL_REVIEWS_LIGHT`]. The two
+    /// passes together only ever produced these nine.
     pub rel: String,
 }
 
 impl DocConceptExtracted {
-    /// The node this concept asserts, as the fold asserts it: its id resolved through `resolve`
-    /// (the name aliases the graph holds when it folds the recording).
+    /// The node this concept asserts: its id resolved through `resolve` (the name aliases the log
+    /// defines as of the recording).
     pub fn asserted(&self, resolve: &dyn Fn(&str) -> String) -> String {
         resolve(&self.id)
     }
 }
 
 impl DocLinkExtracted {
-    /// The link this recording asserts, as the fold asserts it: `(from, rel, to)` with both
-    /// endpoints resolved through `resolve` (the name aliases the graph holds when it folds the
-    /// recording).
+    /// The link this recording asserts: `(from, rel, to)` with both endpoints resolved through
+    /// `resolve` (the name aliases the log defines as of the recording).
     pub fn asserted(&self, resolve: &dyn Fn(&str) -> String) -> (String, String, String) {
         (resolve(&self.from), self.rel.clone(), resolve(&self.to))
     }
@@ -2110,19 +2051,18 @@ pub fn alias_definition(data: &[u8]) -> Option<(String, String)> {
 }
 
 /// THE FACT a recording of a re-asserting type ([`refold_supersedes_prior_edges`] answers `false`)
-/// asserts, keyed exactly as the fold keys it (spec 101): a `DocLinkExtracted` asserts its link's
-/// resolved `(from, rel, to)` and a `DocConceptExtracted` its resolved node id, each through the
-/// payload's own [`DocLinkExtracted::asserted`] / [`DocConceptExtracted::asserted`] the fold calls,
-/// with names resolved through `resolve`. Two recordings assert the same fact exactly when their
-/// keys are equal, however their payloads are spelled. A payload the fold cannot read asserts no
-/// fact (`None`: it folds nothing). A recording of any other type - one the fold supersedes rather
-/// than re-asserts - is keyed by its exact payload bytes: the fold revives nothing of it, so no
-/// coarser identity is claimed, and a policy that wrongly declares such a type re-asserting still
-/// carries between byte-identical recordings, as its declaration says.
+/// asserts (spec 101): a `DocLinkExtracted` asserts its link's resolved `(from, rel, to)` and a
+/// `DocConceptExtracted` its resolved node id, each through the payload's own
+/// [`DocLinkExtracted::asserted`] / [`DocConceptExtracted::asserted`], with names resolved through
+/// `resolve`. Two recordings assert the same fact exactly when their keys are equal, however their
+/// payloads are spelled. A payload that cannot be read asserts no fact (`None`). A recording of any
+/// other type is keyed by its exact payload bytes, so no coarser identity is claimed, and a policy
+/// that wrongly declares such a type re-asserting still carries between byte-identical recordings,
+/// as its declaration says.
 ///
-/// Published because log MAINTENANCE has to agree with the fold on it: a compaction that carries a
-/// re-asserted fact's earliest valid-time onto the recording it keeps must group recordings into
-/// facts exactly as the fold revives them, or a rebuild of the compacted log re-dates the fact.
+/// The live selection of a log's recordings groups them into facts by it
+/// ([`crate::ingest::derived_index_identity`]), to carry a re-asserted fact's earliest valid-time
+/// onto the recording it keeps.
 pub fn asserted_fact(
     type_: &str,
     data: &[u8],
@@ -2417,10 +2357,7 @@ mod caller_wire_contract {
     use super::EdgeInferred;
 
     /// The full wire round-trip: an attributed reference serializes its `caller` and
-    /// `from_slice::<EdgeInferred>` recovers it. This is the emit->read contract
-    /// the implementer's raw-JSON emit test does not close - that test never deserializes back into
-    /// an `EdgeInferred`, so nothing else proves the caller survives the deserialize
-    /// direction.
+    /// `from_slice::<EdgeInferred>` recovers it.
     #[test]
     fn a_caller_carrying_reference_event_round_trips_through_the_fold_deserialize_path() {
         let edge = EdgeInferred {
@@ -2446,8 +2383,8 @@ mod caller_wire_contract {
     /// A top-level reference (no enclosing definition) carries `caller: None`, and
     /// `skip_serializing_if = Option::is_none` keeps the key OFF the wire, so the event is
     /// byte-identical to the pre-37 `EdgeInferred` form - the CALLS layer is purely additive.
-    /// The implementer's emit test only asserts `caller_of() == None`, which a stray `"caller":
-    /// null` would also satisfy; this pins the key's ABSENCE by comparing the exact bytes.
+    /// A stray `"caller": null` would read back as `None` too; this pins the key's ABSENCE by
+    /// comparing the exact bytes.
     #[test]
     fn a_caller_less_reference_event_serializes_byte_identically_to_the_pre37_wire_form() {
         let edge = EdgeInferred {
@@ -2485,13 +2422,13 @@ mod caller_wire_contract {
         assert_eq!(edge.name, "G");
         assert!(!edge.fresh);
         // Spec 86 criterion 2's two new fields are ALSO additive: a pre-86 log (no `line`/`is_test`
-        // key either) folds as a non-evidence reference at line 0, never erroring or panicking.
+        // key either) reads as a non-evidence reference at line 0, never erroring or panicking.
         assert_eq!(edge.line, 0);
         assert!(!edge.is_test);
     }
 }
 
-/// Spec 101: the fact a re-asserting recording asserts, keyed as the fold keys it.
+/// Spec 101: the fact a re-asserting recording asserts.
 #[cfg(test)]
 mod asserted_fact_tests {
     use super::{
