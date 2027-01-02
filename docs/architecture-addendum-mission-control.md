@@ -290,11 +290,15 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                when it changes, asked for every 5 s and never of
                                                another project, `attention` when an
                                                entry first appears, `heartbeat` every 15 s
-   GET /api/console/agents              --->  each agent at work now in the current run: what
+   GET /api/console/agents              --->  every agent asked for in the current run, by piece,
+                                               newest first: its role, its state (at work, stopped
+                                               for silence, failed, done, or with no result), when
+                                               it was requested and, of one at work, what
                                                `rigger status --json` prints of it, its sign of life
-                                               aged outside the run's holds, with its role, and the
-                                               moment that is of, asked for every few seconds while
-                                               the Agents view is shown
+                                               aged outside the run's holds; which one is the newest
+                                               at work, or else the newest; and the moment that is
+                                               of, asked for every few seconds while the Agents view
+                                               is shown
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing shows its lists
@@ -515,11 +519,11 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 ```
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
-it answers about one run opened by its id, which span records the page is never sent, its list
-of the agents at work now, which is the fold `rigger status` prints, the parts words name, which is
-the lookup `rigger graph --lookup` prints, what it answers about one part of the code, which it reads
-from the graph near that part, and the code as groups, which is the fold `/api/graph`
-answers its overview from. Its job is
+it answers about one run opened by its id, which span records the page is never sent, its list of
+the run's agents, which takes those at work from the fold `rigger status` prints, the parts words
+name, which is the lookup `rigger graph --lookup` prints, what it answers about one part of the
+code, which it reads from the graph near that part, and the code as groups, which is the fold
+`/api/graph` answers its overview from. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
 carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when

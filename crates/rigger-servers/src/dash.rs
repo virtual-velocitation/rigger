@@ -44,6 +44,7 @@ use rigger_os::whole_line;
 use rigger_os::xml_text::xml_text;
 use serde::Serialize;
 
+use crate::console::agents;
 use crate::console::brief::{brief, Brief};
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
@@ -80,6 +81,7 @@ use crate::eventstore::{utc, Event, Position};
 use crate::matters::Matter;
 use crate::progress::{self, AgentActivity};
 use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
+use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
 use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_agent_host::liveness;
 use rigger_agent_host::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
@@ -1534,28 +1536,47 @@ pub struct ConsoleSnapshotView {
     pub progress_head: Position,
 }
 
-/// The `/api/console/agents` body (spec 302): the agents at work now in the current run, as
-/// `rigger status` lists them, and the moment their ages are counted back from, in Unix seconds.
+/// The `/api/console/agents` body (spec 324): every agent asked for in the current run, by piece, and the
+/// moment the ages of those at work are counted back from, in Unix seconds.
 #[derive(Debug, Serialize)]
 pub struct AgentsView {
     pub as_of: u64,
+    /// The id of the newest agent at work, or else of the newest; none of a run that asked for none.
+    pub newest: Option<String>,
+    /// Each in the order of its newest request, newest first.
+    pub pieces: Vec<AgentsPieceView>,
+}
+
+/// One piece of [`AgentsView`]: a unit of the run, and the agents asked for on it, newest first.
+#[derive(Debug, Serialize)]
+pub struct AgentsPieceView {
+    pub unit: String,
+    /// The criterion its newest request that carries one does ([`SpawnRequest::title`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub criterion: String,
     pub agents: Vec<AgentView>,
 }
 
-/// One agent of [`AgentsView`]: what `rigger status --json` prints of it, and the role its id names
-/// ([`spawn::spawn_role`]), which its `stage` need not say.
+/// One agent of [`AgentsPieceView`]: its latest request, with the role its id names
+/// ([`spawn::spawn_role`]), which its stage need not say.
 #[derive(Debug, Serialize)]
 pub struct AgentView {
+    pub id: String,
     pub role: String,
-    #[serde(flatten)]
-    pub activity: AgentActivity,
+    pub state: agents::State,
+    /// When it was requested, in Unix seconds.
+    pub requested_at: u64,
+    /// What `rigger status --json` prints of it, while it is at work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<AgentActivity>,
 }
 
 impl AgentsView {
-    /// The agents at work at `now` in the run of `events`, by the fold `rigger status` prints
-    /// ([`progress::consolidate`]). `liveness_ages` are the wall-clock ages the dash's provider
-    /// reads ([`DashInputs`]); each is shown as status shows it, the part of it outside the run's
-    /// holds.
+    /// The agents asked for in the run of `events`, as they stand at `now`: each in its state
+    /// ([`agents::state_of`]), and those at work with what the fold `rigger status` prints holds of
+    /// them ([`progress::consolidate`]). Of two requested at one time the later record is the newer.
+    /// `liveness_ages` are the wall-clock ages the dash's provider reads ([`DashInputs`]); each is
+    /// shown as status shows it, the part of it outside the run's holds.
     pub fn of(
         events: &[Event],
         progress_events: &[Event],
@@ -1570,15 +1591,63 @@ impl AgentsView {
                 (id.clone(), silent.as_secs())
             })
             .collect();
-        let agents = progress::consolidate(events, progress_events, &outside_holds, now)?;
+        let open = progress::consolidate(events, progress_events, &outside_holds, now)?;
+        let mut activities: HashMap<String, AgentActivity> = (open.into_iter())
+            .map(|activity| (activity.id.clone(), activity))
+            .collect();
+        let run = ledger::project(events)?;
+        let at_work = progress::requests_at_work(events, progress_events, &run)?;
+
+        let mut requests = HashMap::new();
+        let mut results: HashMap<String, Vec<SpawnResult>> = HashMap::new();
+        for event in events {
+            match event.type_.as_str() {
+                spawn::TYPE_SPAWN_REQUESTED => {
+                    let request = SpawnRequest::from_event(event)?;
+                    requests.insert(request.id.clone(), (event, request));
+                }
+                spawn::TYPE_SPAWN_RESULT => {
+                    let result = SpawnResult::from_event(event)?;
+                    results.entry(result.id.clone()).or_default().push(result);
+                }
+                _ => {}
+            }
+        }
+        let mut requests: Vec<(&Event, SpawnRequest)> = requests.into_values().collect();
+        requests.sort_by_key(|(event, _)| Reverse((event.recorded_at, event.position)));
+        let is_at_work = |id: &str| at_work.iter().any(|agent| agent.id == id);
+        let newest = (requests.iter().find(|(_, request)| is_at_work(&request.id)))
+            .or(requests.first())
+            .map(|(_, request)| request.id.clone());
+
+        let mut pieces: Vec<AgentsPieceView> = Vec::new();
+        for (event, request) in requests {
+            let results = results.remove(&request.id).unwrap_or_default();
+            let agent = AgentView {
+                role: spawn::spawn_role(&request.id).to_string(),
+                state: agents::state_of(&request.id, &at_work, &results, progress_events),
+                requested_at: unix_seconds(event.recorded_at),
+                activity: (activities.remove(&request.id)).filter(|agent| is_at_work(&agent.id)),
+                id: request.id,
+            };
+            match pieces.iter_mut().find(|piece| piece.unit == request.unit) {
+                Some(piece) => {
+                    if piece.criterion.is_empty() {
+                        piece.criterion = request.title;
+                    }
+                    piece.agents.push(agent);
+                }
+                None => pieces.push(AgentsPieceView {
+                    unit: request.unit,
+                    criterion: request.title,
+                    agents: vec![agent],
+                }),
+            }
+        }
         Ok(AgentsView {
             as_of: unix_seconds(now),
-            agents: (agents.into_iter())
-                .map(|activity| AgentView {
-                    role: spawn::spawn_role(&activity.id).to_string(),
-                    activity,
-                })
-                .collect(),
+            newest,
+            pieces,
         })
     }
 }
@@ -4848,7 +4917,7 @@ fn route_hiding(
                 Err(e) => Response::text(500, &format!("dash: console snapshot failed: {e}")),
             }
         }
-        // WHO IS AT WORK NOW (spec 302), read by the same inputs as the snapshot.
+        // EVERY AGENT OF THE RUN (spec 324), read by the same inputs as the snapshot.
         "/api/console/agents" => Response::listed(
             AgentsView::of(events, progress_events, liveness_ages, SystemTime::now())
                 .map_err(|e| e.to_string()),

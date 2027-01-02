@@ -1,68 +1,152 @@
     <style>
-    /* The agents at work (spec 302), over the shared list: the piece keeps one line, and the agent's
-       id and its report take what is left. */
-    #agents td{overflow-wrap:break-word}
-    #agents td:first-child{white-space:nowrap}
-    #agents td:nth-child(2),#agents td:nth-child(3){white-space:normal}
+    /* The agents of the run (spec 324), by piece: each a row that leads to it. */
+    #agentsList{max-width:46em}
+    #agentsList h3{font-size:13px;font-weight:600;margin:20px 0 4px;overflow-wrap:anywhere}
+    #agentsList .criterion{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:0 0 6px;overflow-wrap:anywhere}
+    #agentsList ul{list-style:none;margin:0;padding:0}
+    #agentsList li{margin:0 0 6px}
+    #agentsList a{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font-size:13px;text-decoration:none}
+    #agentsList a:hover{border-color:var(--line2);background:var(--surface2)}
+    #agentsList a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    #agentsList a[aria-current]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+    #agentsList i{width:8px;height:8px;border-radius:50%;background:var(--faint)}
+    #agentsList [data-state="working"] i{background:var(--good)}
+    #agentsList [data-state="silent"] i{background:var(--stale)}
+    #agentsList [data-state="failed"] i{background:var(--crit)}
+    #agentsList [data-state="no-result"] i{background:none;border:1px solid var(--muted)}
+    #agentsList .role{font-weight:600;overflow-wrap:anywhere}
+    #agentsList .id{grid-column:2/-1;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+    #agentsList .end{grid-area:1/3;color:var(--muted);font-size:12px;white-space:nowrap}
+    #agentsList .doing{grid-column:2/-1;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     </style>
     <section class="view" data-view="agents" hidden>
-      <p class="hint" id="agentsNow">Who is at work now: the time slider does not move this list.</p>
+      <p class="hint" id="agentsNow">The agents of the run as it stands now: the time slider does not move this list.</p>
       <p class="hint" id="agentsAsOf" hidden></p>
-      <p id="agentsNone" hidden></p>
-      <table class="runs" id="agentsTable" aria-label="The agents at work now" hidden>
-        <thead><tr><th scope="col">Piece</th><th scope="col">Role</th><th scope="col">Last reported doing</th><th scope="col">When</th><th scope="col">Sign of life</th></tr></thead>
-        <tbody id="agents"></tbody>
-      </table>
+      <p id="agentsNone" hidden>No agent was started in this run.</p>
+      <p id="agentsFailed" role="status" hidden></p>
+      <nav id="agentsList" aria-label="The agents of the run" hidden></nav>
     </section>
     <script>
 view("agents", function (page) {
   "use strict";
 
-  // WHO IS AT WORK NOW (spec 302), as `rigger status` lists them, whatever moment the slider is at.
-  // Neither an agent's report nor its sign of life is an event of the run, so no notice tells of
-  // one: while the view is shown it asks again by itself after each answer.
+  // EVERY AGENT OF THE RUN (spec 324), by piece, in the order the server answers, whatever moment the
+  // slider is at. Neither an agent's report nor its sign of life is an event of the run, so no notice
+  // tells of one: while the view is shown it asks again by itself after each answer.
 
   var textEl = page.textEl;
-  var whenText = page.whenText;
   var asOf = document.getElementById("agentsAsOf");
+  var none = document.getElementById("agentsNone");
+  var list = document.getElementById("agentsList");
+  var links = page.links();
+  // What is drawn of each piece, by its name, and of each agent, by its id: each keeps its element from
+  // one answer to the next, so a reader loses no place or focus in it.
+  var pieces = new Map();
+  var rows = new Map();
+  // The agent selected where the address names none: the newest at work as the view was opened, or else
+  // the newest. It stays until a person picks another.
+  var chosen = null;
 
   // An age and a missing one in the words of `rigger status`; the server leaves a missing one out.
   function agoText(age) {
-    return age === undefined ? "-" : age + "s ago";
+    return age === undefined || age === null ? "-" : age + "s ago";
   }
 
   function draw(answer) {
-    asOf.textContent = "As of " + whenText(answer.as_of);
+    asOf.textContent = "As of " + page.whenText(answer.as_of);
     asOf.hidden = false;
-    page.sayInPlaceOf("agents", answer.agents.length === 0 ? "No agent is at work." : "");
-    var list = document.getElementById("agents");
-    list.replaceChildren.apply(
+    page.sayAt("agentsFailed", "");
+    none.hidden = answer.pieces.length > 0;
+    list.hidden = !none.hidden;
+    var stoodPieces = pieces;
+    var stoodRows = rows;
+    pieces = new Map();
+    rows = new Map();
+    page.arrange(
       list,
-      answer.agents.map(function (agent) {
-        return agentRow(agent, answer.as_of);
+      answer.pieces.map(function (piece) {
+        var drawn = stoodPieces.get(piece.unit) || pieceElement();
+        pieces.set(piece.unit, drawn);
+        var criterion = piece.criterion || "";
+        drawn.children[0].textContent = piece.unit;
+        drawn.children[1].textContent = criterion;
+        drawn.children[1].title = criterion;
+        drawn.children[1].hidden = criterion === "";
+        page.arrange(
+          drawn.children[2],
+          piece.agents.map(function (agent) {
+            var row = stoodRows.get(agent.id) || rowElement(agent.id);
+            rows.set(agent.id, row);
+            fill(row.children[0], agent);
+            return row;
+          })
+        );
+        return drawn;
       })
     );
+    links.prune();
+    if (!rows.has(chosen)) chosen = answer.newest;
+    mark();
   }
 
-  function agentRow(agent, now) {
-    var row = document.createElement("tr");
-    row.appendChild(textEl("td", "mono", agent.unit));
-    var role = row.appendChild(document.createElement("td"));
-    role.appendChild(textEl("div", "", agent.role));
-    role.appendChild(textEl("div", "hint mono", agent.id));
-    row.appendChild(textEl("td", "", agent.latest_activity));
-    var when = row.appendChild(document.createElement("td"));
-    var reported = agent.activity_age_s;
-    if (reported !== undefined) when.appendChild(textEl("div", "", whenText(now - reported)));
-    when.appendChild(textEl("div", "hint", agoText(reported)));
-    var life = agent.liveness_age_s;
-    row.appendChild(textEl("td", "", agoText(life) + (life === undefined ? "" : " outside holds")));
+  // The heading of a piece, its criterion and the list of its agents, each empty.
+  function pieceElement() {
+    var drawn = document.createElement("div");
+    drawn.appendChild(textEl("h3", "mono", ""));
+    drawn.appendChild(textEl("p", "hint criterion", ""));
+    drawn.appendChild(document.createElement("ul"));
+    return drawn;
+  }
+
+  // A row that leads to the agent `id`, empty.
+  function rowElement(id) {
+    var row = document.createElement("li");
+    row.appendChild(links.lead(document.createElement("a"), id.split("/")));
     return row;
   }
 
+  // Draw `agent` in its link `a`. The dot says its state by colour alone, so that of one at work, whose
+  // row ends in an age, is named too.
+  function fill(a, agent) {
+    var dot = document.createElement("i");
+    var state = agent.state.replace("-", " ");
+    var parts = [dot, textEl("span", "role", agent.role), textEl("span", "id mono", agent.id)];
+    a.setAttribute("data-state", agent.state);
+    a.title = "";
+    if (agent.state === "working") {
+      var activity = agent.activity;
+      var life = activity.liveness_age_s;
+      var doing = textEl("span", "doing", activity.latest_activity);
+      doing.title = activity.latest_activity;
+      a.title = "heartbeat " + agoText(life) + (agoText(life) === "-" ? "" : " outside holds");
+      dot.setAttribute("role", "img");
+      dot.setAttribute("aria-label", state);
+      parts.push(textEl("span", "end", agoText(activity.activity_age_s)), doing);
+    } else {
+      parts.push(textEl("span", "end", state));
+    }
+    a.replaceChildren.apply(a, parts);
+  }
+
+  // Mark the row of the agent the address names, or else of the one chosen.
+  function mark() {
+    var selected = page.selection().join("/") || chosen;
+    rows.forEach(function (row, id) {
+      if (id === selected) row.children[0].setAttribute("aria-current", "true");
+      else row.children[0].removeAttribute("aria-current");
+    });
+  }
+
+  page.onOpened(function () {
+    chosen = null;
+    mark();
+  });
+  page.onSelected(mark);
   page.keepAsked("/api/console/agents", page.askAgainMs, draw, function (why) {
     asOf.hidden = true;
-    page.sayInPlaceOf("agents", "The agents could not be read: " + why);
+    none.hidden = true;
+    list.hidden = true;
+    page.sayAt("agentsFailed", "The agents could not be read: " + why);
   });
 });
     </script>
