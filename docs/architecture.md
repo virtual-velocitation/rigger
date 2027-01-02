@@ -1188,13 +1188,23 @@ each handing over to the owner with who made it, when and why, and
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
-lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
+lesson's `about`, the file a correction of the owner's is of or those its group or concept had a member in as he
+made it), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
 a shared file reaches the agent **at its next peers call**, or at its next tool call where the file is
 one its own piece names (below), without touching the agent's
 files: isolation guards the *files* (worktree), the event log is the *separate shared
 decision channel*. The two are orthogonal - the insight that makes live awareness safe.
+
+What the owner says a part of the project is for is listed as a ruling (`Sidecar::read_beside_live_runs`): LIVE
+while it stands, for every run, and HISTORICAL once it does not, with the decision of his that ended it or the piece and the run
+whose account replaced it. What ended it is `part_accounts::endings`, by the rule `rigger graph --show` reads. Git is asked only where an
+account was written over a correction, and the log is read for it only where the list holds one. An agent launched with the decisions that govern its files,
+a planner or a reviewer, is given his words beside them, of those files, of the system and of the groups and
+concepts those files are in now (`parts::corrected_for`), a resumed reviewer too. It is given those that exist for its
+own run, so once an account over a correction landed in that run its later reviewers are not given the correction, while the lists still hold
+it LIVE and another run's planner is given it. A writer is given the same with what it must answer for.
 
 What the operator records about the run's spec needs no asking. Before each tool call of a session
 the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision

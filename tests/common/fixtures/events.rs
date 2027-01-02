@@ -2101,6 +2101,74 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
     }
 }
 
+/// `line`, and whether anything was asked of it.
+pub struct AskedLine<'l> {
+    line: &'l LineSeen,
+    asked: std::cell::Cell<bool>,
+}
+
+impl<'l> AskedLine<'l> {
+    pub fn of(line: &'l LineSeen) -> Self {
+        let asked = std::cell::Cell::new(false);
+        AskedLine { line, asked }
+    }
+
+    pub fn is_asked(&self) -> bool {
+        self.asked.get()
+    }
+
+    fn ask(&self) -> &LineSeen {
+        self.asked.set(true);
+        self.line
+    }
+}
+
+impl rigger_domain::run::part_accounts::MainLine for AskedLine<'_> {
+    fn brought(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::landing::Brought>> {
+        self.ask().brought(run)
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        self.ask().holds(commit, earlier)
+    }
+
+    fn renamed(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::part_accounts::Renames>> {
+        self.ask().renamed(run)
+    }
+
+    fn names(
+        &self,
+        base: &str,
+        path: &str,
+    ) -> Option<Vec<rigger_domain::run::part_accounts::Named>> {
+        self.ask().names(base, path)
+    }
+
+    fn touched(
+        &self,
+        base: &str,
+        since: &str,
+    ) -> Option<Vec<rigger_domain::run::part_accounts::Touched>> {
+        self.ask().touched(base, since)
+    }
+
+    fn last_held(&self, base: &str, path: &str) -> Option<String> {
+        self.ask().last_held(base, path)
+    }
+
+    fn met(&self, base: &str, commit: &str) -> Option<String> {
+        self.ask().met(base, commit)
+    }
+
+    fn is_here(&self, path: &str) -> bool {
+        self.ask().is_here(path)
+    }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        self.ask().moved(from, to)
+    }
+}
+
 impl rigger_domain::run::part_accounts::count::FileLine for LineSeen {
     fn reached(
         &self,

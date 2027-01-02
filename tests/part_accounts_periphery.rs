@@ -1999,7 +1999,7 @@ fn a_file_two_pieces_of_its_run_renamed_has_the_account_the_first_of_them_wrote(
 
 /// What files hold each of whose functions calls every other of them all, which makes them one group: each
 /// file of `files` with the names of its functions.
-pub(crate) fn calling_each_other(files: &[(&str, &[&str])]) -> Vec<(String, String)> {
+fn calling_each_other(files: &[(&str, &[&str])]) -> Vec<(String, String)> {
     let all: Vec<&str> = files
         .iter()
         .flat_map(|(_, names)| *names)

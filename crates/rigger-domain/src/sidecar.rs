@@ -853,4 +853,83 @@ mod tests {
             ]
         );
     }
+
+    /// A CORRECTION OF THE OWNER'S IN THE MEMORY names the files it is of, those a group had a member in once each,
+    /// and is in force until he ends it: what an agent's record names or restates ends none, and the memory names
+    /// what replaced it only where he did that. A read that holds none asks git nothing.
+    #[test]
+    fn a_correction_is_remembered_by_its_files_until_the_owner_ends_it() {
+        use crate::run::STREAM;
+        use crate::test_support::{ev_value, AskedLine, HandBuiltLog, LineSeen};
+        use serde_json::{json, Value};
+        let decision = |id: &str, more: Value| {
+            let mut data = json!({"id": id, "summary": "s"});
+            data.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            ev_value(contextgraph::TYPE_DECISION_MADE, data)
+        };
+        let corrects = |id: &str, key: &str, mut entry: Value, over: Option<&str>| {
+            entry["account"] = json!("words");
+            let mut more = json!({"account": {"of": "correction", key: [entry]}});
+            if let Some(over) = over {
+                more["supersedes"] = json!(over);
+            }
+            decision(id, more)
+        };
+        let by_an_agent = |event: Event| event.with_meta(META_SPAWN, "u/implementer#0");
+        let members = ["src/b.rs", "src/a.rs::f", "src/a.rs"];
+        let group = json!({"of": "group", "member": "src/b.rs", "members": members});
+        let read = |events: Vec<Event>| {
+            let log = HandBuiltLog::new(STREAM, events);
+            let shown = LineSeen::default();
+            let line = AskedLine::of(&shown);
+            let read = Sidecar::read_beside_live_runs(&log, STREAM, |_, _| false, &line).unwrap();
+            assert!(!line.is_asked());
+            read
+        };
+        let memory = read(vec![
+            corrects("file-1", "files", json!({"path": "src/a.rs"}), None),
+            corrects("group", "parts", group, None),
+            corrects("system", "parts", json!({"of": "system"}), None),
+            corrects(
+                "file-2",
+                "files",
+                json!({"path": "src/a.rs"}),
+                Some("file-1"),
+            ),
+            by_an_agent(decision("agents", json!({"supersedes": "group"}))),
+            by_an_agent(decision("system", json!({}))),
+        ]);
+        let listed = memory.memory();
+        let told: Vec<_> = (listed.iter())
+            .map(|one| {
+                let replaced_by = one.replaced_by.as_ref().map(|by| (&*by.id, by.listed));
+                let steps = memory.replacements(one).steps;
+                let places: Vec<&str> = one.places.iter().map(String::as_str).collect();
+                (&*one.peer.id, places, &one.peer.label, replaced_by, steps)
+            })
+            .collect();
+        let live = || &Label::Live;
+        let ended = Label::Historical("superseded by file-2".to_string());
+        assert_eq!(
+            told,
+            [
+                ("system", vec![], live(), None, vec![]),
+                ("agents", vec![], live(), None, vec![]),
+                ("file-2", vec!["src/a.rs"], live(), None, vec![]),
+                ("system", vec![], live(), None, vec![]),
+                ("group", vec!["src/a.rs", "src/b.rs"], live(), None, vec![]),
+                (
+                    "file-1",
+                    vec!["src/a.rs"],
+                    &ended,
+                    Some(("file-2", true)),
+                    vec!["file-2".to_string()]
+                ),
+            ]
+        );
+        let none = read(vec![decision("ruling", json!({"governs": ["src/a.rs"]}))]);
+        assert_eq!(none.memory()[0].peer.label, Label::Live);
+    }
 }

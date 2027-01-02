@@ -143,7 +143,8 @@ pub struct Server<'a> {
     /// Whether the clone at a path on a host is gone, wired via [`with_gone`](Server::with_gone).
     gone: fn(&str, &str) -> bool,
     /// What of every run's work is on the main line, by which `rigger_emit` and the `show` of
-    /// `rigger_graph` tell which account of a file stands and that show what reached the file since, and
+    /// `rigger_graph` tell which account of a file stands and that show what reached the file since and
+    /// `rigger_peers` which of the owner's corrections stand, and
     /// the caller's tree, whose files such a show
     /// answers of though the graph holds no node of one: both wired via
     /// [`with_main_line`](Server::with_main_line). With none wired git shows nothing and the tree holds

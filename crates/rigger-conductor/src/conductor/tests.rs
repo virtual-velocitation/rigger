@@ -18,6 +18,7 @@ use crate::test_support::commit_at_fixed_date;
 use crate::test_support::conductor_fault_hold;
 use crate::test_support::count_of_type;
 use crate::test_support::declare_test_author;
+use crate::test_support::ev_value;
 use crate::test_support::gate_def;
 use crate::test_support::gate_def_inputs;
 use crate::test_support::git_ok;
@@ -20942,6 +20943,55 @@ fn a_resumed_review_tier_is_sent_the_gate_evidence_of_the_commit_it_now_judges()
             !task.contains(earlier.as_str()),
             "{role} is never sent the earlier round's evidence:\n{task}"
         );
+    }
+}
+
+/// EVERY REVIEWER IS GIVEN THE OWNER'S WORDS (spec 249) on what the system is for, launched or resumed for a later
+/// round, and with none on record no prompt speaks of any. A writer, which is given them by its ask, is not given
+/// them twice.
+#[test]
+fn a_launched_and_a_resumed_review_tier_are_given_the_owners_corrections() {
+    use rigger_domain::prompt_surface::{PART_STANDS, PART_SYSTEM, PART_WHOLE};
+    let entry = json!({"of": "system", "account": "It is for farmers."});
+    let correction = json!({"id": "c", "summary": "s",
+        "account": {"of": "correction", "parts": [entry]}});
+    let words = [("account", PART_STANDS), ("words", "It is for farmers.")];
+    let told = format!("  {}\n", fill(PART_WHOLE, &words));
+    let given = fill(FILE_ON_RECORD, &[("path", PART_SYSTEM), ("told", &told)]);
+    let given = fill(CORRECTIONS_KNOWN, &[("corrections", &given)]);
+    let (lead, _) = CORRECTIONS_KNOWN.split_once('{').unwrap();
+    for (is_corrected, times) in [(true, 1), (false, 0)] {
+        let repo = temp_git_project_with_commit();
+        let driver = session_stub(&[
+            (adjudicator_at(0, 0), REJECT_FEATURE),
+            (adjudicator_at(1, 0), r#"{"verdict":"approve"}"#),
+        ]);
+        let st = Store::open(":memory:").unwrap();
+        if is_corrected {
+            let correction = ev_value(contextgraph::TYPE_DECISION_MADE, correction.clone());
+            st.append(STREAM, ExpectedRevision::Any, &[correction])
+                .unwrap();
+        }
+        let deps = Deps {
+            run_branch: branch_of(repo.path().to_str().unwrap()),
+            repo: repo.path().to_str().unwrap().to_string(),
+            ..stub_deps(&st, &driver, Vec::new())
+        };
+        run_isolated(&session_cfg(), &deps).unwrap();
+        for (agent, role) in [
+            ("lens", "lens:lens"),
+            ("adversary", ROLE_ADVERSARY),
+            ("adj", ROLE_ADJUDICATOR),
+        ] {
+            let (_, resumed) = driver.resume_of(&spawn_id("implement", role, 1)).unwrap();
+            for prompt in [&driver.prompts_for(agent)[0], &resumed] {
+                let each = [lead, &given].map(|text| prompt.matches(text).count());
+                assert_eq!(each, [times, times], "{role}: {prompt}");
+            }
+        }
+        let writers = &driver.prompts_for("worker")[0];
+        assert_eq!(writers.matches(lead).count(), 0, "{writers}");
+        assert_eq!(writers.matches(&*told).count(), times, "{writers}");
     }
 }
 

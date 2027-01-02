@@ -1261,11 +1261,13 @@ fn listed(called: &str, told: &PartAnswer, share: Share, address: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{began, landing, log, of, over, over_through, telling, tells};
+    use super::super::tests::{
+        began, ended_each, landing, log, of, over, over_through, owned, telling, tells,
+    };
     use super::super::LIFE_TYPES;
     use super::*;
     use crate::code_facts::{FileFacts, Stamp};
-    use crate::code_view::{DefRef, FactsView, FileRef, MentionRef};
+    use crate::code_view::{Compared, DefRef, FactsView, FileRef, MentionRef};
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::prompt_surface::{
         PART_ACCEPTED, PART_BENEATH, PART_CALLED, PART_CANNOT_TELL, PART_CORRECTED_AGAIN,
@@ -1277,7 +1279,8 @@ mod tests {
     use crate::run::accounts::Says;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
     use crate::test_support::{
-        ev_value, facts_view, planted_file, view_of_parts, CountedRead, LineSeen, ReadCountingStore,
+        ev_value, facts_view, planted_file, view_of_parts, AskedLine, CountedRead, LineSeen,
+        ReadCountingStore,
     };
     use serde_json::{json, Value};
 
@@ -3529,6 +3532,192 @@ mod tests {
             );
             let was = [account(PART_REPLACED, "one"), PART_REVIEW_OWNER.to_string()];
             assert_eq!(rest, [stands, was.to_vec()].concat(), "{of}: {wrote:?}");
+        }
+    }
+
+    /// WHAT ENDED EACH CORRECTION OF A PART ON RECORD: the one after it of the same part, which is one of the system,
+    /// or of a group or a concept each of which has mostly the members of the other; else an account over it that is
+    /// on the main line, whichever part that is of. Git is asked only where an account was written over one.
+    #[test]
+    fn a_correction_of_a_part_is_ended_by_the_next_of_that_part_or_an_account_over_it() {
+        let five = ["a", "b", "c", "d", "e"];
+        let (four, three) = (&five[..4], &five[..3]);
+        let c = |id: &str, of: &str, members: &[&str]| corrects(id, of, members, "m0");
+        let wrote = |of: &str, members: &[&str], tip: Option<&str>| {
+            let mut entry = entry(of, "r/u", members);
+            entry["over"] = json!({"correction": "1"});
+            telling("r/u", ("parts", json!([entry])), tip)
+        };
+        // (the case, what was recorded, each correction with what ended it, whether git was asked)
+        type Case<'t> = (&'t str, Vec<Event>, &'t [(&'t str, &'t str)], bool);
+        let cases: Vec<Case> = vec![
+            (
+                "the system twice",
+                vec![c("1", "system", &[]), c("2", "system", &[])],
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "a group at four fifths",
+                vec![c("1", "group", &five), c("2", "group", four)],
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "a group at four fifths, the smaller first",
+                vec![c("1", "group", four), c("2", "group", &five)],
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "a group below that",
+                vec![c("1", "group", &five), c("2", "group", three)],
+                &[("1", ""), ("2", "")],
+                false,
+            ),
+            (
+                "a group below that, the smaller first",
+                vec![c("1", "group", three), c("2", "group", &five)],
+                &[("1", ""), ("2", "")],
+                false,
+            ),
+            (
+                "a group and a concept of the same",
+                vec![c("1", "group", &five), c("2", "concept", &five)],
+                &[("1", ""), ("2", "")],
+                false,
+            ),
+            (
+                "an account over it that did not land",
+                [vec![c("1", "group", &five)], wrote("group", &five, None)].concat(),
+                &[("1", "")],
+                false,
+            ),
+            (
+                "one that landed in its run alone",
+                [
+                    vec![c("1", "group", &five)],
+                    wrote("group", &five, Some("b")),
+                ]
+                .concat(),
+                &[("1", "")],
+                true,
+            ),
+            (
+                "one on the main line, of another part by then",
+                [
+                    vec![c("1", "group", &five)],
+                    wrote("group", &["z"], Some("a")),
+                ]
+                .concat(),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one of the system on the main line",
+                [vec![c("1", "system", &[])], wrote("system", &[], Some("a"))].concat(),
+                &[("1", "by r/u")],
+                true,
+            ),
+        ];
+        let line = line();
+        for (case, records, expected, is_asked) in cases {
+            let line = AskedLine::of(&line);
+            let log = log([vec![began("r", "m0")], records].concat());
+            let (told, expected) = (ended_each(&log, &line), owned(expected));
+            assert_eq!(told, expected, "{case}");
+            assert_eq!(line.is_asked(), is_asked, "{case}");
+        }
+    }
+
+    /// THE CORRECTIONS A LAUNCH IS GIVEN are those that exist for its run, of its files in their order, then of the
+    /// system and of the parts those are in: no account is among them, nor a correction an account of the run was
+    /// landed over, which a launch of another run is given still. With none on record git is asked nothing and no
+    /// graph opened, and with none of a part no graph is.
+    #[test]
+    fn a_launch_is_given_the_corrections_that_exist_for_its_run() {
+        let members = ["src/a.rs", "src/a.rs::f"];
+        let graph = || Head {
+            view: Box::new(view_of_parts(&[&members], &[], &[], &[])),
+            compared: Compared::Overlaid(0),
+            behind: None,
+            worktree: Default::default(),
+            extract: None,
+        };
+        let of_file = || {
+            let files = json!([{"path": "src/a.rs", "account": "file", "over": "none"}]);
+            let account = json!({"of": "correction", "files": files});
+            let data = json!({"id": "file", "summary": "s", "account": account});
+            vec![ev_value(TYPE_DECISION_MADE, data)]
+        };
+        let of_parts = || {
+            vec![
+                corrects("group", "group", &members, ""),
+                corrects("system", "system", &[], ""),
+            ]
+        };
+        let over_file = || {
+            let over = json!({"correction": "file"});
+            let files = json!([{"path": "src/a.rs", "account": "r/u", "over": over}]);
+            telling("r/u", ("files", files), Some("a"))
+        };
+        // (the case, what was recorded, the run, the corrections it is given, whether
+        // the graph was opened, whether git was asked)
+        type Case<'t> = (&'t str, Vec<Event>, &'t str, &'t [&'t str], [bool; 2]);
+        let cases: Vec<Case> = vec![
+            ("none", tells("r/u", "a"), "r", &[], [false, false]),
+            ("of a file", of_file(), "r", &["file"], [false, true]),
+            (
+                "of parts",
+                of_parts(),
+                "r",
+                &["system", "group"],
+                [true, true],
+            ),
+            (
+                "of each",
+                [of_parts(), of_file()].concat(),
+                "r",
+                &["file", "system", "group"],
+                [true, true],
+            ),
+            (
+                "the run that landed an account over it",
+                [of_file(), over_file()].concat(),
+                "r",
+                &[],
+                [false, true],
+            ),
+            (
+                "another run",
+                [of_file(), over_file()].concat(),
+                "other",
+                &["file"],
+                [false, true],
+            ),
+        ];
+        for (case, records, run, expected, [is_opened, is_asked]) in cases {
+            let none = LineSeen::default();
+            let line = AskedLine::of(&none);
+            let started = vec![began("r", "m0"), began("other", "m0")];
+            let run = vec![began(run, "m0")];
+            let log = log([started, records].concat());
+            let opened = std::cell::Cell::new(false);
+            let head = || {
+                opened.set(true);
+                Some(graph())
+            };
+            let told = corrected_for(&log, STREAM, &line, &run, head, &["src/b.rs", "src/a.rs"]);
+            let told = told.unwrap();
+            let told: Vec<&str> = told.iter().map(|(_, lines)| &*lines[0]).collect();
+            let expected = expected.iter().map(|id| account(PART_STANDS, id));
+            let expected: Vec<String> = expected.collect();
+            assert_eq!(told, expected, "{case}");
+            assert_eq!(
+                [opened.get(), line.is_asked()],
+                [is_opened, is_asked],
+                "{case}"
+            );
         }
     }
 }

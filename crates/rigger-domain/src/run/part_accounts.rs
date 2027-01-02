@@ -438,20 +438,16 @@ fn followed(line: Option<&dyn MainLine>, decisions: &[Event]) -> Vec<OnRecord> {
 
 /// WHAT ENDED EACH OF THE OWNER'S CORRECTIONS ON RECORD, by the id of its record, none of one that stands, by what
 /// `stream` of `store` holds and by the rule every reader of a part asks ([`which_stands`]). `line` is asked only
-/// where an account was recorded over a correction he has not ended by name, so that it may be on the main line;
-/// else each is of its path, or of the members it had, as recorded.
+/// where an account was recorded over one of them, so that it may be on the main line; else each is of its path, or
+/// of the members it had, as recorded.
 pub fn endings(
     store: &dyn EventStore,
     stream: &str,
     line: &dyn MainLine,
 ) -> Result<HashMap<String, Option<Ending>>, Error> {
     let decisions = read_decisions(store, stream)?;
-    let on_record = corrections(&decisions);
-    let open = on_record.iter().filter(|one| one.named.is_none());
-    let open: HashSet<&str> = open.map(|one| &*one.correction.id).collect();
     let is_over_one = |says: &Says, over: &Existed| {
-        let is_an_account = matches!(says, Says::Account(_) | Says::Generated(_));
-        is_an_account && over.correction().is_some_and(|id| open.contains(id))
+        matches!(says, Says::Account(_) | Says::Generated(_)) && over.correction().is_some()
     };
     let of_file = |one: &Answer| is_over_one(&one.says, &one.over);
     let is_over_a_file = |event| answers_of(event).iter().any(of_file);
@@ -1368,12 +1364,14 @@ impl<'l> Accounts<'l> {
     }
 
     /// What ended each of the corrections of files, by the id of its record, as a read of its file by the name that
-    /// has now tells it ([`Self::which_of_a_file`]), or by the one recorded, where it is gone.
+    /// has now tells it ([`Self::which_of_a_file`]), or by the one it was recorded by, where it is gone.
     fn endings(&self) -> HashMap<String, Option<Ending>> {
         let ending = |one: &OnRecord| {
             let is_its = |other: &OnRecord| match &one.now {
                 Some(now) => other.names.contains(now),
-                None => other.correction.id == one.correction.id,
+                None => {
+                    other.now.is_none() && other.correction.of.files() == one.correction.of.files()
+                }
             };
             ended_by(one, self.which_of_a_file(is_its).1)
         };
@@ -1760,6 +1758,8 @@ impl Ending {
         }
     }
 
+    /// How it ended, as a reader is told it beneath the correction and as the label of that in a list of the peers
+    /// gives it.
     pub fn line(&self) -> String {
         match self {
             Ending::Again { id, at } => decided(PART_CORRECTED_AGAIN, *at, id),
@@ -1915,7 +1915,7 @@ mod tests {
     use crate::run::{RunStarted, STREAM};
     use crate::spawn::META_SPAWN;
     use crate::test_support::{
-        at, ev_value, stamped, CountedRead, HandBuiltLog, LineSeen, ReadCountingStore,
+        at, ev_value, stamped, AskedLine, CountedRead, HandBuiltLog, LineSeen, ReadCountingStore,
     };
     use serde_json::{json, Value};
 
@@ -3358,6 +3358,29 @@ mod tests {
         }
     }
 
+    /// How `ending` ended a correction, and by which decision or whose account.
+    fn how(ending: &Ending) -> String {
+        match ending {
+            Ending::Again { id, .. } => format!("again {id}"),
+            Ending::Accepted { id, .. } => format!("accepted {id}"),
+            Ending::Replaced(told) => format!("by {}", named(&told.whose)),
+        }
+    }
+
+    /// Each correction on `log` by its id, in the order of those, and how it ended, empty where it stands.
+    pub(super) fn ended_each(log: &HandBuiltLog, line: &AskedLine) -> Vec<(String, String)> {
+        let ended = endings(log, STREAM, line).unwrap().into_iter();
+        let ended = ended.map(|(id, ending)| (id, ending.as_ref().map(how).unwrap_or_default()));
+        let mut ended: Vec<_> = ended.collect();
+        ended.sort();
+        ended
+    }
+
+    pub(super) fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        let pairs = pairs.iter();
+        pairs.map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
     /// The decision `id`, which carries no account and names `ended`.
     fn accepts(id: &str, ended: &str) -> Event {
         let data = json!({"id": id, "summary": "s"});
@@ -4161,23 +4184,145 @@ mod tests {
             };
             assert_eq!(named(&account.account.told.whose), whose, "{case}");
             assert_eq!(account.sight, sight, "{case}");
-            let how = |(one, ending): &(Correction, Ending)| {
-                let how = match ending {
-                    Ending::Again { id, .. } => format!("again {id}"),
-                    Ending::Accepted { id, .. } => format!("accepted {id}"),
-                    Ending::Replaced(told) => format!("by {}", named(&told.whose)),
-                };
-                (one.id.clone(), how)
-            };
-            let ended = ended.iter();
-            let ended: Vec<_> = ended
-                .map(|(id, how)| (id.to_string(), how.to_string()))
-                .collect();
+            let how = |(one, ending): &(Correction, Ending)| (one.id.clone(), how(ending));
             assert_eq!(
                 read.ended.iter().map(how).collect::<Vec<_>>(),
-                ended,
+                owned(ended),
                 "{case}"
             );
+        }
+    }
+
+    /// WHAT ENDED EACH CORRECTION ON RECORD is what ended it in the read of its file, by the name that has now: none
+    /// of one that stands, though another correction raced it or its file is gone. Git is asked only where an
+    /// account was written over one of them, wherever that came to.
+    #[test]
+    fn what_ended_each_correction_is_told_and_git_asked_only_of_an_account_over_one() {
+        let c = |id: &str| vec![corrects(id, FILE, "m0")];
+        let again = |id: &str, ended: &str| vec![ending(corrects(id, FILE, "m0"), ended)];
+        let wrote = |path: &str, key: &str, tip: Option<&str>| {
+            let says = if key == "holds" {
+                json!(true)
+            } else {
+                json!("w")
+            };
+            let over = json!({"correction": "1"});
+            let files = json!([{"path": path, key: says, "over": over}]);
+            telling("r/u", ("files", files), tip)
+        };
+        let with = |brought: &[(&'static str, &'static str)]| LineSeen {
+            brought: brought.to_vec(),
+            history: vec!["m0", "b", "m1", "m2", "m3"],
+            ..LineSeen::default()
+        };
+        let (off, on) = (|| with(&[]), || with(&[("b", "m1")]));
+        let changed = |steps: &[(&'static str, (&'static str, &'static str))]| LineSeen {
+            touched: steps.iter().map(|(by, file)| (*by, vec![*file])).collect(),
+            ..with(&[("b", "m3")])
+        };
+        let another_there = || changed(&[("m1", ("", FILE)), ("m2", ("another", FILE))]);
+        // (the case, what was recorded, git, each correction with what ended it, whether git was asked)
+        type Case<'t> = (
+            &'t str,
+            Vec<Event>,
+            LineSeen,
+            &'t [(&'t str, &'t str)],
+            bool,
+        );
+        let cases: Vec<Case> = vec![
+            ("none", tells("r/u", "b"), on(), &[], false),
+            ("one", c("1"), on(), &[("1", "")], false),
+            (
+                "corrected again",
+                [c("1"), again("2", "1")].concat(),
+                on(),
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "neither over the other",
+                [c("1"), c("2")].concat(),
+                on(),
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "accepted",
+                [c("1"), vec![accepts("a", "1")]].concat(),
+                on(),
+                &[("1", "accepted a")],
+                false,
+            ),
+            (
+                "confirmed on the main line",
+                [c("1"), wrote(FILE, "holds", Some("b"))].concat(),
+                on(),
+                &[("1", "")],
+                false,
+            ),
+            (
+                "an account over it that did not land",
+                [c("1"), wrote(FILE, "account", None)].concat(),
+                off(),
+                &[("1", "")],
+                true,
+            ),
+            (
+                "one that landed in its run alone",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                off(),
+                &[("1", "")],
+                true,
+            ),
+            (
+                "one on the main line",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                on(),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one on the main line that says the file is generated",
+                [c("1"), wrote(FILE, "generated", Some("b"))].concat(),
+                on(),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one on the main line, corrected since",
+                [c("1"), wrote(FILE, "account", Some("b")), c("2")].concat(),
+                on(),
+                &[("1", "by r/u"), ("2", "")],
+                true,
+            ),
+            (
+                "one by the name the main line gave the file since",
+                [c("1"), wrote("new", "account", Some("b"))].concat(),
+                changed(&[("m1", (FILE, "new"))]),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one of a file that took its path",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                another_there(),
+                &[("1", "")],
+                true,
+            ),
+            (
+                "one of a file that took the path of one corrected twice",
+                [c("1"), c("2"), wrote(FILE, "account", Some("b"))].concat(),
+                another_there(),
+                &[("1", "again 2"), ("2", "")],
+                true,
+            ),
+        ];
+        for (case, records, line, expected, is_asked) in cases {
+            let line = AskedLine::of(&line);
+            let log = log([starts(&["r"]), records].concat());
+            let (told, expected) = (ended_each(&log, &line), owned(expected));
+            assert_eq!(told, expected, "{case}");
+            assert_eq!(line.is_asked(), is_asked, "{case}");
         }
     }
 
