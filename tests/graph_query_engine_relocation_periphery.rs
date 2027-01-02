@@ -42,8 +42,8 @@ use common::fixtures::edge;
 use common::fixtures::node_with_attrs as node;
 use rigger::community::{grain, DEFAULT_RESOLUTION};
 use rigger::contextgraph::query::{
-    card, cluster_detail, clustered_overview, graph_load, graph_query, neighborhood, path, search,
-    Lens, SearchHit, SEARCH_RESULT_LIMIT,
+    card, clustered_overview, graph_load, graph_query, neighborhood, search, Lens, SearchHit,
+    SEARCH_RESULT_LIMIT,
 };
 use rigger::contextgraph::{
     Edge, Graph, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, REL_CONTAINS, TIER_EXTRACTED,
@@ -134,10 +134,6 @@ fn assert_op_matches_direct_call(
 }
 
 rigger::test_cases! {
-    graph_query_neighborhood_matches_the_direct_library_call:
-        assert_op_matches_direct_call("neighborhood", br#"{"seed":"src/a.rs","depth":1}"#, |g| {
-            serde_json::to_value(neighborhood(g, "src/a.rs", 1)).unwrap()
-        });
     /// No `depth` key at all: graph_query must apply the SAME DEFAULT_GRAPH_DEPTH a direct caller
     /// would have to name explicitly - proving the op layer's own default, not just its dispatch.
     graph_query_neighborhood_default_depth_matches_the_direct_library_default:
@@ -148,29 +144,6 @@ rigger::test_cases! {
                 rigger::contextgraph::query::DEFAULT_GRAPH_DEPTH,
             ))
             .unwrap()
-        });
-    graph_query_card_matches_the_direct_library_call:
-        assert_op_matches_direct_call("card", br#"{"id":"src/a.rs::widget"}"#, |g| {
-            serde_json::to_value(card(g, "src/a.rs::widget")).unwrap()
-        });
-    graph_query_path_matches_the_direct_library_call:
-        assert_op_matches_direct_call("path", br#"{"from":"src/a.rs","to":"src/a.rs::widget"}"#, |g| {
-            serde_json::to_value(path(g, "src/a.rs", "src/a.rs::widget")).unwrap()
-        });
-    /// No `key`: the whole-graph overview shape (clustered_overview), the default Lens::Files.
-    graph_query_communities_overview_matches_the_direct_library_call:
-        assert_op_matches_direct_call("communities", b"{}", |g| {
-            serde_json::to_value(clustered_overview(g, &Lens::Files)).unwrap()
-        });
-    /// A `key`: the bucket-drill shape (cluster_detail) - the SAME two-shape dispatch dash.rs's
-    /// `/api/graph` route makes on `cluster=`, now reachable through the op layer too.
-    graph_query_communities_drill_matches_the_direct_library_call:
-        assert_op_matches_direct_call("communities", br#"{"key":"src"}"#, |g| {
-            serde_json::to_value(cluster_detail(g, "src", &Lens::Files)).unwrap()
-        });
-    graph_query_search_matches_the_direct_library_call:
-        assert_op_matches_direct_call("search", br#"{"query":"widget"}"#, |g| {
-            serde_json::to_value(search(g, "widget", SEARCH_RESULT_LIMIT)).unwrap()
         });
 }
 

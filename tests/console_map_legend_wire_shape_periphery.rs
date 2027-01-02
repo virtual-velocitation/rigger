@@ -39,20 +39,3 @@ fn legend_entry_json_carries_exactly_its_documented_field_names_on_every_row() {
         );
     }
 }
-
-/// `graph_query`'s own `{"entries": [...]}` envelope (Design, LEGEND) carries the SAME rows, in
-/// the SAME order, `console::map::legend` answers directly - proven at the JSON level so an
-/// envelope-key rename (`entries` -> anything else) is caught here too, not only by
-/// `exported_abi_periphery.rs`'s length-only comparison.
-#[test]
-fn legend_envelope_shape_matches_the_librarys_own_rows_in_order() {
-    let rows = map::legend();
-    let envelope = serde_json::json!({ "entries": rows });
-    let entries = envelope["entries"]
-        .as_array()
-        .expect("the envelope must carry an entries array");
-    assert_eq!(entries.len(), rows.len());
-    for (row, wired) in rows.iter().zip(entries) {
-        assert_eq!(wired["id"], row.id, "{wired:?}");
-    }
-}

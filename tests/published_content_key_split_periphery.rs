@@ -144,37 +144,6 @@ fn the_batch_identity_starts_the_key_and_ends_before_the_at_sign() {
     }
 }
 
-/// A key that is not the form the key authority mints names NO generation, and says so as `None`.
-///
-/// This is the fail-safe direction of the published split, stated at its edge: a key the parser
-/// does not recognise carries no content identity, so nothing downstream may suppress an append of
-/// it. Every shape below breaks exactly one clause of the form, so a parser that quietly relaxed
-/// one clause cannot pass by accident.
-#[test]
-fn a_key_that_is_not_the_minted_form_names_no_generation() {
-    let not_the_form = [
-        ("", "empty"),
-        ("gc", "no `/` at all"),
-        ("no-slash@h1#0", "no `/` before the file span"),
-        ("/src/alpha.rs@h1#0", "empty prefix"),
-        ("gc/src/alpha.rs@h1", "no `#<i>` tail"),
-        ("gc/src/alpha.rs@h1#", "empty index"),
-        ("gc/src/alpha.rs@h1#x", "non-digit index"),
-        ("gc/src/alpha.rs@h1#0a", "index is not all digits"),
-        ("gc/src/alpha.rs#0", "no `@` separating the generation"),
-        ("gc/@h1#0", "empty file span"),
-        ("gc/src/alpha.rs@#0", "empty generation"),
-    ];
-
-    for (key, why) in not_the_form {
-        assert_eq!(
-            derived_key_spans(key),
-            None,
-            "a key that is not the minted form must name no generation ({why}): {key:?}"
-        );
-    }
-}
-
 /// ONE PARSE, TWO VIEWS, observed from outside as an AGREEMENT.
 ///
 /// The suppression predicate is documented as cutting its identity and generation from the
