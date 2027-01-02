@@ -40,37 +40,8 @@ fn build_console_core_wasm() {
         return;
     }
 
-    // Rerun scoping (spec 93 Design, THE BUILD: "The script reruns only when a `core`
-    // module or the member crate changes") - derived from the SAME canonical record
-    // `tests/core_lane_purity_audit.rs` already treats as ground truth, never a second
-    // hand-maintained list that could drift from it.
     // The workspace root: this script runs in the crate's own directory.
     let project_root = Path::new("../..");
-    let audit_json_path = project_root.join("docs/audit/core-lane-purity.json");
-    println!("cargo:rerun-if-changed={}", audit_json_path.display());
-    let audit_json = fs::read_to_string(&audit_json_path).unwrap_or_else(|e| {
-        panic!(
-            "rigger-console-wasm embed (spec 93 criterion 3): reading {} for the core-module \
-             rerun-if-changed watch list: {e}",
-            audit_json_path.display()
-        )
-    });
-    let core_modules = console_wasm::core_module_paths(&audit_json);
-    assert!(
-        !core_modules.is_empty(),
-        "rigger-console-wasm embed: {} parsed to an empty core_modules list - the audit record \
-         is malformed or the extractor has drifted from its shape",
-        audit_json_path.display()
-    );
-    for rel in &core_modules {
-        println!(
-            "cargo:rerun-if-changed={}",
-            project_root.join(rel).display()
-        );
-    }
-    // The member crate's own tree (a directory watch covers Cargo.toml and every file
-    // under src/ recursively, including ones added later).
-    println!("cargo:rerun-if-changed=../rigger-console-wasm");
 
     // THE MISSING-TARGET PATH, decided (spec 93 Design): checked BEFORE attempting the
     // nested build at all, via the resolved rustc's own sysroot - never a silent skip.
@@ -107,6 +78,15 @@ fn build_console_core_wasm() {
         &nested_target_dir,
     )
     .unwrap_or_else(|e| panic!("rigger-console-wasm embed (spec 93 criterion 3): {e}"));
+
+    // Rerun scoping (spec 93 Design, THE BUILD: "The script reruns only when a `core`
+    // module or the member crate changes"): the nested build's own dep-info says which files
+    // those are.
+    let watched = console_wasm::watched_files(project_root, &artifact)
+        .unwrap_or_else(|e| panic!("rigger-console-wasm embed (spec 93 criterion 3): {e}"));
+    for path in &watched {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 
     let dest = out_dir.join("rigger_console_wasm.wasm");
     fs::copy(&artifact, &dest).unwrap_or_else(|e| {

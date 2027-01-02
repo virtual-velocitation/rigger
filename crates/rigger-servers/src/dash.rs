@@ -6820,6 +6820,35 @@ mod tests {
         );
     }
 
+    /// A changed file the core compiles rebuilds the embedded core: what this build's script told
+    /// cargo to watch, read from the output cargo keeps beside the script's `OUT_DIR`, names it.
+    #[test]
+    fn the_build_script_watches_what_the_console_core_compiles() {
+        let output = std::path::Path::new(env!("OUT_DIR")).with_file_name("output");
+        let text = std::fs::read_to_string(&output)
+            .unwrap_or_else(|e| panic!("reading {}: {e}", output.display()));
+        let watched: Vec<&std::path::Path> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("cargo:rerun-if-changed="))
+            .map(std::path::Path::new)
+            .collect();
+        let missing: Vec<&str> = [
+            "crates/rigger-console/src/console/next.rs",
+            "crates/rigger-console/src/console/figures.rs",
+            "crates/rigger-domain/src/questions.rs",
+            "crates/rigger-domain/src/seat.md",
+            "crates/rigger-console-wasm/src/lib.rs",
+            "crates/rigger-console-wasm/Cargo.toml",
+            "crates/rigger-domain/Cargo.toml",
+            "Cargo.toml",
+            "Cargo.lock",
+        ]
+        .into_iter()
+        .filter(|file| !watched.contains(&std::path::Path::new("../..").join(file).as_path()))
+        .collect();
+        assert!(missing.is_empty(), "not watched: {missing:?} in {text}");
+    }
+
     /// Spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL: the console page
     /// carries every named region (header, tab bar, health strip, the eight views, dock,
     /// scrubber, statusline) with the mock's own class names, plus the light-theme tokens
