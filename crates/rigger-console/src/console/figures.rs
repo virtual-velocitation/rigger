@@ -1,10 +1,12 @@
 //! The figures of a run (spec 325): which run it is and how big it is, as the Run card of the console's
-//! rail shows them beside every view, and what its agents spent, as the budget pill of its tab row does.
+//! rail shows them beside every view, and what its strip says of it: when it last moved, how many of its
+//! pieces await a finding audit and what its agents spent, as the frontier, churn and budget chips do.
 //! `core`, like the module above it.
 
 use serde::Serialize;
 
 use super::{unix_seconds, RunRead};
+use crate::blocker;
 use crate::contextgraph::TYPE_REVIEW_FINDING;
 use crate::eventstore::Event;
 use crate::ledger;
@@ -40,6 +42,14 @@ pub struct Figures {
     pub at_work: Vec<String>,
     /// How many `ReviewFinding` records it holds.
     pub findings: usize,
+    /// When it last moved, in Unix seconds: when its newest sign was recorded ([`progress::last_sign`]),
+    /// `None` of no run.
+    pub moved: Option<u64>,
+    /// When its newest record was recorded, in Unix seconds, `None` of no run: the moment these are its
+    /// figures at, which the age of its last move is measured to where that moment is past.
+    pub newest: Option<u64>,
+    /// How many of its pieces await a finding audit ([`blocker::awaits_finding_audit`]).
+    pub awaiting_audit: usize,
     /// How many decisions it took, whoever made them: its records marked [`META_DECISION`].
     pub decisions: usize,
     /// The newest of those, `None` where it took none.
@@ -58,6 +68,7 @@ pub fn figures(
     let RunRead { events, run, .. } = RunRead::current(read, configured_max_retries)?;
     let at_work = progress::requests_at_work(&events, progress_events, &run)?;
     let findings = events.iter().filter(|e| e.type_ == TYPE_REVIEW_FINDING);
+    let second = |event: &Event| unix_seconds(event.recorded_at);
     let marked = events.iter().filter_map(|e| {
         let id = e.meta.get(META_DECISION)?.clone();
         let at = unix_seconds(e.recorded_at);
@@ -72,6 +83,11 @@ pub fn figures(
         tokens: metrics.tokens,
         at_work: at_work.into_iter().map(|agent| agent.id).collect(),
         findings: findings.count(),
+        moved: progress::last_sign(&events).map(second),
+        newest: events.last().map(second),
+        awaiting_audit: (run.units.values())
+            .filter(|unit| blocker::awaits_finding_audit(unit))
+            .count(),
         decisions: decided.len(),
         latest: decided.last().cloned(),
         spec: run.spec_path,

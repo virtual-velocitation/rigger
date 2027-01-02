@@ -25,20 +25,24 @@
 //! Beside the view of the run's agents stand the reads of the RUN's own records that say who is at
 //! work in it: its open requests ([`open_requests`], spec 324), which a launch record can open again,
 //! its requests at work ([`requests_at_work`], spec 322), whether it is stopped on a spec defect
-//! ([`is_stopped_on_a_spec_defect`]), and the units paused until an agent is asked
-//! for again ([`paused`]).
+//! ([`is_stopped_on_a_spec_defect`]), the units paused until an agent is asked
+//! for again ([`paused`]), and the record that last showed the run move ([`last_sign`], spec 322).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{self, Direction, Error, Event, EventStore, Revision};
 use crate::ledger::{
     self, RunState, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
-use crate::run::META_RUN_ID;
-use crate::spawn::{self, SpawnEvent, SpawnRequest, SpawnResult, WaveItem, TYPE_SPAWN_REQUESTED};
+use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
+use crate::spawn::{
+    self, SpawnEvent, SpawnRequest, SpawnResult, WaveItem, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+};
 
 /// The stream the progress store's events live on WITHIN its own db file. Its file already
 /// isolates it from the run stream; the dedicated stream name keeps the store
@@ -819,6 +823,27 @@ pub fn requests_at_work(
     let mut at_work = open_requests(run_events, progress_events)?;
     at_work.retain(|agent| is_planned(&agent.unit) && !is_over(run_events, agent));
     Ok(at_work)
+}
+
+/// The SIGN RECORDS: those a driver leaves as it moves a run. No other record moves when a run is
+/// said to have stopped, a hold, its release and a decision made at a terminal among them.
+const SIGNS: [&str; 9] = [
+    TYPE_RUN_STARTED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_STATUS,
+    TYPE_SPAWN_REQUESTED,
+    TYPE_SPAWN_RESULT,
+    TYPE_GATE_VERDICT,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_ESCALATED,
+];
+
+/// The newest record among `run_events` that is a sign that the run moved ([`SIGNS`]), which says when it
+/// last did.
+pub fn last_sign(run_events: &[Event]) -> Option<&Event> {
+    let is_sign = |event: &&Event| SIGNS.contains(&event.type_.as_str());
+    run_events.iter().rfind(is_sign)
 }
 
 /// Whether the run whose records are `run_events`, which fold to `run`, is stopped on a spec defect: until

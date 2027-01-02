@@ -252,6 +252,9 @@ function view(name, start) {
     <button data-view="plan">Plan</button>
     <button data-view="brief">Briefing</button>
     <div class="health" id="health">
+      <span class="sig stale" id="heartbeatsChip" role="img"><i></i>heartbeats</span>
+      <span class="sig stale" id="frontierChip" role="img"><i></i>frontier</span>
+      <span class="sig stale" id="churnChip" role="img"><i></i>churn</span>
       <span class="sig stale" id="dashChip" role="img"><i></i>dash</span>
       <span class="sig stale" id="storeChip" role="img"><i></i>store</span>
       <span class="sig pill stale" id="budgetChip" role="img"><i></i>budget</span>
@@ -624,7 +627,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // has stopped or finished in the run (spec 322), null until it has, less the "ready to merge" of a run
   // that is no longer the current one (keepRun); and `stopped` is what is said of
   // the page having stopped updating, "" while it has not: the one condition that says so, for the
-  // rail's line and the strip's dots both.
+  // rail's line and the strip both.
   var NEEDS = { fold: null, matters: null, stopped: "" };
 
   // THE RUN THE HEADER NAMES (spec 308): `shown` is the one the status line describes, and `head` the
@@ -730,6 +733,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return { id: RUN.id, why: why };
   }
 
+  // The matter of the kind `kind` the page holds, undefined where none stands. A run has at most one of each.
+  function matterOf(kind) {
+    return (NEEDS.matters || []).find(function (matter) {
+      return matter.kind === kind;
+    });
+  }
+
   // Whether `matter` is its run's finished work, which is there to hand over.
   function isHandOver(matter) {
     return matter.kind === "ready_to_merge";
@@ -757,6 +767,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
     NEEDS.matters = matters;
     keepNeeds(NEEDS.fold);
+    sayHeartbeats();
+    sayFrontier();
     tell("matters");
   }
 
@@ -787,6 +799,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         if (mine !== WORKFLOW.asked) return;
         WORKFLOW.answer = answer;
         sayNext();
+        sayHeartbeats();
         tell("workflow");
       });
   }
@@ -802,6 +815,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
   }
 
+  // What runNow last answered the rail of the run's `figures` and of what is `next`, each null before its
+  // first answer, for the strip to draw from.
+  var NOW = { figures: null, next: null };
+
+  // Whether the moment the slider is at is the newest the page holds, followed live or stepped to.
+  function isAtPresent() {
+    return STATE.cursor === STATE.head;
+  }
+
   // Why there is nothing to draw of the run in `now`, an answer of runNow, in words, `cannotTell` ahead of
   // an error, or "" for a run that started.
   function whyUntold(now, cannotTell) {
@@ -815,7 +837,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // and the workflow are read, what stands there stays.
   function sayNext() {
     if (!STATE.loaded || !WORKFLOW.answer) return;
-    var now = runNow("next");
+    var now = (NOW.next = runNow("next"));
     var untold = whyUntold(now, CANNOT_TELL_NEXT);
     if (untold) return drawNext(untold, []);
     var why = WORKFLOW.answer.why;
@@ -920,10 +942,18 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // WHICH RUN IT IS AND HOW BIG IT IS (spec 325), beside every view, at the moment the slider is at: the
-  // core's figures as the rows of the Run card and the latest decision under them, or why there are no rows
-  // in their place, and as the budget pill. They wait for the run alone, since no stage of the workflow changes them.
+  // core's figures as the rows of the Run card, the latest decision under them, the churn chip and the budget
+  // pill, or why there are none in their place. They wait for the run alone, since no stage of the workflow
+  // changes them.
   function sayFigures() {
-    var now = runNow("figures");
+    keepFigures(runNow("figures"));
+  }
+
+  // Keep `now`, an answer of the run's figures, and draw the card and what the strip shows of it.
+  function keepFigures(now) {
+    NOW.figures = now;
+    sayHeartbeats();
+    sayFrontier();
     var untold = whyUntold(now, CANNOT_TELL_RUN);
     if (untold) return drawFigures(untold, []);
     drawFigures("", [
@@ -933,18 +963,24 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       figureRow("agents at work", now.at_work.length),
       figureRow("decisions", now.decisions, "Every decision of the run is counted, whoever made it"),
       figureRow("findings", now.findings),
-    ], now.latest, now.tokens);
+    ], now.latest, now.awaiting_audit, now.tokens);
   }
 
   var CANNOT_TELL_RUN = "Cannot tell which run it is: ";
 
   // `said` stands over the `rows` of the Run card, and under them the `latest` decision, where there is one.
-  // The budget pill goes by the same `said` and the run's `tokens`.
-  function drawFigures(said, rows, latest, tokens) {
+  // The churn chip counts the pieces `awaiting` a finding audit and the budget pill says the run's `tokens`,
+  // or, with anything said in place of the figures, each says that in grey.
+  function drawFigures(said, rows, latest, awaiting, tokens) {
     sayBudget(said, tokens);
     sayAt("runNone", said);
     var card = document.getElementById("runCard");
     card.replaceChildren.apply(card, rows.flat());
+    if (said) sayChip("churn", "stale", "churn", said);
+    else {
+      var words = "Pieces awaiting a finding audit: " + awaiting + ".";
+      sayChip("churn", awaiting ? "warn" : "good", "churn " + awaiting + " awaiting audit", words);
+    }
     var line = document.getElementById("runLatest");
     line.hidden = !latest;
     line.replaceChildren();
@@ -961,7 +997,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return [textEl("dt", "", name), value];
   }
 
-  // What the rail and the budget pill say of the run at the moment the slider is at.
+  // What the rail and the strip say of the run at the moment the slider is at.
   function sayRunNow() {
     sayNext();
     sayFigures();
@@ -1026,6 +1062,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // What the word of each chip of the strip means.
   var CHIP_MEANS = {
+    heartbeats:
+      "A heartbeat is a sign of life of an agent at work. The second number is how many agents are at work, and " +
+      "the first how many of them are not reported without one.",
+    frontier: "The frontier is how far the run has come, and each record its driver leaves as it works moves it.",
+    churn: "Churn is pieces that keep failing, each left for an operator to audit the findings against it.",
     dash: "The dash is the dashboard, which sends this page what changes.",
     store: "The store is where the record of the project's runs is kept, which the dashboard reads.",
     budget: "Budget is the tokens the run's agents have spent, and no cap is set on it.",
@@ -1065,18 +1106,65 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return STORE.opening ?? STORE.stream ?? STORE.liveness;
   }
 
-  // What a chip says before there is anything to tell.
-  var NOT_YET = "Not known yet: the page is loading.";
+  // Why the page is not being updated, "" while it is and before its stream first opens.
+  function notUpdated() {
+    if (NEEDS.stopped) return NEEDS.stopped;
+    return STREAM.failed && !STREAM.isOpen ? "The page could not be read and is not being updated. Reload it." : "";
+  }
 
-  // The strip's dots for the page and the record, which tell the present at every position. The store is
-  // told by the last word of each read of it before all else, and of a page that is not updated is not known.
+  // What a chip says before the page has read what it tells, and of what is not known once it stopped updating.
+  var IS_LOADING = "Not known yet: the page is loading.";
+  var IS_NOT_UPDATED = "Not known: the page is not being updated.";
+
+  // WHETHER ANY AGENT AT WORK IS REPORTED WITHOUT A SIGN OF LIFE (spec 325): how many of them the "No sign
+  // of life" matter the rail draws does not name, red exactly while it stands, or why that is not told.
+  function sayHeartbeats() {
+    var silent = matterOf("no_sign_of_life");
+    var untold = whyNoHeartbeats(silent);
+    if (untold) return sayChip("heartbeats", "stale", "heartbeats", untold);
+    var named = silent ? silent.about.agents : [];
+    var atWork = NOW.figures.at_work;
+    var unnamed = atWork.filter(function (agent) {
+      return named.indexOf(agent) === -1;
+    });
+    sayChip(
+      "heartbeats",
+      silent ? "crit" : "good",
+      "heartbeats " + unnamed.length + " of " + atWork.length,
+      silent
+        ? MATTER_IS[silent.kind] + " since " + timeOf(silent.since) + " is reported of " + named.join(", ") + "."
+        : "No agent at work is reported without a sign of life."
+    );
+  }
+
+  // Why the heartbeats are not told, `silent` being the matter that reports some missing, "" where they are.
+  // Under a hold no such matter is looked for, but one that stands is told.
+  function whyNoHeartbeats(silent) {
+    if (!NOW.figures) return notUpdated() || IS_LOADING;
+    var untold = whyUntold(NOW.figures, CANNOT_TELL_RUN);
+    if (untold) return untold;
+    if (!isAtPresent()) return "Not recorded for a past moment.";
+    if (notUpdated()) return IS_NOT_UPDATED;
+    if (storeFailure() !== null) return "Not known: a read of the record failed: " + storeFailure() + ".";
+    if (!NEEDS.matters) return "Not known yet: whether the run has stopped is not read yet.";
+    if (silent) return "";
+    var states = NOW.next && NOW.next.states;
+    if (!states) return "Not known: whether the run is held is not read.";
+    var isHeld = states.some(function (state) {
+      return state.state === "held";
+    });
+    return isHeld ? "The run is held, and no sign of life is looked for meanwhile." : "";
+  }
+
+  // The strip's dots for the page and the record, which tell the present at every position, and the chips
+  // that go by them. The store is told by the last word of each read of it before all else, and of a page
+  // that is not updated is not known.
   function sayDots() {
-    var isLoading = ["stale", NOT_YET];
-    var dash = isLoading;
-    var store = isLoading;
-    if (NEEDS.stopped || (STREAM.failed && !STREAM.isOpen)) {
-      dash = ["warn", NEEDS.stopped || "The page could not be read and is not being updated. Reload it."];
-      store = ["stale", "Not known: the page is not being updated."];
+    var dash = ["stale", IS_LOADING];
+    var store = dash;
+    if (notUpdated()) {
+      dash = ["warn", notUpdated()];
+      store = ["stale", IS_NOT_UPDATED];
     } else if (STREAM.isOpen) {
       dash = ["good", "The page is being updated."];
       store = ["good", "The record is being read."];
@@ -1085,6 +1173,43 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (storeFailure() !== null) store = ["crit", "A read of the record failed: " + storeFailure() + "."];
     sayChip("dash", dash[0], "dash", dash[1]);
     sayChip("store", store[0], "store", store[1]);
+    sayHeartbeats();
+    sayFrontier();
+  }
+
+  // When the page was last drawn with nothing known to keep it from what changes, in milliseconds after the
+  // epoch: the present that the run's age is measured to, which stands still while the page has stopped
+  // updating or a read of the record has failed.
+  var updatedAt = Date.now();
+
+  // `minutes` as hours and minutes, or as minutes alone under an hour.
+  function minutesText(minutes) {
+    if (minutes < 60) return minutes + "m";
+    return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+  }
+
+  // HOW LONG AGO THE RUN LAST MOVED (spec 325), at the moment the slider is at: an earlier one is as old as
+  // its own record, and whether nothing moved then is not told. It is drawn again at each heartbeat, so the
+  // age grows with no record.
+  function sayFrontier() {
+    if (!NEEDS.stopped && storeFailure() === null) updatedAt = Date.now();
+    var now = NOW.figures;
+    var untold = now ? whyUntold(now, "Cannot tell when the run last moved: ") : IS_LOADING;
+    if (untold) return sayChip("frontier", "stale", "frontier", untold);
+    var state = ["good", "It is not reported that nothing moves."];
+    var until = updatedAt / 1000;
+    if (!isAtPresent()) {
+      state = ["stale", "The slider shows an earlier moment, and whether nothing moved then is not recorded."];
+      until = now.newest;
+    } else if (!NEEDS.matters) {
+      state = ["stale", "Whether nothing moves is not read yet."];
+    } else if (matterOf("nothing_moving")) {
+      state = ["warn", "It is reported that nothing moves."];
+    }
+    // The store's clock may be ahead of the page's.
+    var age = minutesText(Math.max(0, Math.floor((until - now.moved) / 60)));
+    var words = "The run last moved " + whenText(now.moved) + ". " + state[1];
+    sayChip("frontier", state[0], "frontier " + age + " ago", words);
   }
 
   // `words` show in the element `id`, or with "" it is hidden.
@@ -2127,7 +2252,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // Nothing here draws what these two tell.
     on("progress", function () {});
     on("liveness", function () {});
-    on("heartbeat", askStore);
+    on("heartbeat", function () {
+      askStore();
+      sayFrontier();
+    });
     // How the stream's own read of the run went.
     on("read", function (evt) {
       STORE.stream = JSON.parse(evt.data).failed;
@@ -2622,7 +2750,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     wireViews();
     if (!COPY) {
       sayDots();
-      sayBudget(NOT_YET);
+      sayChip("churn", "stale", "churn", IS_LOADING);
+      sayBudget(IS_LOADING);
       askWorkflow();
     }
     var opened = parseHash();
@@ -2646,7 +2775,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         }
         keepNeeds({ error: err.message });
         drawNext(CANNOT_TELL_NEXT + err.message, []);
-        drawFigures(CANNOT_TELL_RUN + err.message, []);
+        keepFigures({ error: err.message });
         tell("unread");
         var statusEl = document.getElementById("statusline");
         if (statusEl) {

@@ -18,7 +18,7 @@ use rigger::run::list::Archive;
 /// `stopped`, the rail's line that the page stopped updating, null while it shows none; `frame`, which
 /// streams one frame; `drop`, which drops the stream; `liveness`, which answers the one ask of `/liveness`
 /// that waits; and `HEALTHY`, `unread`, `REFUSED` and `LOST`, what it is answered with.
-const STRIP: &str = r#"
+pub const STRIP: &str = r#"
 const dots = function(dash, store, when, why){
   const shown = [chip("dash"), chip("store")];
   same(shown.map(function(c){ return [c.state, c.text]; }), [["sig " + dash, "dash"], ["sig " + store, "store"]], when);

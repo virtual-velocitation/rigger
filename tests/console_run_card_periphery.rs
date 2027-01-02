@@ -3,6 +3,8 @@
 //! the console's rail draws of that answer: the served page's own script is run under node, over the
 //! stand-in browser of `console_page`, for runs the built dash sends, folded by the core it serves, and
 //! for each form of the answer.
+//!
+//! NOT OWNED HERE: when the run last moved, which the same answer tells (`console_frontier_chip_periphery`).
 
 use crate::common;
 use crate::console_messages_periphery::sent;
@@ -70,12 +72,12 @@ fn the_figures_are_those_of_the_run_that_last_started() {
     let of_second = |spawns: u64, at_work: &[&str], findings: u64, results: u64| {
         json!({"spec": "specs/325-the-frame.md", "name": "325-the-frame", "base": "main",
             "spawns": spawns, "at_work": at_work, "findings": findings,
-            "decisions": 0, "latest": null, "tokens": spent(results)})
+            "decisions": 0, "latest": null, "awaiting_audit": 0, "tokens": spent(results)})
     };
     let of_third = |spawns: u64, at_work: &[&str], findings: u64| {
         json!({"spec": "", "name": "", "base": null,
             "spawns": spawns, "at_work": at_work, "findings": findings,
-            "decisions": 0, "latest": null, "tokens": spent(0)})
+            "decisions": 0, "latest": null, "awaiting_audit": 0, "tokens": spent(0)})
     };
     // (the moment, the records that come by then, the run's launch records, its figures)
     type Row<'a> = (&'a str, Vec<(u64, Event)>, &'a [Event], Value);
@@ -91,7 +93,7 @@ fn the_figures_are_those_of_the_run_that_last_started() {
             &[],
             json!({"spec": "specs/9-before.md", "name": "9-before", "base": "before",
                 "spawns": 1, "at_work": ["z/implementer#0"], "findings": 2,
-                "decisions": 0, "latest": null, "tokens": spent(0)}),
+                "decisions": 0, "latest": null, "awaiting_audit": 0, "tokens": spent(0)}),
         ),
         (
             "the second at its start",
@@ -133,8 +135,11 @@ fn the_figures_are_those_of_the_run_that_last_started() {
     for (moment, records, launches, want) in rows {
         log.extend(records.into_iter().map(|(second, e)| dated(e, second)));
         let read = positioned(log.clone());
-        let answer = figures(&read, launches, 3).expect("the log folds");
-        assert_eq!(json!(answer), want, "{moment}");
+        let mut answer = json!(figures(&read, launches, 3).expect("the log folds"));
+        for frontiers in ["moved", "newest"] {
+            answer.as_object_mut().unwrap().remove(frontiers);
+        }
+        assert_eq!(answer, want, "{moment}");
 
         let started = read.iter().rposition(|e| e.type_ == TYPE_RUN_STARTED);
         let run = OpenedRun {
