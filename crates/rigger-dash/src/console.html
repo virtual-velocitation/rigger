@@ -721,6 +721,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
     NEEDS.matters = matters;
     keepNeeds(NEEDS.fold);
+    tell("matters");
   }
 
   // The status line is the core's, of the moment the slider is at, but for its last word, which the core
@@ -1080,6 +1081,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       openRun: openRun,
       // The whole id of the clone's current run, or why there is none (currentRun, above).
       currentRun: currentRun,
+      // The matters of that run as the dash last sent them (keepMatters, above), none until it has, and
+      // none in a saved copy.
+      matters: function () {
+        return NEEDS.matters || [];
+      },
       // The elements that say what is next in a run, as the rail says it (nextDrawn, above), a fact in an
       // element of its own, and an element holding parts, each words or an element (fact and partsIn).
       nextDrawn: nextDrawn,
@@ -1117,6 +1123,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       onSelected: on("selected"),
       // The page could not read the run as it opened, which currentRun then says why.
       onUnread: on("unread"),
+      // The run's matters were sent (matters, above).
+      onMatters: on("matters"),
       // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
       // is recovered, and by askWorkflow.
       onWorkflow: on("workflow"),

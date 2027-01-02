@@ -107,19 +107,28 @@ view("brief", function (page) {
 
   // A RUN'S BRIEF (spec 323): of the open run, under what it is headed by, and with none open of the
   // clone's current one, above the two lists, where the page says why there is none. Any record of the
-  // run can change it.
+  // run can change it. `briefed` is the answer drawn, null while none stands.
   var runBrief = document.getElementById("runBrief");
+  var briefed = null;
   function clearBrief() {
+    briefed = null;
     runBrief.replaceChildren();
   }
   function sayInBrief(words) {
+    briefed = null;
     runBrief.replaceChildren(textEl("p", "hint", words));
+  }
+  function redrawBrief() {
+    if (briefed) drawBrief(briefed);
   }
   var askBriefOf = runAsker(
     "/api/console/run/brief",
     {
       clear: clearBrief,
-      draw: drawBrief,
+      draw: function (answer) {
+        briefed = answer;
+        drawBrief(answer);
+      },
       // The heading says that the project has no such run.
       none: clearBrief,
       failed: function (why) {
@@ -130,8 +139,45 @@ view("brief", function (page) {
       return openRun() || page.currentRun().id;
     }
   );
+  // ITS HAND-OVER, for the clone's current run alone, which a saved copy reads none of: the "ready to
+  // merge" matter the stream holds, else the lines `rigger status` prints of it, which the run's state
+  // answers. `handOver` is what that last said: its lines, and why it could not be read, "" where it could.
+  var handOver;
+  function forgetHandOver() {
+    handOver = { lines: [], why: "" };
+  }
+  forgetHandOver();
+  function isCurrentRun() {
+    return openRun() === "" || openRun() === page.currentRun().id;
+  }
+  function keepHandOver(lines, why) {
+    handOver = { lines: lines, why: why };
+    redrawBrief();
+  }
+  function handOverUnread(why) {
+    keepHandOver([], why);
+  }
+  var askHandOver = runAsker(
+    "/api/state",
+    {
+      clear: forgetHandOver,
+      from: function () {
+        return isCurrentRun() ? "/api/state" : "";
+      },
+      draw: function (state) {
+        keepHandOver(state.release_lines || [], "");
+      },
+      none: handOverUnread,
+      failed: handOverUnread,
+    },
+    function () {
+      return openRun() || page.currentRun().id;
+    }
+  );
+
   function askBrief() {
     askBriefOf();
+    askHandOver();
     var why = openRun() ? "" : page.currentRun().why;
     if (why) sayInBrief(why);
   }
@@ -473,8 +519,9 @@ view("brief", function (page) {
   // is told all the same, since no archive takes the records that say it.
   function drawBrief(answer) {
     var lacks = openArchiveText(answer);
+    var release = releaseLines();
     var blocks = [].concat(
-      headlineBlock(answer),
+      headlineBlock(answer, release.length > 0),
       lacks ? block("archive", [textEl("p", "hint", lacks), textEl("p", "hint", NOT_TOLD)]) : [],
       figuresBlock(answer, lacks !== ""),
       summaryBlock(answer, lacks !== ""),
@@ -483,6 +530,7 @@ view("brief", function (page) {
       partBlock("failed", "Rejects and why", answer.failed, failedLine),
       partBlock("decisions", "Decisions taken", answer.decisions, decisionLine),
       nextBlock(answer),
+      releaseBlock(release),
       block("footer", [textEl("p", "hint", "This page is made from the run's own records, in the words they hold.")])
     );
     runBrief.replaceChildren.apply(runBrief, blocks);
@@ -491,11 +539,41 @@ view("brief", function (page) {
   var NOT_TOLD =
     "Where its pieces stood, how many agents it asked for and how long it took are not told here.";
 
-  function headlineBlock(answer) {
+  function headlineBlock(answer, isReady) {
     var name = answer.name ? said(answer.name) : "This run";
+    var stands = isReady ? " - ready to hand over, as of " : " - where things stand at ";
     return block("headline", [
-      lineOf("h2", "headline", [name, " - where things stand at ", said(whenText(answer.at))]),
+      lineOf("h2", isReady ? "ready" : "headline", [name, stands, said(whenText(answer.at))]),
     ]);
+  }
+
+  // Each line of the hand-over as its kind and its words, none where there is nothing to hand over.
+  function releaseLines() {
+    if (!isCurrentRun()) return [];
+    var merge = page.matters().find(function (matter) {
+      return matter.kind === "ready_to_merge";
+    });
+    if (!merge) {
+      return handOver.lines.map(function (line) {
+        return ["release", line];
+      });
+    }
+    return merge.commands
+      .map(function (command) {
+        return ["command", command];
+      })
+      .concat([["caution", merge.caution]]);
+  }
+
+  // The Release block of `lines`, or, with none because the state could not be read, why it could not.
+  function releaseBlock(lines) {
+    var drawn = lines.map(function (line) {
+      return lineOf("div", line[0], [said(line[1])]);
+    });
+    if (!drawn.length && isCurrentRun() && handOver.why) {
+      drawn = [hintLine("release-unread", ["How to hand it over could not be read: ", said(handOver.why)])];
+    }
+    return drawn.length ? [block("release", [textEl("h3", "", "Release")].concat(drawn))] : [];
   }
 
   function figuresBlock(answer, mayLack) {
@@ -996,6 +1074,11 @@ view("brief", function (page) {
     page.onSelected(act);
   });
   page.onRecorded(null, askBrief);
+  // A matter that goes, as once the work is merged, leaves the state's lines to be read again.
+  page.onMatters(function () {
+    askHandOver();
+    redrawBrief();
+  });
   page.onUnread(askBrief);
   page.onRecorded(RUN_TYPES, askRuns);
   page.onRecorded(RUN_TYPES, askHeading);

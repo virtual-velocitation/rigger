@@ -1174,6 +1174,10 @@ pub struct StateView {
     /// landed ([`Release::to_land`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_ready: Option<ledger::ReleaseReady>,
+    /// The lines `rigger status` prints of that handoff ([`ledger::ReleaseReady::lines`]), which the
+    /// Briefing draws as they are (spec 323): empty, and absent from the wire, where there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub release_lines: Vec<String>,
 }
 
 /// The ledger projection, flattened for the wire.
@@ -2536,6 +2540,11 @@ pub fn build_state(
     // running agents) - a thin adapter, no re-derivation.
     let tree = build_run_tree(events, &run, &raw_blockers, &activity)?;
 
+    let release_lines = release_ready
+        .as_ref()
+        .map(ledger::ReleaseReady::lines)
+        .unwrap_or_default();
+
     Ok(StateView {
         generated_at: now_unix(),
         position: events.iter().map(|e| e.position).max().unwrap_or(0),
@@ -2557,6 +2566,7 @@ pub fn build_state(
         },
         tree,
         release_ready,
+        release_lines,
     })
 }
 
