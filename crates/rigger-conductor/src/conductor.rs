@@ -23,7 +23,6 @@ use crate::eventstore::{Appended, Event, EventStore, Position};
 use crate::failure::{self, Signal};
 use crate::gate::{self, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
-use crate::hooks;
 use crate::ledger::{
     self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
     STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
@@ -4100,14 +4099,14 @@ impl RunCtx<'_> {
     /// The definition the run holds now, hashed exactly as a launch of this run hashes it
     /// ([`config_store::definition_hash`] over the directory the config was loaded from, which
     /// for a run `rigger run` drives in a repository is its checkout, the item's tree, folding
-    /// the helper copies that checkout holds), or None where there is no checkout or no on-disk
+    /// the helpers the run's host reads in that checkout), or None where there is no checkout or no on-disk
     /// project to hash, or a file of it cannot be read: a move then re-pins nothing and the next
     /// launch decides on what it reads.
     fn checkout_definition(&self) -> Option<String> {
         if self.deps.repo.is_empty() || self.cfg.dir.is_empty() || self.run_id.is_empty() {
             return None;
         }
-        let helpers = hooks::resolved_helpers(Path::new(&self.deps.repo)).ok()?;
+        let helpers = (self.deps.spawn_host.read_helpers)(Path::new(&self.deps.repo))?;
         config_store::definition_hash(&self.cfg.dir, &helpers).ok()
     }
 

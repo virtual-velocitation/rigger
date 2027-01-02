@@ -106,6 +106,7 @@ pub fn resolve_spawn_host(
     Ok(SpawnHost {
         grep_guard: defaults.grep_guard,
         helpers: resolved_helpers(repo_root)?,
+        read_helpers: |root| resolved_helpers(root).ok(),
         producer_output: producer_output.to_string(),
         offered: None,
         spec: None,
@@ -1330,19 +1331,13 @@ mod tests {
                 grep_guard: row.grep_guard,
                 ..Default::default()
             };
-            assert_eq!(
-                resolve_spawn_host(&defaults, root.path(), "requirements/")
-                    .map_err(|e| e.to_string()),
-                Ok(SpawnHost {
-                    grep_guard: row.grep_guard,
-                    helpers: row.helpers,
-                    producer_output: "requirements/".to_string(),
-                    offered: None,
-                    spec: None,
-                }),
-                "{}",
-                row.name
-            );
+            let host = resolve_spawn_host(&defaults, root.path(), "requirements/").unwrap();
+            let read_afresh = (host.read_helpers)(root.path());
+            assert_eq!(read_afresh.as_ref(), Some(&row.helpers), "{}", row.name);
+            assert_eq!(host.grep_guard, row.grep_guard, "{}", row.name);
+            assert_eq!(host.helpers, row.helpers, "{}", row.name);
+            assert_eq!(host.producer_output, "requirements/", "{}", row.name);
+            assert_eq!((host.offered, host.spec), (None, None), "{}", row.name);
         }
     }
 
@@ -1444,12 +1439,13 @@ mod tests {
                     root.path(),
                     "specs/"
                 )
-                .map_err(|e| e.to_string()),
-                Err(format!(
+                .unwrap_err()
+                .to_string(),
+                format!(
                     "hooks: helper agent {}: {}",
                     path.display(),
                     (row.reason)(&path)
-                )),
+                ),
                 "{}",
                 row.name
             );

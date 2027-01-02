@@ -44,7 +44,6 @@ rigger-persistence = { path = "../rigger-persistence", default-features = false 
 rigger-os = { path = "../rigger-os", default-features = false }
 rigger-worktree = { path = "../rigger-worktree", default-features = false }
 rigger-gates = { path = "../rigger-gates", default-features = false }
-rigger-agent-host = { path = "../rigger-agent-host", default-features = false }
 rigger-grounder = { path = "../rigger-grounder", default-features = false }
 rigger-config = { path = "../rigger-config", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -64,6 +63,8 @@ tempfile = "3"
 # The tests project the run's events through the SQLite projector. `core` above forwards to it, so
 # this crate's core-lane tests build it in the same lane as every other dependency.
 rigger-graph = { path = "../rigger-graph", default-features = false }
+# The tests replay a run through the log-answering driver.
+rigger-agent-host = { path = "../rigger-agent-host", default-features = false }
 
 [lints]
 workspace = true

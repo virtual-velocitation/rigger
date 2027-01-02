@@ -53,6 +53,7 @@ pub fn test_spawn_host() -> rigger_domain::agent::SpawnHost {
                 present: true,
             })
             .collect(),
+        read_helpers: |_| Some(Vec::new()),
         producer_output: "specs/".to_string(),
         offered: None,
         spec: None,

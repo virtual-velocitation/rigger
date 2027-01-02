@@ -39,8 +39,6 @@ pub mod verdict_mac;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 use rigger_agent_host::driver;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_agent_host::hooks;
-#[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_config::config;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_config::config_store;
