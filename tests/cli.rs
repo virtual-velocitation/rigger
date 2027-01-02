@@ -30618,6 +30618,56 @@ fn an_agent_launched_again_after_a_silence_stop_is_at_work_until_that_launch_clo
     assert_eq!(reads(), nobody, "once that launch closed");
 }
 
+/// A DRIVER'S OWN LAUNCH PUTS A SILENT AGENT BACK AT WORK (spec 324): given a run interrupted while its
+/// builder is at work, whose host recorded that builder as silent and never closed its launch, then
+/// `rigger status` lists nobody; and when `rigger run` goes on and launches the builder again under its
+/// id, then the status that builder itself asks for lists it, its marker touched, and nobody is listed
+/// once the run ends.
+#[cfg(unix)]
+#[test]
+fn a_silent_agent_the_next_driver_launches_again_is_listed_while_it_works() {
+    use common::cli::{
+        a_run_interrupted_at_its_waiting_launch, backdate_store_file_by, liveness_fault_body,
+        seed_run_events, status_agents, FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT,
+    };
+    const BUILDER: &str = "solo/implementer#0";
+    let project = reviewed_solo_project(2, "true");
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let waits = solo_arms(&format!(
+        "    {BUILDER}) {FIRST_LAUNCH_WAITS_FOR_ITS_INTERRUPT} ;;\n"
+    ));
+    a_run_interrupted_at_its_waiting_launch(root, scratch.path(), &waits);
+    let fault = liveness_fault_body(BUILDER);
+    seed_run_events(root, &[(rigger::spawn::TYPE_SPAWN_RESULT, &fault)]);
+    // The next launch is recorded in a later second than the fault.
+    for store in ["events.db", "progress.db"] {
+        backdate_store_file_by(root, store, Duration::from_secs(3600));
+    }
+    let nobody = Vec::<serde_json::Value>::new();
+    assert_eq!(status_agents(root), nobody, "before the run goes on");
+
+    let asks = format!(
+        "    {BUILDER}) \"$RIGGER_TEST_BIN\" status --json > \"$here/listed\"; {} ;;\n    \
+         solo/lens:lens#0) echo reviewed ;;\n{}",
+        writes_work(),
+        shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+    );
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &solo_arms(&asks));
+    assert!(ok, "the run ends well; stderr:\n{err}\nstdout:\n{out}");
+    let listed = std::fs::read_to_string(fake.path().join("bin/listed")).unwrap();
+    let listed: Vec<serde_json::Value> = serde_json::from_str(listed.trim()).unwrap();
+    let agents = listed.iter().filter(|entry| entry.get("id").is_some());
+    let agents: Vec<_> = agents
+        .map(|agent| (agent["id"].as_str(), agent["liveness_age_s"].as_u64()))
+        .collect();
+    assert!(
+        matches!(agents[..], [(Some(BUILDER), Some(..120))]),
+        "{listed:?}"
+    );
+    assert_eq!(status_agents(root), nobody, "once the run ended");
+}
+
 /// Spec 69, criterion 4's third clause, the case every `--json` test above left untried: a
 /// POPULATED in-flight-agent array with the dashboard entry appended alongside it - the shape a
 /// consumer that looks an agent up by id reads. Every prior `--json` test in this file seeds NO

@@ -6,26 +6,45 @@
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
-use rigger::progress::STARTING;
+use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED, STARTING};
 
 use common::cli::{
-    another_project_records, append_run_events, configure_workdir, current_run_id_of,
-    init_event_log, one_unanswered_spawn, plant_marker, rigger_file, run_rigger_ok, seed_owned,
-    seed_released_hold, seed_run_events, start_run, status_agents, temp_rigger_project,
-    with_run_store, with_store_file, SPAWN,
+    another_project_records, append_run_events, backdate_store_file_by, configure_workdir,
+    current_run_id_of, init_event_log, liveness_fault_body, one_unanswered_spawn, plant_marker,
+    record_launch, rigger_file, run_rigger_ok, seed_owned, seed_released_hold, seed_run_events,
+    start_run, status_agents, temp_rigger_project, with_run_store, with_store_file, SPAWN,
 };
 use common::fixtures::{dated_ago, run_held_event, subdirectory_of, temp_git_project_with_commit};
 use common::git::{nested_worktree, relocated_worktree};
 use common::served::{body_of, http_probe};
-use rigger::eventstore::ExpectedRevision;
+use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::progress::AgentProgress;
-use rigger::run::RunHeld;
+use rigger::run::{RunHeld, RunReleased};
 use rigger::spawn::{SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The route the page asks for the agents at work.
 const AGENTS: &str = "/api/console/agents";
+
+/// The ages an agent's row holds, in whole seconds.
+const AGES: [&str; 3] = ["activity_age_s", "liveness_age_s", "milestone_age_s"];
+
+/// `rows` with each age they hold said only to be there.
+fn without_ages(rows: &[Value]) -> Vec<Value> {
+    (rows.iter())
+        .map(|row| {
+            let mut row = row.clone();
+            for age in AGES {
+                if let Some(age) = row.get_mut(age) {
+                    *age = json!("aged");
+                }
+            }
+            row
+        })
+        .collect()
+}
 
 /// GIVEN one running dash, WHEN it is asked for the agents before any run, while two are at work in a
 /// run released from one hold and held again, and once both have answered, THEN it lists the agents
@@ -82,28 +101,17 @@ fn the_built_dash_lists_the_agents_rigger_status_prints() {
     let answer = json_at(&served, AGENTS);
     let after = status_agents(root);
     let agents = answer["agents"].as_array().unwrap();
-    let named = |rows: &[Value]| -> Vec<Value> {
-        (rows.iter())
-            .map(|row| {
-                let mut row = row.clone();
-                for age in ["activity_age_s", "liveness_age_s", "milestone_age_s"] {
-                    if let Some(age) = row.get_mut(age) {
-                        *age = json!("aged");
-                    }
-                }
-                row
-            })
-            .collect()
-    };
-    let with_roles: Vec<Value> = (named(&before).into_iter().zip(["implementer", "lens:sdet"]))
-        .map(|(mut row, role)| {
-            row["role"] = json!(role);
-            row
-        })
-        .collect();
+    let with_roles: Vec<Value> = (without_ages(&before)
+        .into_iter()
+        .zip(["implementer", "lens:sdet"]))
+    .map(|(mut row, role)| {
+        row["role"] = json!(role);
+        row
+    })
+    .collect();
     assert_eq!(before.len(), 2, "status prints both: {before:?}");
-    assert_eq!(named(agents), with_roles);
-    for age in ["activity_age_s", "liveness_age_s", "milestone_age_s"] {
+    assert_eq!(without_ages(agents), with_roles);
+    for age in AGES {
         let of = |rows: &[Value]| rows[0][age].as_u64().unwrap();
         // The dash reads a marker's age in whole seconds before this route counts the holds out of
         // it, so it may read one second under what status reads.
@@ -121,6 +129,72 @@ fn the_built_dash_lists_the_agents_rigger_status_prints() {
         json!([]),
         "none at work"
     );
+}
+
+/// GIVEN a run held, its agent stopped for silence, and released, and one dash running all along, WHEN a
+/// later driver launches that agent again under its id, which writes no record of the run, THEN the dash
+/// lists it as `rigger status --json` does, with its last report and its sign of life outside a hold
+/// since; AND before that launch, and once it closes, both list nobody.
+#[test]
+fn the_built_dash_lists_an_agent_launched_again_while_that_launch_is_open() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let opens = |launch| SpawnLaunched {
+        spawn: SPAWN.to_string(),
+        launch,
+        ..Default::default()
+    };
+    let closes = |launch, ended| SpawnLaunched::closed(SPAWN, launch, "s", ended, "");
+    let run_event = |event: Event| (event.type_.clone(), String::from_utf8(event.data).unwrap());
+    seed_owned(root, &one_unanswered_spawn("r1", Some(600)));
+    record_launch(root, "r1", &opens(0));
+    run_rigger_ok(root, &["progress", SPAWN, "ran the tests"]);
+    for (type_, body) in [
+        run_event(run_held_event(&RunHeld::default())),
+        (TYPE_SPAWN_RESULT.to_string(), liveness_fault_body(SPAWN)),
+        run_event(RunReleased::default().to_event().unwrap()),
+    ] {
+        seed_run_events(root, &[(&type_, &body)]);
+    }
+    record_launch(root, "r1", &closes(0, ENDED_STOPPED));
+    for store in ["events.db", "progress.db"] {
+        backdate_store_file_by(root, store, Duration::from_secs(7200));
+    }
+    // Last touched 25 minutes ago, with ten minutes of it under a hold.
+    seed_released_hold(root, 1000, 400);
+    let scratch = common::default_scratch_root(root);
+    let marker = rigger::liveness::marker_path(scratch.to_str().unwrap(), "r1", SPAWN).unwrap();
+    plant_marker(&marker, 1500);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let listed = || {
+        let answer = json_at(&served, AGENTS);
+        (
+            answer["agents"].as_array().unwrap().clone(),
+            status_agents(root),
+        )
+    };
+    assert_eq!(listed(), (vec![], vec![]), "before it is launched again");
+
+    record_launch(root, "r1", &opens(1));
+    let (agents, by_status) = listed();
+    let mut row = json!({"id": SPAWN, "unit": "a", "stage": "implement",
+        "latest_activity": "ran the tests", "activity_age_s": "aged", "liveness_age_s": "aged",
+        "last_milestone": "UnitStarted", "milestone_age_s": "aged"});
+    assert_eq!(without_ages(&by_status), [row.clone()], "by status");
+    row["role"] = json!("implementer");
+    assert_eq!(without_ages(&agents), [row], "by the dash");
+    for (age, want) in AGES.into_iter().zip([7200, 900, 7200]) {
+        // Only this test's own wall-clock time sits above each age.
+        for rows in [&agents, &by_status] {
+            let said = rows[0][age].as_u64().unwrap();
+            assert!((want - 1..want + 120).contains(&said), "{age}: {rows:?}");
+        }
+    }
+
+    record_launch(root, "r1", &closes(1, ENDED_COMPLETED));
+    assert_eq!(listed(), (vec![], vec![]), "once that launch closed");
 }
 
 /// GIVEN a log that is no database, WHEN the built dash is asked for the agents, THEN it answers a
