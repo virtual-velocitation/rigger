@@ -4,8 +4,12 @@
 
 use crate::console_brief_periphery::{answered, start, token_runs, Records, FROM, OURS};
 use crate::console_page::{drive_page, over_the_served_core};
+// A start with no clone of its own, which the dash's seeding stamps with the project's.
+use crate::console_run_card_periphery::start as start_here;
 
-use crate::common::cli::{dash_over, json_at, read_run_events, seed_on_the_run, temp_store_project};
+use crate::common::cli::{
+    dash_over, json_at, read_run_events, seed_on_the_run, temp_store_project,
+};
 use crate::common::fixtures::{dated, positioned, reported_result, requested_spawn};
 use crate::common::served::{next_frame, open_stream};
 use rigger::console::figures::figures;
@@ -102,10 +106,10 @@ fn the_pill_says_the_tokens_of_the_run_at_the_moment_the_slider_shows() {
     };
     let (a, b, c) = ("a/implementer#0", "b/implementer#0", "c/implementer#0");
     seed(vec![
-        start("r0", OURS, "specs/9-before.md", ""),
+        start_here("r0", "specs/9-before.md", ""),
         requested_spawn("z/implementer#0"),
         reported_result("z/implementer#0", [900_000, 0, 0, 0]),
-        start("r1", OURS, "specs/325-the-frame.md", ""),
+        start_here("r1", "specs/325-the-frame.md", ""),
         requested_spawn(a),
         requested_spawn(b),
         answered(a),
@@ -120,7 +124,7 @@ fn the_pill_says_the_tokens_of_the_run_at_the_moment_the_slider_shows() {
     let head = snapshot["head"].as_u64().unwrap();
     let mut stream = open_stream(served.parse().unwrap(), head);
     let later = vec![
-        start("r2", OURS, "specs/10-more.md", ""),
+        start_here("r2", "specs/10-more.md", ""),
         requested_spawn(a),
         reported_result(a, [0, 3_000, 0, 0]),
         requested_spawn(b),
@@ -180,7 +184,13 @@ fn the_pill_has_no_figure_where_the_run_cannot_be_told() {
         same(new Set(notes).size, notes.length, "each says another thing");
         "#
     );
-    drive_page("", "UTC", true, &drive, "the pill says why it has no figure");
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &drive,
+        "the pill says why it has no figure",
+    );
 
     let drive = format!(
         r#"{PILL}
@@ -189,5 +199,11 @@ fn the_pill_has_no_figure_where_the_run_cannot_be_told() {
         same(noFigure("the opening was refused").includes("dash: <b>no store</b>"), true, "why");
         "#
     );
-    drive_page("", "UTC", true, &drive, "the pill says why the run is not read");
+    drive_page(
+        "",
+        "UTC",
+        true,
+        &drive,
+        "the pill says why the run is not read",
+    );
 }

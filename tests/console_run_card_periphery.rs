@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 /// The start of the run `run` of the spec `spec` on `base`, each "" where the start records none.
-fn start(run: &str, spec: &str, base: &str) -> Event {
+pub fn start(run: &str, spec: &str, base: &str) -> Event {
     let started = RunStarted {
         run: run.to_string(),
         spec: spec.to_string(),
