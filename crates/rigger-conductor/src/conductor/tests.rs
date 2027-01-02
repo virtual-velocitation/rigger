@@ -8801,79 +8801,76 @@ fn resume_dedups_baselines_before_running_them() {
     );
 }
 
+/// A planned, critiqued and reviewed workflow over a spec of two criteria decomposes into one unit
+/// per criterion, each carrying the criterion's own text and never the template's `coverage`
+/// label, though the planner proposes nothing.
 #[test]
-fn decomposes_the_real_spec_01_into_per_criterion_units() {
-    // End-to-end against the REAL repo: load `specs/01-observability.md`'s actual
-    // acceptance criteria and the REAL `.rigger/workflow.yml`, then run the conductor
-    // through the real decomposition path. A stub planner stands in for the slow live
-    // review (the decomposition itself is what the conductor does, not the agent), so
-    // this asserts the PROOF the dogfood run wants: the conductor emits one
-    // UnitStarted per real spec criterion, each carrying the REAL criterion text
-    // (metrics/stats), never the `coverage: required` label. This is exactly the path
-    // a live `rigger run specs/01-observability.md` drives.
-    let mut cfg = config_store::load("../..").expect("the repo's own .rigger config must load");
-    // Neutralize the real cargo gate COMMANDS to `true` so this test exercises the
-    // decomposition path without recursively invoking cargo (the gate IDENTITIES and
-    // the stage graph stay exactly as authored - only the shell command is stubbed).
-    for g in cfg.workflow.gates.values_mut() {
-        g.run = "true".into();
+fn a_planned_and_reviewed_workflow_decomposes_a_spec_into_per_criterion_units() {
+    const SPEC: &str = "# A spec\n\n## Done when\n\n\
+        - [ ] the metrics module projects first-pass yield\n\
+        - [ ] `rigger stats` prints the report\n";
+    const WORKFLOW: &str = "\
+defaults:
+  grounder: nop
+  review:
+    lenses: [lens]
+    adversary: adversary
+    adjudicator: adjudicator
+gates:
+  ok: { run: \"true\", kind: core }
+stages:
+  plan:
+    agent: planner
+    produces: dag
+  plan-critique:
+    needs: [plan]
+    adversary: adversary
+    adjudicator: adjudicator
+  implement:
+    needs: [plan-critique]
+    agent: worker
+    strategy: fan-out
+    gates: [ok]
+    on_pass: merge
+    coverage: required
+";
+    let project = tempfile::tempdir().unwrap();
+    let rigger = project.path().join(".rigger");
+    std::fs::create_dir_all(rigger.join("agents")).unwrap();
+    std::fs::write(rigger.join("workflow.yml"), WORKFLOW).unwrap();
+    for id in ["planner", "worker", "lens", "adversary", "adjudicator"] {
+        let text = format!("---\nid: {id}\n---\nDo the {id}'s work.\n");
+        std::fs::write(rigger.join(format!("agents/{id}.md")), text).unwrap();
     }
-    // The stub below answers a review of steps and records no turn of a meeting, which is how this
-    // repo reviews its units; neither is under test here.
-    cfg.workflow.defaults.review.meeting = false;
-    let spec_text = std::fs::read_to_string("../../specs/01-observability.md")
-        .expect("the real spec 01 must be present");
-    let criteria = crate::spec::extract_criteria(&spec_text);
-    assert_eq!(
-        criteria.len(),
-        4,
-        "spec 01 has four Done-when acceptance criteria"
-    );
+    let cfg = config_store::load(project.path().to_str().unwrap()).expect("the workflow loads");
 
+    let criteria = crate::spec::extract_criteria(SPEC);
+    assert_eq!(criteria.len(), 2, "premise: {criteria:?}");
     let st = Store::open(":memory:").unwrap();
-    // The stub stands in for every live agent (no slow review needed): the planner
-    // proposes nothing - the conductor's deterministic baseline alone covers every
-    // criterion - and the review tiers approve, so the plan stage integrates and the
-    // per-criterion implement wave runs. The decomposition under test is the
-    // conductor's, not the agents'.
+    // The stub stands in for every agent: the planner proposes nothing and each reviewer approves.
     let driver = Stub::answering(r#"{"verdict":"approve"}"#);
     let deps = stub_deps(&st, &driver, criteria.clone());
-    run_isolated(&cfg, &deps).expect("the real spec must decompose and run without a coverage gap");
+    run_isolated(&cfg, &deps).expect("the spec decomposes and runs without a coverage gap");
 
-    // One UnitStarted per real criterion, carrying the REAL criterion as
-    // spec_criterion - the proof the loop now decomposes the spec.
-    let started: Vec<Value> = st
+    let events = st
         .read_all(0, Direction::Forward, &Filter::default())
-        .unwrap()
+        .unwrap();
+    let started: Vec<String> = payloads_of_type(&events, ledger::TYPE_UNIT_STARTED)
         .iter()
-        .filter(|e| e.type_ == ledger::TYPE_UNIT_STARTED)
-        .map(|e| serde_json::from_slice::<Value>(&e.data).unwrap())
-        .collect();
-    let started_criteria: Vec<String> = started
-        .iter()
-        .map(|v| {
-            v.get("spec_criterion")
-                .and_then(Value::as_str)
-                .unwrap_or("")
+        .map(|unit| {
+            unit["spec_criterion"]
+                .as_str()
+                .unwrap_or_default()
                 .to_string()
         })
         .collect();
-    for c in &criteria {
-        assert!(
-            started_criteria.iter().any(|s| s == c),
-            "a per-criterion unit must carry the REAL criterion {c:?}; got {started_criteria:?}"
-        );
+    for criterion in &criteria {
+        let units = started.iter().filter(|of| *of == criterion).count();
+        assert_eq!(units, 1, "one unit for {criterion:?}; got {started:?}");
     }
     assert!(
-        started_criteria.iter().all(|s| s != "required"),
-        "no unit may carry the bogus `coverage: required` label as its criterion"
-    );
-    // The real criteria are about metrics/stats, not LICENSE.
-    assert!(
-        started_criteria
-            .iter()
-            .any(|s| s.contains("metrics") || s.contains("rigger stats")),
-        "the decomposed criteria must be the real spec-01 metrics/stats criteria"
+        started.iter().all(|of| of != "required"),
+        "no unit carries the template's label as its criterion; got {started:?}"
     );
 }
 
