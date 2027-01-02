@@ -866,6 +866,141 @@ fn a_writer_answers_for_a_corrected_file_with_the_owners_words_in_front_of_it() 
     }
 }
 
+/// GIVEN two files whose accounts a piece of a run wrote, WHEN the driver ends, the owner corrects both and a second
+/// driver goes on, THEN the writer of the next piece is given his words of the one it starts from, and not that
+/// piece's; WHEN it says of the other, as of his correction, what alone it knows of it, THEN its hand-back is
+/// refused naming that file, with his words; and once it says that they hold no longer, the piece lands, and its
+/// reviewers are given his words beneath each answer.
+#[test]
+fn a_writer_launched_after_the_owner_corrected_answers_for_his_words_and_not_its_runs() {
+    let stages = "  tells:\n    agent: worker\n    gates: [ok]\n    on_pass: merge\n  \
+                  solo:\n    needs: [tells]\n";
+    let workflow = REVIEWED_PIECE
+        .replace("grounder: nop", "grounder: grep")
+        .replace("  solo:\n", stages);
+    let project = reviewed_piece_project(&workflow);
+    let root = project.path();
+    for (file, holds) in [("near.rs", "// solo\n"), ("far.rs", "// apart\n")] {
+        std::fs::write(root.join(file), holds).unwrap();
+    }
+    git_ok_with_identity(root, &["add", "near.rs", "far.rs"]);
+    git_ok_with_identity(root, &["commit", "-q", "-m", "what was there"]);
+    init_event_log(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let wrote = json!([
+        {"path": "near.rs", "account": "It counts."},
+        {"path": "far.rs", "account": "It sums."},
+    ]);
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    echo more >> near.rs
+    echo more >> far.rs
+    {tells}
+    ;;
+"#,
+        tells = emit_answers("tells", &wrote)
+    );
+    let (_fake, path) = install_fake_claude(&arms);
+    let envs = fake_claude_env(&path, scratch.path());
+    run_until_refused(root, "instr(NEW.meta, '\"solo/')", &envs);
+    let landed = |events: &[rigger::eventstore::Event]| {
+        let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
+        landed.count()
+    };
+    assert_eq!(landed(&read_run_events(root)), 1, "premise: `tells` landed");
+
+    // The owner corrects `path`: what is told of his words, set in, and the id of his correction.
+    let corrects = |path: &str, words: &str| {
+        run_rigger_ok(root, &["correct", path, words]);
+        let record: Value = read_run_events(root).pop().unwrap().decode().unwrap();
+        let id = record["id"].as_str().unwrap().to_string();
+        let shown = run_rigger_ok(root, &["graph", "--show", path]);
+        let his = shown
+            .lines()
+            .skip_while(|line| !line.starts_with(PART_STANDS));
+        // His words, when he said them and that nobody reviewed them; what comes after is beside them.
+        let his: String = his.take(3).map(|line| format!("  {line}\n")).collect();
+        assert!(his.contains(words) && his.contains(&id), "{his}");
+        (his, id)
+    };
+    let (of_near, near) = corrects("near.rs", "It counts sheep.");
+    let (of_far, far) = corrects("far.rs", "It sums prices.");
+
+    let answers = |of_far: (&str, Value)| {
+        let mut files = json!([
+            {"path": "near.rs", "holds": true, "correction": near},
+            {"path": "far.rs", "correction": far},
+        ]);
+        files[1][of_far.0] = of_far.1;
+        emit_answers("solo", &files)
+    };
+    // A refused emit does not end the session, which the host would run again without end.
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    n=1; [ ! -e "$here/worker-1" ] || n=2
+    printf '%s\n' "$first" > "$here/worker-$n"
+    if [ $n = 1 ]; then
+        echo solo >> near.rs
+        echo solo >> far.rs
+        {only} || :
+    else
+        {disputes} || :
+    fi
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    printf '%s\n' "$first" > "$here/judge"
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#,
+        only = answers(("only", json!("It adds."))),
+        disputes = answers(("no_longer", json!("It halves now."))),
+    );
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "the piece lands: {out}\n{err}");
+    let told = |launch: &str| recorded_task(&fake.path().join("bin").join(launch));
+
+    let on_record =
+        |path: &str, told: &str| fill(FILE_ON_RECORD, &[("path", path), ("told", told)]);
+    let launched = told("worker-1");
+    let given = on_record("near.rs", &of_near);
+    assert!(launched.contains(&given), "{given}\nin\n{launched}");
+    let of_the_run = ["It counts.", "It sums."];
+    assert_eq!(words_in(&launched, &of_the_run), [""; 0], "{launched}");
+
+    let events = read_run_events(root);
+    let refused = json!({"line": false, "account": null, "files": ["far.rs"]});
+    assert_eq!(lacked(&events, "infra-retry"), [refused]);
+    let failed = events.iter().filter(|e| e.type_ == TYPE_UNIT_FAILED);
+    assert_eq!((landed(&events), failed.count()), (2, 0));
+    let again = told("worker-2");
+    let silent = told_silent(&again, MISSED_ANSWERS, &writers_ask("solo"));
+    assert_eq!(silent, ["far.rs"]);
+    let given = on_record("far.rs", &of_far);
+    assert!(again.contains(&given), "{given}\nin\n{again}");
+
+    let answer = |path: &str, key: &str, words: &str, his: &str| {
+        let slots = [
+            ("path", path),
+            ("key", key),
+            ("words", words),
+            ("account", his),
+        ];
+        fill(REVIEW_ANSWER, &slots)
+    };
+    let beneath_each = answer("near.rs", "holds", "", &of_near)
+        + &answer("far.rs", "no_longer", ": It halves now.", &of_far);
+    for reviewer in ["lens", "judge"] {
+        let told = told(reviewer);
+        assert!(told.contains(&beneath_each), "{beneath_each}\nin\n{told}");
+    }
+}
+
 /// GIVEN a session's own server, bound to it, WHEN its `rigger_emit` tool is given an account of
 /// `solo`, THEN a reviewer's is refused, saying why, and the writer's is recorded and read by `rigger
 /// status`.

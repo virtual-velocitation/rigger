@@ -4039,6 +4039,178 @@ fn a_group_and_the_system_are_held_to_their_corrections_as_a_file_is() {
     }
 }
 
+/// GIVEN a group, a concept and the system, each corrected by the owner, WHEN what exists of them for a writer
+/// has changed since, he having accepted the account beside his words or there being none, or another piece of the
+/// writer's run having written over them, or he having corrected them again after that piece landed, THEN an
+/// account that names what was before is refused once, each part with what exists now, and one that answers for
+/// that is taken; and a writer of another run answers for the correction while it stands.
+#[test]
+fn a_part_is_answered_for_by_what_exists_of_it_for_the_writer_now() {
+    let (accepted, bare, written_over, again) = (
+        "he accepted",
+        "he accepted, and none was beside it",
+        "another piece wrote over it",
+        "another piece wrote over it, and he corrected it again",
+    );
+    for since in [accepted, bare, written_over, again] {
+        let dir = project_of_parts();
+        let root = dir.path();
+        let parts = [
+            group_of(root, "src/rates.rs"),
+            concept_of(root, "docs/rates.md"),
+            ".".to_string(),
+        ];
+        let called = [
+            part_with("group", "src/rates.rs"),
+            part_with("concept", "docs/rates.md"),
+            PART_SYSTEM.to_string(),
+        ];
+        let telling = |words: &str, named: Option<&[Event; 3]>| {
+            let mut told = json!([
+                part_is_for("group", "src/rates.rs", words),
+                part_is_for("concept", "docs/rates.md", words),
+                {"of": "system", "account": words},
+            ]);
+            for (at, one) in named.into_iter().flatten().enumerate() {
+                told[at]["correction"] = json!(id_of(one));
+            }
+            told
+        };
+        let he_says = |words: &str| parts.each_ref().map(|part| owner_says(root, part, words));
+        let refusal_of = |entry: &dyn Fn(usize) -> String| unseen_in(&[0, 1, 2].map(entry));
+        let his = |ones: &[Event; 3], words: &str| {
+            refusal_of(&|at| {
+                let told = correction(PART_STANDS, words, &ones[at], &[]);
+                not_named(&called[at], &ones[at], &told)
+            })
+        };
+
+        let first = (since == accepted).then(|| {
+            let first = Run::of(root, "first");
+            let told = first.builds_parts("u", telling("As it was.", None));
+            first.reaches_main();
+            told
+        });
+        let ones = he_says("As the owner has it.");
+        let run = Run::of(root, "r");
+        // The account that exists for the writer, if one does: its record, its words and whose it is.
+        let wrote = match since == written_over || since == again {
+            true => {
+                let told = run.builds_parts("v", telling("As another has it.", Some(&ones)));
+                let over = ones.each_ref().map(that_correction);
+                assert_eq!(told_of_parts(&told, "over"), over, "{since}");
+                let (other, unnamed) = (Run::of(root, "s"), telling("As s has it.", None));
+                refuses(&other, &unnamed, &his(&ones, "As the owner has it."));
+                Some((told, "As another has it.", ["v", "r"]))
+            }
+            false => {
+                he_says("--accept");
+                first.map(|told| (told, "As it was.", ["u", "first"]))
+            }
+        };
+        let anew = (since == again).then(|| he_says("As he has it now."));
+
+        let refusal = match &anew {
+            Some(anew) => his(anew, "As he has it now."),
+            None => {
+                let told = wrote.as_ref().map(|(record, words, _)| {
+                    let review = [approved()];
+                    let mut told = account(PART_STANDS, PART_WHOLE, words, record, &review);
+                    told.pop();
+                    told
+                });
+                let told = told.unwrap_or_else(|| none_recorded(&[]));
+                refusal_of(&|at| not_it(&called[at], &ones[at], &told))
+            }
+        };
+        let words = "As the writer has it.";
+        refuses(&run, &telling(words, Some(&ones)), &refusal);
+        if anew.is_some() {
+            refuses(&run, &telling(words, None), &refusal);
+        }
+
+        let taken = telling(words, anew.as_ref());
+        let taken = run.tells_of_parts(root, "u/implementer#0", taken);
+        let over = match (&anew, &wrote) {
+            (Some(anew), _) => anew.each_ref().map(that_correction),
+            (None, Some((.., whose))) => [(); 3].map(|()| that_of(*whose)),
+            (None, None) => [(); 3].map(|()| json!("none")),
+        };
+        assert_eq!(told_of_parts(&taken, "over"), over, "{since}");
+    }
+}
+
+/// GIVEN a file the owner corrected, WHEN a piece renames it in its own tree and answers for it by the name it has
+/// there, THEN it is refused without the correction and taken with it; his words stand while its run is not on the
+/// main line, whatever `rigger reset --runs` moved away; and once the main line takes the run, by a squash, a
+/// merge or a fast-forward, the file has the piece's account by its new name and his words are replaced by it, so
+/// that there is none to accept, and what he says next is over that account.
+#[test]
+fn the_correction_of_a_file_its_writer_renamed_is_replaced_however_the_run_lands() {
+    const MOVED: &str = "moved.dat";
+    for way in WAYS {
+        let (dir, first) = project_with_rates();
+        let root = dir.path();
+        let one = owner_says(root, RATES, "As the owner has it.");
+        let stands = correction(PART_STANDS, "As the owner has it.", &one, &[]);
+        let run = Run::on(root, ["r", "here"], "main", judged());
+        let beside = tempfile::tempdir().unwrap();
+        let tree = linked_worktree(root, beside.path().join("r-u"));
+        let before = git_out(&tree, &["rev-parse", "HEAD"]);
+        git_ok_with_identity(&tree, &["mv", RATES, MOVED]);
+        git_ok_with_identity(&tree, &["commit", "-q", "-m", "work"]);
+        let commit = git_out(&tree, &["rev-parse", "HEAD"]);
+
+        let (spawn, words) = ("u/implementer#0", "As the writer has it.");
+        let says = |named: Option<&Event>| {
+            let mut files = of_rates(("account", json!(words)), named);
+            files[0]["path"] = json!(MOVED);
+            files
+        };
+        let unnamed = Run::answering(spawn, says(None)).to_string();
+        let emit = ["emit", TYPE_DECISION_MADE, &unnamed];
+        let (_, err, ok) = run_rigger_envs(&tree, &emit, &handed(run.whose(), spawn));
+        let refusal = unseen_in(&[not_named(MOVED, &one, &stands)]);
+        assert!(!ok && err.contains(&refusal), "{way}: {refusal}\nin\n{err}");
+        let told = run.tells_in(&tree, spawn, says(Some(&one)));
+        assert_eq!(existed(&told), [that_correction(&one)], "{way}");
+        run.hands_back(spawn);
+        run.is_approved(spawn);
+        git_ok_with_identity(root, &["branch", "-f", &run.item(), &commit]);
+        run.records(landed_as("u", &commit, &before));
+
+        let pending = read(root, RATES);
+        assert_eq!(pending[..stands.len()], stands, "{way}");
+        reset_runs(root, "here");
+        assert_eq!(read(root, RATES), pending, "{way}: after the reset");
+
+        takes(root, way, &run.item());
+        let by_it = account(PART_STANDS, PART_WHOLE, words, &told, &[approved()]);
+        let ended = [said(PART_REPLACED_BY, &told, "")];
+        let ended = correction(PART_REPLACED, "As the owner has it.", &one, &ended);
+        let was = [approved()];
+        let was = account(PART_REPLACED, PART_WHOLE, "The rates.", &first, &was);
+        let replaced = [ended, was].concat();
+        let expected = [by_it, replaced.clone()].concat();
+        assert_eq!(read(root, MOVED), expected, "{way}");
+
+        let recorded = read_run_events(root).len();
+        let (_, err, ok) = run_rigger(root, &["correct", MOVED, "--accept"]);
+        assert!(!ok, "{way}: none stands: {err}");
+        assert_eq!(read_run_events(root).len(), recorded, "{way}");
+        let next = owner_says(root, MOVED, "As he has it now.");
+        assert_eq!(data(&next).get("supersedes"), None, "{way}");
+        assert_eq!(existed(&next), [that_of(["u", "r"])], "{way}");
+        let none = [changes([0, 0, 0])];
+        let expected = [
+            correction(PART_STANDS, "As he has it now.", &next, &[]),
+            beneath(words, &told, PART_CORRECTED, &none),
+            replaced,
+        ];
+        assert_eq!(read(root, MOVED), expected.concat(), "{way}: once more");
+    }
+}
+
 /// GIVEN a clone that lacks the commit the owner corrected a file at, by which the main line had renamed it,
 /// WHEN the file is asked for there, THEN the correction is of the path he named and of no other, until that
 /// clone has the commit and reads what the first does; and WHEN an orchestrator that names itself accepts
