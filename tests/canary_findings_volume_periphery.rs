@@ -152,7 +152,7 @@ fn run_canary_scores_findings_volume_independent_of_catch_and_project_canary_sum
         &test_spawn_host(),
         &panel,
         &corpus,
-        default_jobs(),
+        default_jobs(rigger::parallel::default_workers()),
         &|_, _| {},
     )
     .expect("run_canary succeeds through the public entry");

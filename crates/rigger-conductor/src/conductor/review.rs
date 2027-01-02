@@ -256,7 +256,10 @@ impl<'m> UnitMeeting<'m, '_> {
         let (id, attempt) = (self.room.turn_id(seat, turn), self.room.attempt);
         let of_the_seat = self.room.reviewers.iter().position(|role| role == seat);
         let (agent_id, cache) = match of_the_seat {
-            Some(at) => (&self.agents[at], reviewer_cache(dir, seat)),
+            Some(at) => (
+                &self.agents[at],
+                reviewer_cache(run.deps.spawn_markers, dir, seat),
+            ),
             None => (&st.agent, worktree::unit_cache_sibling(dir)),
         };
         let is_reviewer = of_the_seat.is_some();
@@ -2265,7 +2268,7 @@ impl RunCtx<'_> {
             let id = spawn_retry_id(&st.name, role, attempt, retry);
             // Named by `role`, not `tier`, the same for every lens, nor a role read back out of
             // `id`, which loses what an agent id holds before a `/` or after a `#`.
-            let cache = reviewer_cache(dir, role);
+            let cache = reviewer_cache(self.deps.spawn_markers, dir, role);
             let opts = SpawnOpts {
                 verdict_follows,
                 ..self.reviewer_spawn_opts(

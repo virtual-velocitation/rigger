@@ -2,7 +2,7 @@
 //! is built through, the one interface every fact about a running process is read through, the
 //! reaper that ends processes rooted inside a directory, the read-only check for a process still
 //! holding a directory, the machine-wide
-//! build-slot budget, the ordered parallel map, the whole-line writer for a stream other processes share, the
+//! build-slot budget, the default width of a parallel walk, the whole-line writer for a stream other processes share, the
 //! escaping of text for XML and HTML, the keep-awake adapter behind the domain's
 //! `SleepHold` interface, the login-start adapter a run registers its relaunch with, the detached
 //! start of a process that outlives its starter, the trigger an interactive interrupt fires, the

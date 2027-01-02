@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use rigger_domain::agent::SpawnOpts;
 use rigger_domain::eventstore::{Error, Event};
-use rigger_domain::liveness::{is_stale, live_spawn, silent_time, LiveSpawn, Span};
+use rigger_domain::liveness::{is_stale, live_spawn, silent_time, LiveSpawn, Span, SpawnMarkers};
 use rigger_domain::spawn;
 
 /// The scratch subdirectory the per-spawn liveness markers live under, a sibling of the
@@ -372,6 +372,27 @@ pub fn spawn_is_halted(
         }
     }
     Ok(true)
+}
+
+/// A spawn's files under the scratch roots of this machine.
+pub struct SpawnFiles;
+
+impl SpawnMarkers for SpawnFiles {
+    fn is_halted(
+        &self,
+        events: &[Event],
+        scratch_root: &str,
+        run_id: &str,
+        unit: &str,
+        spawn_id: &str,
+        now: SystemTime,
+    ) -> Result<bool, Error> {
+        spawn_is_halted(events, scratch_root, run_id, unit, spawn_id, now)
+    }
+
+    fn file_name(&self, id: &str) -> Option<String> {
+        marker_filename(id)
+    }
 }
 
 /// The scratch subdirectory a spawn's dedicated per-spawn scratch lives under, a sibling of

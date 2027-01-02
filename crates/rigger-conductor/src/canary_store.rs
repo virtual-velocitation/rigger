@@ -316,13 +316,11 @@ pub fn run_canary(
 }
 
 /// The default `--jobs` total concurrent-spawn budget `rigger canary` uses when the
-/// operator does not name one: the crate-wide default worker width
-/// ([`crate::parallel::default_workers`], the ONE default-width authority - reused, not
-/// re-decided here), floored at 2 so the default is ALWAYS greater than one (spec 61's
-/// Done-when text) regardless of what a constrained host's core count reports - unlike
-/// [`crate::parallel::default_workers`] itself, which may honestly report 1.
-pub fn default_jobs() -> usize {
-    crate::parallel::default_workers().max(2)
+/// operator does not name one: `workers`, the width of a parallel walk on this machine, floored
+/// at 2 so the default is ALWAYS greater than one (spec 61's
+/// Done-when text) regardless of what a constrained host's core count reports.
+pub fn default_jobs(workers: usize) -> usize {
+    workers.max(2)
 }
 
 /// Split a total `jobs` spawn-concurrency budget between [`run_canary`]'s two concurrency
@@ -1358,7 +1356,7 @@ mod tests {
         // itself returns 1 - the assertion is on the FORMULA, not the live host's core
         // count, so it can never be host-flaky.
         assert!(
-            default_jobs() > 1,
+            default_jobs(1) > 1,
             "the canary --jobs default must always be greater than one"
         );
     }

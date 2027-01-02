@@ -145,6 +145,7 @@ fn a_locally_modified_tracked_file_in_the_operators_checkout_never_reaches_the_p
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,

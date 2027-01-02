@@ -181,7 +181,7 @@ fn run_canary_scores_false_positive_controls_and_project_canary_counts_them() {
         &test_spawn_host(),
         &panel,
         &corpus,
-        default_jobs(),
+        default_jobs(rigger::parallel::default_workers()),
         &|_, _| {},
     )
     .expect("run_canary succeeds through the public entry");

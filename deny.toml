@@ -51,7 +51,7 @@ deny = [
     { crate = "rigger-config", wrappers = ["rigger", "rigger-conductor", "rigger-grounder"] },
     { crate = "rigger-gates", wrappers = ["rigger", "rigger-config"] },
     { crate = "rigger-grounder", wrappers = ["rigger", "rigger-conductor", "rigger-servers"] },
-    { crate = "rigger-os", wrappers = ["rigger", "rigger-agent-host", "rigger-conductor", "rigger-gates", "rigger-grounder", "rigger-persistence", "rigger-servers", "rigger-worktree"] },
+    { crate = "rigger-os", wrappers = ["rigger", "rigger-agent-host", "rigger-gates", "rigger-grounder", "rigger-persistence", "rigger-servers", "rigger-worktree"] },
     { crate = "rigger-persistence", wrappers = ["rigger", "rigger-agent-host", "rigger-conductor", "rigger-graph", "rigger-servers"] },
     { crate = "rigger-worktree", wrappers = ["rigger", "rigger-conductor", "rigger-servers"] },
 

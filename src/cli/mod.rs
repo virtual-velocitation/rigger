@@ -3918,6 +3918,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
             criteria,
             log: &stderr_line,
             check_emit: &rigger::contextgraph::check_emit,
+            spawn_markers: &rigger::liveness::SpawnFiles,
             spawn_host,
             code_store: None,
             context: None,

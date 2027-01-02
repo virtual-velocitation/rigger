@@ -13,7 +13,6 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::budget::{self, BuildBudget};
 use crate::config::{AgentDef, Config, LaterRounds, RegenerateRule, ReviewStep, Stage};
 use crate::config_store;
 use crate::contextgraph::{self, Graph, OpenGraph, RecordFold};
@@ -21,7 +20,7 @@ use crate::contextgraph::{self, Graph, OpenGraph, RecordFold};
 use crate::eventstore::Direction;
 use crate::eventstore::{Appended, Event, EventStore, Position};
 use crate::failure::{self, Signal};
-use crate::gate::{self, Gate};
+use crate::gate::{self, BuildBudget, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::ledger::{
     self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
@@ -72,6 +71,7 @@ use crate::spawn::{
     speculation_group_id, ReviewKind, CONFLICT_RESOLVE_BOUND, REVIEWER_RESPAWN_BOUND,
     ROLE_ADJUDICATOR, ROLE_ADVERSARY, ROLE_IMPLEMENTER, ROLE_SDET_AUTHOR,
 };
+#[cfg(test)]
 use crate::spawn_files;
 #[cfg(test)]
 use crate::spawn_store;
@@ -79,6 +79,7 @@ use crate::verdict_mac::{VerdictFields, VerdictKey};
 use crate::worktree::{self, CommitLine, FileDiff, Worktree};
 use rigger_domain::code_view::{AdvanceCodeStore, Head};
 use rigger_domain::glob::any_glob_matches;
+use rigger_domain::liveness::SpawnMarkers;
 pub use rigger_domain::review::verdict_approves;
 pub use rigger_domain::review::VERDICT_APPROVE;
 use rigger_domain::review::{
@@ -907,6 +908,7 @@ impl GateInputs {
         postmerge_unit_dir: Option<&str>,
         run_base: &str,
         run_branch: &str,
+        log: &dyn Fn(&str),
     ) -> Result<Self, Error> {
         // Per-unit build cache (Gap 19): a gate running INSIDE a unit's worktree builds over
         // a unit-keyed build cache that is the SIBLING of that worktree, so concurrent
@@ -956,7 +958,7 @@ impl GateInputs {
         // every OTHER shared-cache build holds AND resolve `{build_cache}` to the SAME dir that
         // guard protects (see `shared_build_cache_paths_of`).
         let (build_cache_dir, build_cache_guard) = if target.is_empty() {
-            shared_build_cache_paths_of(cfg, repo)
+            shared_build_cache_paths_of(cfg, repo, log)
         } else {
             (String::new(), String::new())
         };
@@ -1249,6 +1251,7 @@ fn gate_once(
     gate_id: &str,
     run_base: &str,
     run_branch: &str,
+    log: &dyn Fn(&str),
 ) -> Result<GateVerbRun, Error> {
     let Some(gc) = cfg.workflow.gates.get(gate_id) else {
         let declared: Vec<&str> = cfg.workflow.gates.keys().map(String::as_str).collect();
@@ -1267,7 +1270,7 @@ fn gate_once(
     if commit.is_empty() {
         return Err(Error(format!("gate: {dir} has no commit to gate")));
     }
-    let inputs = GateInputs::resolve(cfg, repo, dir, None, run_base, run_branch)?;
+    let inputs = GateInputs::resolve(cfg, repo, dir, None, run_base, run_branch, log)?;
     let g = Gate {
         id: gate_id.to_string(),
         run: gc.run.clone(),
@@ -1312,6 +1315,7 @@ pub fn run_gate_for_information(
     repo: &str,
     dir: &str,
     gate_id: &str,
+    log: &dyn Fn(&str),
 ) -> Result<GateVerbRun, Error> {
     let (events, _) = crate::run::read::read_current_run(store, STREAM)?;
     let taxonomy = cfg
@@ -1327,6 +1331,7 @@ pub fn run_gate_for_information(
         gate_id,
         &run_base_of(&events),
         "",
+        log,
     )
 }
 
@@ -3044,6 +3049,8 @@ pub struct Deps<'a> {
     /// The host values every spawn of the run carries, filled by the command that built these
     /// deps as [`SpawnHost`]'s doc states, and only read here.
     pub spawn_host: SpawnHost,
+    /// What the files of the run's spawns say: whether one is halted, and how one is named.
+    pub spawn_markers: &'a dyn SpawnMarkers,
     /// The project's code store, asked to advance right after every landed merge; None advances
     /// nothing. The store follows the desk's `HEAD`, which a landing on the item does not move:
     /// the advance takes up a desk `HEAD` that moved meanwhile, and the landing itself reaches
@@ -5443,7 +5450,7 @@ impl RunCtx<'_> {
 
     /// THE HALTED-SPAWN CHECKPOINT's guard (spec 103): whether `named_spawn_id` (the
     /// implementer spawn `run_single_stage`'s recovery commit below would name) is
-    /// genuinely halted right now, per [`spawn_files::spawn_is_halted`] - requested, carrying
+    /// genuinely halted right now, per [`SpawnMarkers::is_halted`] - requested, carrying
     /// no real result, and no spawn of `unit` still touching a marker inside its own
     /// wall-clock bound. `events` is the log the caller read fresh at stage entry, scoped to
     /// THIS run alone (mirrors `run()`'s own `prior_events` fold and every
@@ -5451,7 +5458,7 @@ impl RunCtx<'_> {
     /// PRIOR run's leftover `SpawnRequested` for a same-named unit (a re-run that reuses a
     /// slug) satisfy this guard for a unit this run has never touched - the same Gap 11
     /// zombie class `crate::run::current_run`'s own doc comment names. Each marker is read
-    /// under the root its request recorded ([`spawn_files::MarkerRoots`], spec 101), and the
+    /// under the root its request recorded (spec 101), and the
     /// scratch root every other `Worktree::create`/reclaim call site in this file computes is
     /// only the fallback for a request that recorded none.
     fn halted_spawn_checkpoint_permitted(
@@ -5461,7 +5468,7 @@ impl RunCtx<'_> {
         named_spawn_id: &str,
     ) -> Result<bool, Error> {
         let scratch = self.scratch_root();
-        Ok(spawn_files::spawn_is_halted(
+        Ok(self.deps.spawn_markers.is_halted(
             events,
             &scratch,
             &self.run_id,
@@ -5573,7 +5580,7 @@ impl RunCtx<'_> {
             // THE HALTED-SPAWN CHECKPOINT (spec 103), decided: capturing a dirty tree as
             // this recovery commit is reserved for a GENUINE halt - the named spawn was
             // requested, carries no real result, and no spawn of this unit is still live
-            // (`halted_spawn_checkpoint_permitted`, backed by `spawn_files::spawn_is_halted`).
+            // (`halted_spawn_checkpoint_permitted`, backed by [`SpawnMarkers::is_halted`]).
             // Otherwise the tree and the branch are left exactly as found: a live reviewer
             // or sibling attempt's in-progress edit, or a spawn that already answered, is
             // never mistaken for abandoned work.
@@ -7360,21 +7367,7 @@ impl RunCtx<'_> {
     /// here closes that gap, reusing the one fence authority rather than a second notion
     /// of liveness.
     fn gc_integrated_branches(&self, rs: &ledger::RunState, events: &[Event]) {
-        self.gc_integrated_branches_logged(rs, events, &mut |line| {
-            rigger_os::whole_line::say(format_args!("{line}"))
-        });
-    }
-
-    /// [`Self::gc_integrated_branches`]'s real body, with its evidence lines routed
-    /// through an injected `log` sink instead of a hardcoded `eprintln!` (strict DI per this
-    /// crate's discipline: no hardcoded I/O a test cannot observe), so a KEPT vs. REMOVED
-    /// fence decision is an assertable fact.
-    fn gc_integrated_branches_logged(
-        &self,
-        rs: &ledger::RunState,
-        events: &[Event],
-        log: &mut dyn FnMut(&str),
-    ) {
+        let log = self.deps.log;
         if self.deps.repo.is_empty() {
             // No repo => no branch or worktree to collect, and no scratch root to resolve.
             return;

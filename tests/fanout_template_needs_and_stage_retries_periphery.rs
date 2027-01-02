@@ -622,6 +622,7 @@ fn checkin_integrates_after_a_real_planner_supersede_of_a_fanout_baseline_lands_
         criteria: vec![crit_a.to_string(), crit_b.to_string()],
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,
         context: None,

@@ -485,6 +485,7 @@ impl RunCtx<'_> {
             &request.gate,
             self.run_base_env(),
             self.run_branch_env(),
+            self.deps.log,
         )?;
         // The first verb key for this commit no verdict holds yet, claimed in the one lookup.
         let key = (0..)
@@ -568,6 +569,7 @@ impl RunCtx<'_> {
             postmerge_unit_dir.as_deref(),
             self.run_base_env(),
             self.run_branch_env(),
+            self.deps.log,
         )?;
         let changed_at = self.changed_at(st, attempt)?;
         for gid in &st.gates {
