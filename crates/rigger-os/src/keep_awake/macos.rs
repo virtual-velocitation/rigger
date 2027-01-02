@@ -72,7 +72,7 @@ impl CfString {
     /// The CoreFoundation string of `text`, or unavailable when CoreFoundation makes none.
     fn new(text: &str) -> Result<Self, Unavailable> {
         let length = isize::try_from(text.len())
-            .map_err(|_| Unavailable(format!("{} bytes overflow a CFIndex", text.len())))?;
+            .map_err(|_too_large| Unavailable(format!("{} bytes overflow a CFIndex", text.len())))?;
         // SAFETY: `text` is `length` bytes of UTF-8, read for the call alone; a null allocator
         // selects CoreFoundation's default.
         let string = unsafe {

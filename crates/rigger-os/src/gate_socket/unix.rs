@@ -141,7 +141,7 @@ fn staging_path(path: &Path) -> io::Result<PathBuf> {
     let mut random = [0; 16];
     ring::rand::SystemRandom::new()
         .fill(&mut random)
-        .map_err(|_| io::Error::other("the OS gave no random bytes to name the gate socket by"))?;
+        .map_err(|_unspecified| io::Error::other("the OS gave no random bytes to name the gate socket by"))?;
     Ok(path.with_file_name(format!(".{}", root_digest(&random))))
 }
 
