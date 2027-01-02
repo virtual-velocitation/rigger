@@ -600,6 +600,19 @@ Where what exists cannot be told at all, as with a graph that cannot be read, an
 The guard records the correction with an entry it takes (`over`), as it does an account, and to a correction as to
 an account `holds` and `no_longer` fit, and `only` and `not_recorded` do not.
 
+A host that answers an emit within the session charges no attempt for such a refusal: the writer puts its account
+right and goes on. Where the records are read once the session has ended, the session ends on it, and the attempt is
+charged only for what its writer could have known. The guard says of each entry it refuses what exists and whether
+the id it names was ever a correction of that part (`part_accounts::Refusal`), and the conductor judges by that and by
+what the session was started with, its prompt or its resumed task, alone (`conductor::answers::is_news`): what it read
+besides is never guessed. An id that was never a correction of that part is the writer's own mistake and is charged, as
+the guard's other refusals are, and so is a refusal all of which the session was started knowing, one it was run
+again for included. Any other is charged to no attempt: the writer is run again as after a hand-back that left a file
+with no answer, on the tree it left, told each such refusal of its attempt, which the marks of the reruns hold, so a
+driver started since tells them too, and the next writer is told them where the one before it died. As the session
+that ended so is not known, the rerun is a new one, or goes on with the one an earlier attempt ran as. These reruns
+count up to the failure taxonomy's infra limit as any other, and a speculation lane is not run again and loses.
+
 An account recorded so was written over the correction, and one written over that account is too, which the guard
 records with it (`Existed::correction`), so no read has to go from the one to the other. As a correction is of one
 file, what was recorded over it is of that file whatever it was called then (`Run::said`), as where two pieces of a
@@ -1437,7 +1450,8 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   bounded pool of scoped OS threads over disjoint units. A session cannot call the in-process
   `emit`: it records through its spawn-bound `rigger mcp --spawn <id>` server, whose tools each
   launch pre-approves, so this driver leaves `emit` unused. `driver::cli::Driver`, the blocking
-  subprocess host, stays as the host `rigger canary` probes with.
+  subprocess host, which reads what a session recorded off its output once that has ended, stays as the host
+  `rigger canary` probes with.
 - **A session kept open (`converse`).** A spec's meeting (`rigger critique`) holds each seat's
   session open until the meeting ends, so a seat answers the others where it stands, and answers for a
   text the author changes in the meeting too; the critic alone reads a changed text in a new session,
@@ -1604,6 +1618,7 @@ structurally.
 | Two concurrent units edit the same file | Where the workflow declares `partition: by-blast-radius` for both, wave admission starts one only while its blast radius shares no file with the other in flight; either way they never share a worktree |
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
 | A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
+| A writer's account is refused for not naming what exists of a file or a part, on a host that reads records once the session has ended | Charged nothing where what the session was started with did not tell it so, and its writer is run again on the tree it left, told each such refusal of its attempt, up to the failure taxonomy's infra limit, where the step halts; charged as a reject where it did, or where the id it names was never a correction of that part; a speculation candidate loses its lane |
 | The builder leaves a file it changed in its unit's meeting with no answer about it | It alone is asked for it, before any gate runs or any reviewer is asked, charged nothing; where its asks run out the attempt fails naming the file (cause `unanswered`), or its speculation candidate loses its lane |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
 | A session is lost in the meeting that reviews a unit | The seat is started again when it is next asked, continuing its recorded session where the host can; lost twice with no turn between, it is an outage of the attempt, uncharged, whose rerun asks no turn on record again |

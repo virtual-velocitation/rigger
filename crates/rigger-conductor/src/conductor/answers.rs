@@ -1,26 +1,29 @@
 //! THE ANSWERS A WRITER OWES ABOUT THE FILES ITS WORK CHANGED, AND WHAT IT SAYS PARTS OF THE PROJECT ARE FOR
 //! (spec 221): what it is asked and given at its launch ([`RunCtx::files_ask`]), which of those files its
 //! account leaves with no answer that fits ([`RunCtx::silent_files`]), as it hands back and after each turn
-//! of a meeting, what it is told of each ([`RunCtx::silent_block`]), and what its reviewers are given of
+//! of a meeting, what it is told of each ([`RunCtx::silent_block`]) or of the account it was refused
+//! ([`RunCtx::missed_block`]), and what its reviewers are given of
 //! those it answered ([`RunCtx::answers_block`]) and of the parts ([`RunCtx::parts_block`]), for want of an
 //! account of which no hand-back is refused. And what an agent that owes none, a planner or a reviewer, is given
 //! of the owner's corrections, beside the other decisions that govern its files
 //! ([`RunCtx::corrections_known`]). Which account of a file or a part exists for the writer, or
 //! whether the owner's correction does (spec 249), and whether an answer fits it, is the domain's to say
-//! ([`part_accounts`]), over what git shows of the writer's tree and the graph has in it.
+//! ([`part_accounts`]), over what git shows of the writer's tree and the graph has in it. Whether the emit
+//! guard's refusal of an account told its writer anything new is judged here ([`is_news`]), by what that was
+//! started with.
 
 use rigger_domain::code_view::Head;
 use rigger_domain::resolve::Resolver;
 use rigger_domain::run::part_accounts::count::FileLine;
 use rigger_domain::run::part_accounts::parts::{corrected_for, PartAccounts, Tree};
-use rigger_domain::run::part_accounts::{self, Standing, Writer};
+use rigger_domain::run::part_accounts::{self, Refusal, Standing, Unseen, Writer};
 
 use super::{
     accounts, debug_escaped, fill, git_step, infra_fault, normalize_ws, was_asked, AccountOf,
-    Error, Event, HashSet, Path, RunCtx, Stage, UnitTree, ACCOUNT_FILES, CORRECTIONS_KNOWN,
+    Error, Event, HashSet, Missed, Path, RunCtx, Stage, UnitTree, ACCOUNT_FILES, CORRECTIONS_KNOWN,
     FILES_ASK, FILES_KNOWN, FILES_SHAPE, FILES_SILENT, FILE_ANSWERED_BEFORE, FILE_ON_RECORD,
     PARTS_ASK, PARTS_KNOWN, REVIEW_ANSWER, REVIEW_ANSWERS, REVIEW_ANSWER_UNTOLD, REVIEW_PART,
-    REVIEW_PARTS, REVIEW_PARTS_NONE, STREAM,
+    REVIEW_PARTS, REVIEW_PARTS_NONE, STREAM, UNTOLD_REFUSALS,
 };
 
 /// The answers as the data of a writer's ask shows them, where it `has_tree`, one of its own: a writer
@@ -33,14 +36,45 @@ pub(super) fn account_files(has_tree: bool) -> String {
 }
 
 /// What is on record of the file or the part `path`, as `told` says it line by line.
-fn on_record(path: &str, told: &[String]) -> String {
-    let slots = [("path", &*debug_escaped(path)), ("told", &indented(told))];
-    fill(FILE_ON_RECORD, &slots)
+pub(super) fn on_record(path: &str, told: &[String]) -> String {
+    on_record_of_one_called(&debug_escaped(path), told)
+}
+
+/// [`on_record`] of the file or the part that a text calls `called`, as a refusal of the emit guard does.
+fn on_record_of_one_called(called: &str, told: &[String]) -> String {
+    fill(
+        FILE_ON_RECORD,
+        &[("path", called), ("told", &indented(told))],
+    )
 }
 
 /// Each of `lines` on a line of its own, set in under the file or the part it is of.
 fn indented(lines: &[String]) -> String {
     lines.iter().map(|line| format!("  {line}\n")).collect()
+}
+
+/// WHETHER THE EMIT GUARD'S `refusal` OF AN ACCOUNT TELLS ITS WRITER WHAT IT COULD NOT HAVE KNOWN (spec 249), for which
+/// no attempt is charged: it is for want of what exists; no entry names an id that was never a correction of
+/// its file or part, which is the writer's own mistake; and not all it says was told by what the session was
+/// `started` with, its prompt or its resumed task. That alone is what a writer was shown: what it read besides
+/// is never guessed.
+pub(super) fn is_news(refusal: &Refusal, started: &str) -> bool {
+    let unseen = &refusal.unseen;
+    let was_told = |one: &Unseen| was_told(one, started);
+    !unseen.iter().any(|one| one.is_made_up) && !unseen.iter().all(was_told)
+}
+
+/// Whether `started` told what exists of `one`: by the lines that account or correction alone has, whoever
+/// confirmed or reviewed it since, or, of a file or a part that has none, by saying so of it, in the words of the
+/// refusal or as a launch does.
+fn was_told(one: &Unseen, started: &str) -> bool {
+    let known_by = one.exists.known_by();
+    if known_by.is_empty() {
+        let on_record = on_record_of_one_called(&one.part, &one.exists.lines());
+        return started.contains(&one.told) || started.contains(&on_record);
+    }
+    let started: HashSet<&str> = started.lines().map(str::trim).collect();
+    known_by.iter().all(|line| started.contains(line.trim()))
 }
 
 impl RunCtx<'_> {
@@ -181,6 +215,24 @@ impl RunCtx<'_> {
             let graph = Resolver::new(&*head.view);
             changed.retain(|file| !graph.is_test_file(&file.path));
         }
+    }
+
+    /// What the writer that runs as `spawn` in the tree at `dir` is told of what the sessions before it at its
+    /// attempt `missed`: each refusal of an account one ended on, and the files the last hand-back left silent
+    /// ([`Self::silent_block`]).
+    pub(super) fn missed_block(
+        &self,
+        run: &[Event],
+        spawn: &str,
+        dir: &str,
+        missed: &Missed,
+    ) -> Result<String, Error> {
+        let refused = match &missed.refusals[..] {
+            [] => String::new(),
+            each => fill(UNTOLD_REFUSALS, &[("refusals", &each.join("\n\n"))]),
+        };
+        let silent = self.silent_block(run, spawn, dir, &missed.missing.files)?;
+        Ok(refused + &silent)
     }
 
     /// What the writer that ran as `spawn` in the tree at `dir` is told of the `files` it left with no answer
