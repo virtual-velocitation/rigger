@@ -47,8 +47,7 @@ use crate::reply::{one_line, within_budget, LINE_BYTES};
 use crate::run::live::{said_run, LiveRun, Meeting};
 use crate::run::read::CARRY_OVER_TYPES;
 use crate::run::stamp::{
-    clone_of, made_by_rigger, orchestrator_of, owned, riggers_own, CloneId, Stamp,
-    META_ORCHESTRATOR,
+    clone_of, made_by_rigger, orchestrator_of, owned, CloneId, Stamp, META_ORCHESTRATOR,
 };
 use crate::run::{graph_node_id, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::spawn::{spawn_role, META_SPAWN};
@@ -77,8 +76,9 @@ pub fn note(named: &mut Named, record: &Event) {
     }
     let name = orchestrator_of(record);
     let type_ = record.type_.as_str();
-    let is_its_own = || stamped_by(record).is_none() && riggers_own(record).is_none();
-    if type_ == TYPE_RUN_STARTED || (CARRY_OVER_TYPES.contains(&type_) && is_its_own()) {
+    if type_ == TYPE_RUN_STARTED
+        || (CARRY_OVER_TYPES.contains(&type_) && questions::is_the_operators(record))
+    {
         named.insert(clone, name);
     } else {
         named.entry(clone).or_insert(name);
@@ -1195,7 +1195,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::obligations::{open, Obligation};
     use crate::prompt_surface::{ANSWER_LINE, ANSWER_TYPED_IN, ANSWER_UNKNOWN_LINE};
-    use crate::run::stamp::META_CLONE;
+    use crate::run::stamp::{riggers_own, META_CLONE};
     use crate::test_support::{
         a_question, answering, decision, named, not_knowing, raising, too_long_to_tell, units,
         with_unread, QUESTION_ID,
