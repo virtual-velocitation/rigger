@@ -95,7 +95,7 @@ what needs me" on every view.
 |------------|-----------------------------------------------------------|------------------------------------------------|
 | Fleet      | What is every project on this machine doing?              | the registry, one small fold per instance      |
 | Theater    | Where is each unit in Plan / Build / Review / Integrate?  | units, spawns, transcripts, verdicts, merges   |
-| Agents     | What is this agent doing, and what has it done?           | one spawn's prompt, transcript, gates, result  |
+| Agents     | What is this agent doing, and what has it done?           | every spawn of the run; one spawn's request, last report, findings, decisions, result |
 | Conference room | Who said what, and when, in a spec's meeting, and how does it stand? | every spec's meeting on record, turns, decisions, questions, orchestrators' messages about the spec |
 | Messages   | What do agents and orchestrators say to each other?       | every message on record, and what closed each ask |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
@@ -182,13 +182,13 @@ same numbers.
 
 **When.** Three moments, all the same code: while a spawn is live, the dash singleton's
 transcript tailer follows the growing session file (polling its length every two seconds)
-and appends turns as they land, so the Agents view shows the agent working turn by turn; at
+and appends turns as they land; at
 `rigger result <id>` the worker's own recording call ingests whatever the file holds and
 writes the usage totals; at every `rigger step`, any spawn with a result and an incomplete
 transcript is ingested to the end (a courier that died mid-session still leaves a complete
 record). Ingestion is idempotent by (spawn, turn index): a turn is recorded once.
 
-**What it closes.** The Agents transcript is the real one. The Theater card's "what" is the
+**What it closes.** The Theater card's "what" is the
 latest transcript turn when no progress line is newer (a tool call reads as `running cargo
 test --test all cli::`, an edit as `editing crates/rigger-servers/src/dash.rs`), so a silent agent is never blank. Token
 burn per unit is the cumulative usage of its spawns over time; the budget chip is the run's
@@ -338,7 +338,7 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                while the Briefing shows its lists: its spec's name, the moment of its
                                                newest record, how long it took less its holds, how
                                                many agents it asked for, the tokens their
-                                                results report, its pieces landed of
+                                               results report, its pieces landed of
                                                planned, where each piece stands, or each step of a
                                                plan still being made, how many agents are at work,
                                                what is next, in the workflow it last recorded,
@@ -538,8 +538,8 @@ code, which it reads from the graph near that part, and the code as groups, whic
 `/api/graph` answers its overview from. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
-carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
-it is opened and follows the live ones through the stream. The existing `/api/state` and
+carries only per-spawn usage totals and turn counts. The Agents view reads the record and shows no
+turn of a session (6.2). The existing `/api/state` and
 `/api/graph` routes stay for the transition and for external readers; of `/api/state` the console
 reads the hand-over's lines alone, for the Briefing.
 
@@ -609,29 +609,30 @@ no run it says so.
 
 #### 6.2 Agents
 
-Left: every spawn of the run grouped by unit, newest first, the working ones marked. Right:
-the selected agent's transcript, the session itself, in order:
+Left: every agent asked for in the clone's current run, grouped by piece under the piece's name and
+its criterion, newest first. A row holds the agent's role, its id and its state: at work, stopped
+for silence, failed, done, or with no result. A row of one at work says how long ago it last
+reported and what it said it was doing. Each row leads to its agent's address, and the view opens on
+the newest agent at work, or else the newest, where the address names none. With no agent asked for
+it says so.
 
-1. **Prompt** - the spawn's task text and persona name from `SpawnRequested` (the full prompt
-   behind a disclosure, the same text `rigger prompt <id>` prints).
-2. **Turns** - each transcript turn: the agent's text as paragraphs; a tool call as the mock's
-   tool chip (`rigger graph --around crates/rigger-worktree/src/worktree.rs`, `cargo test --test all cli::`); a tool result
-   as a terminal block (a test run's lines with pass and fail coloured, a command's output
-   verbatim, a truncated block carrying its omitted byte count); an edit as a diff block (the
-   old text as removed lines, the new text as added lines, under the file's header); a
-   progress line reported at that moment as a highlighted turn.
-3. **Gate evidence** - each `GateVerdict` of the unit during this spawn, as a terminal block
-   in sequence with the turns.
-4. **The diff** - the unit's worktree diff at the spawn's last recorded `worktree_sha`
-   (`UnitStatus` meta), fetched from `/api/code?diff=`, resolved through the lineage ref when
-   the sha has left every live branch.
-5. **Findings, stances and rulings this agent recorded** - `ReviewFinding` and `DecisionMade`
-   whose `meta.spawn` is this id, placed at their times.
-6. **Result** - the `SpawnResult` output with the spawn's usage totals, or a live "working"
-   turn that grows as the tailer records new turns.
+Right: the selected agent's page, from the record alone, in order:
 
-The header carries the spawn id, the persona, done or working with the age since the last
-turn, and the tokens spent. A `Follow live` toggle keeps the newest turn in view at the head.
+1. **Header** - its id, its role, its state with how long it ran or how long ago it last reported,
+   and its tokens where its result reports them.
+2. **What it was asked** - when, the piece's criterion, its task open and its instructions behind a
+   disclosure, both whole. Where a launch continued a session, it says that what was sent then is not
+   on record.
+3. **What it last reported** - while it is at work, with its sign of life.
+4. **What it found and decided** - each `ReviewFinding` and each decision whose `meta.spawn` is this
+   id, in record order, a finding with every location it names. A later turn of a kept-open session
+   with none says they are on the agent its session was launched as.
+5. **Result** - once it is not at work: its output or its error, or why the host stopped it for
+   silence, with its tokens and its turns.
+
+Where the record holds nothing for a part, the page says that nothing was recorded. It shows nothing
+of an agent's session: no turn, tool call or terminal block. The view is the present whatever moment
+the slider shows, and says so.
 
 #### 6.3 Conference room
 
