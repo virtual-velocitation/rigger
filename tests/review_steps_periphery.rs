@@ -1755,6 +1755,7 @@ fn assert_winner_reviewed_aliases(panel: ReviewPanel, expected: &[&str]) {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        definition: &rigger_config::config_store::ProjectDefinition,
         spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),
         code_store: None,

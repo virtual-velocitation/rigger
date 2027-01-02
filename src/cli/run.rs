@@ -1633,6 +1633,7 @@ fn run_cli(
         criteria,
         log: &stderr_line,
         check_emit: &rigger::contextgraph::check_emit,
+        definition: &config_store::ProjectDefinition,
         spawn_markers: &rigger::liveness::SpawnFiles,
         spawn_host,
         code_store: code_store.as_deref(),

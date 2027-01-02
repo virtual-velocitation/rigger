@@ -1925,7 +1925,7 @@ impl StoreLocation {
 /// `cmd_dash`'s raw process cwd and `cmd_replay`'s [`git_repo`] - unchanged by this function;
 /// see each caller's own doc comment for why). Its read is [`workflow_defaults`], the binary's one
 /// call of [`config_store::read_scratch_defaults`], NEVER [`config::load`]: `config::load` additionally
-/// requires a fully loadable `.rigger/agents/` fleet AND a passing [`config::Config::validate`]
+/// requires a fully loadable `.rigger/agents/` fleet AND a passing [`config_store::Validate::validate`]
 /// just to learn two string/int fields - a committed `.rigger/workflow.yml` may declare a gate
 /// whose `requires` names an executable, which `validate` rejects whenever it is off PATH,
 /// so ANY environment invoking one of these commands without it on PATH would silently lose a
@@ -3918,6 +3918,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
             criteria,
             log: &stderr_line,
             check_emit: &rigger::contextgraph::check_emit,
+            definition: &config_store::ProjectDefinition,
             spawn_markers: &rigger::liveness::SpawnFiles,
             spawn_host,
             code_store: None,

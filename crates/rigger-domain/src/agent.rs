@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::AgentDef;
+use crate::config::{AgentDef, Workflow};
 use crate::spawn::SpawnRequest;
 
 /// The event a planning stage's agent emits to add a unit to the run DAG at
@@ -151,6 +151,16 @@ pub struct HelperCopy {
     /// Whether `text` is the operator's own copy, read from that checkout, rather than the
     /// embedded one.
     pub present: bool,
+}
+
+/// What a use case asks of the definition a project directory holds.
+pub trait RunDefinition: Sync {
+    /// The hash a run over the project at `dir` pins with `helpers`, the copies its spawn host reads:
+    /// none where a file of the definition cannot be read.
+    fn hash(&self, dir: &str, helpers: &[HelperCopy]) -> Option<String>;
+
+    /// The workflow the project at `dir` declares: none where it has none that parses.
+    fn workflow(&self, dir: &str) -> Option<Workflow>;
 }
 
 /// Per-spawn options, built through [`SpawnOpts::new`] from a resolved [`SpawnHost`].

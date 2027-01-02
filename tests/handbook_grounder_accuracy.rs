@@ -1,6 +1,6 @@
 //! The review ceremony example of a sequence of steps in `docs/handbook/authoring-loops.md` is an
 //! operator-copyable fragment, so it is spliced under a minimal workflow and run through the production
-//! parser and `Config::validate` to the five steps it declares; a page that drops the block fails.
+//! parser and `Validate::validate` to the five steps it declares; a page that drops the block fails.
 
 use crate::common;
 
@@ -8,7 +8,7 @@ use common::fixtures::{
     agent_with_prompt, cfg_for, markdown_section as section, read_text as read, repeated_kind_steps,
 };
 use common::repo::repo_root;
-use rigger::config_store::parse_workflow;
+use rigger::config_store::{parse_workflow, Validate};
 use rigger::spec::fenced_code_lines;
 
 /// The text of the handbook page `page`.
