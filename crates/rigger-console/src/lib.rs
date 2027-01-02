@@ -2,7 +2,7 @@
 //! criterion 4) - the pure reconstruction of unit statuses, current-blocker lines, the needs-you
 //! dock and the statusline from a recorded event stream - and the code map, shared by
 //! `rigger status` and the Mission Control console page. Always compiled (`core`), but for a run's
-//! brief ([`console::brief`]), which the dash alone makes: no `rusqlite`,
+//! brief ([`console::brief`]) and its agents ([`console::agents`]), which the dash alone makes: no `rusqlite`,
 //! `tokio`, `std::fs`, `std::process`, `std::net` or clock read. The root `rigger` crate
 //! re-exports it under its historical `rigger::console` path, and `rigger-console-wasm` compiles it to
 //! WebAssembly.

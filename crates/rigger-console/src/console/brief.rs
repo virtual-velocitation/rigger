@@ -327,9 +327,17 @@ fn reasons(unit: &Unit, contradiction: Option<&String>) -> Vec<String> {
     }
 }
 
-/// The decisions of the run whose records are `run`: every `DecisionMade` listed among what was decided
-/// ([`telling::is_listed`]) but a message. What replaced one is looked for among every `DecisionMade`, as
-/// `rigger peers` looks for it, since what is not listed replaces it all the same.
+/// Whether `event` is a decision taken in its run: a `DecisionMade` listed among what was decided
+/// ([`telling::is_listed`]) but a message.
+pub(super) fn is_a_decision(event: &Event) -> bool {
+    event.type_ == TYPE_DECISION_MADE
+        && telling::is_listed(event)
+        && messages::message(event).is_none()
+}
+
+/// The decisions ([`is_a_decision`]) of the run whose records are `run`. What replaced one is looked for
+/// among every `DecisionMade`, as `rigger peers` looks for it, since what is not listed replaces it all the
+/// same.
 fn decisions(run: &[Event]) -> Part<Taken> {
     let made = run.iter().filter(|event| event.type_ == TYPE_DECISION_MADE);
     let read = made.clone();
@@ -339,8 +347,7 @@ fn decisions(run: &[Event]) -> Part<Taken> {
         superseders.gather(&decision.id, event);
     }
     let unread = made.count() - read.len();
-    let taken = (read.into_iter())
-        .filter(|(event, _)| telling::is_listed(event) && messages::message(event).is_none());
+    let taken = (read.into_iter()).filter(|(event, _)| is_a_decision(event));
     let entries = taken.map(|(event, Decision { id, summary, .. })| {
         let replaced_by = superseders.after(&id, event.position).next();
         Taken {

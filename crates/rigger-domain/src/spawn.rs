@@ -1075,6 +1075,9 @@ impl SpawnEventBody for SpawnResult {
 /// The [`SpawnResult::meta`] key the headless host records a session's token counts under.
 pub const META_USAGE: &str = "usage";
 
+/// The [`SpawnResult::meta`] key the headless host records how many turns a session took under.
+pub const META_TURNS: &str = "turns";
+
 /// The four counts [`META_USAGE`] holds.
 pub const USAGE_COUNTS: [&str; 4] = ["input", "output", "cache_creation", "cache_read"];
 

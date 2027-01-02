@@ -299,6 +299,16 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                at work, or else the newest; and the moment that is
                                                of, asked for every few seconds while the Agents view
                                                is shown
+   GET /api/console/agent?id=           --->  one agent of the current run, or a 404 when no
+                                               request of the run has the id: its piece, its role,
+                                               its criterion, its task and its instructions whole,
+                                               when it was requested, its state, whether a launch of
+                                               it continued a session, whether it is a later turn
+                                               whose records are on the agent its session was
+                                               launched as, each finding and decision it recorded,
+                                               in order, and, of one not at work, its result, how
+                                               long it ran, its tokens and its turns; of one at
+                                               work, what the list above holds of it
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing shows its lists
@@ -520,7 +530,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
 it answers about one run opened by its id, which span records the page is never sent, its list of
-the run's agents, which takes those at work from the fold `rigger status` prints, the parts words
+the run's agents, which takes those at work from the fold `rigger status` prints, one agent's page,
+which tells an agent's state and what it last reported as that list does, the parts words
 name, which is the lookup `rigger graph --lookup` prints, what it answers about one part of the
 code, which it reads from the graph near that part, and the code as groups, which is the fold
 `/api/graph` answers its overview from. Its job is

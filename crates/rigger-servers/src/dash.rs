@@ -44,7 +44,7 @@ use rigger_os::whole_line;
 use rigger_os::xml_text::xml_text;
 use serde::Serialize;
 
-use crate::console::agents;
+use crate::console::agents::{self, about_agent, AgentPage};
 use crate::console::brief::{brief, Brief};
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
@@ -1573,28 +1573,15 @@ pub struct AgentView {
 
 impl AgentsView {
     /// The agents asked for in the run of `events`, as they stand at `now`: each in its state
-    /// ([`agents::state_of`]), and those at work with what the fold `rigger status` prints holds of
-    /// them ([`progress::consolidate`]). Of two requested at one time the later record is the newer.
-    /// `liveness_ages` are the wall-clock ages the dash's provider reads ([`DashInputs`]); each is
-    /// shown as status shows it, the part of it outside the run's holds.
+    /// ([`agents::state_of`]), and those at work with what was last reported of them
+    /// ([`activities_of`]). Of two requested at one time the later record is the newer.
     pub fn of(
         events: &[Event],
         progress_events: &[Event],
         liveness_ages: &HashMap<String, u64>,
         now: SystemTime,
     ) -> Result<Self, serde_json::Error> {
-        let holds = liveness::hold_intervals(events, now);
-        let outside_holds = (liveness_ages.iter())
-            .map(|(id, age)| {
-                let touched = now - Duration::from_secs(*age);
-                let silent = liveness::silent_time(touched, now, &holds, &[], None);
-                (id.clone(), silent.as_secs())
-            })
-            .collect();
-        let open = progress::consolidate(events, progress_events, &outside_holds, now)?;
-        let mut activities: HashMap<String, AgentActivity> = (open.into_iter())
-            .map(|activity| (activity.id.clone(), activity))
-            .collect();
+        let mut activities = activities_of(events, progress_events, liveness_ages, now)?;
         let run = ledger::project(events)?;
         let at_work = progress::requests_at_work(events, progress_events, &run)?;
 
@@ -1655,6 +1642,57 @@ impl AgentsView {
             newest,
             pieces,
         })
+    }
+}
+
+/// What the fold `rigger status` prints holds of each open request of the run of `events` at `now`
+/// ([`progress::consolidate`]), by id. `liveness_ages` are the wall-clock ages the dash's provider reads
+/// ([`DashInputs`]); each is shown as status shows it, the part of it outside the run's holds.
+fn activities_of(
+    events: &[Event],
+    progress_events: &[Event],
+    liveness_ages: &HashMap<String, u64>,
+    now: SystemTime,
+) -> Result<HashMap<String, AgentActivity>, serde_json::Error> {
+    let holds = liveness::hold_intervals(events, now);
+    let outside_holds = (liveness_ages.iter())
+        .map(|(id, age)| {
+            let touched = now - Duration::from_secs(*age);
+            let silent = liveness::silent_time(touched, now, &holds, &[], None);
+            (id.clone(), silent.as_secs())
+        })
+        .collect();
+    let open = progress::consolidate(events, progress_events, &outside_holds, now)?;
+    Ok((open.into_iter())
+        .map(|activity| (activity.id.clone(), activity))
+        .collect())
+}
+
+/// The `/api/console/agent` body (spec 324): one agent of the current run ([`about_agent`]), with what
+/// [`AgentsView`] holds of it while it is at work.
+#[derive(Debug, Serialize)]
+pub struct AgentPageView {
+    #[serde(flatten)]
+    pub page: AgentPage,
+    pub activity: Option<AgentActivity>,
+}
+
+impl AgentPageView {
+    /// The agent `id` of the run of `events` as it stands at `now`, `None` where no request of the run has
+    /// that id. The rest is as [`AgentsView::of`] takes it.
+    pub fn of(
+        id: &str,
+        events: &[Event],
+        progress_events: &[Event],
+        liveness_ages: &HashMap<String, u64>,
+        now: SystemTime,
+    ) -> Result<Option<Self>, serde_json::Error> {
+        let Some(page) = about_agent(id, events, progress_events)? else {
+            return Ok(None);
+        };
+        let mut activities = activities_of(events, progress_events, liveness_ages, now)?;
+        let activity = (activities.remove(id)).filter(|_| page.state == agents::State::Working);
+        Ok(Some(AgentPageView { page, activity }))
     }
 }
 
@@ -4928,6 +4966,17 @@ fn route_hiding(
             AgentsView::of(events, progress_events, liveness_ages, SystemTime::now())
                 .map_err(|e| e.to_string()),
         ),
+        // ONE AGENT OF THE RUN (spec 324), by the same inputs.
+        "/api/console/agent" => {
+            let id = query_param(target, "id").map(percent_decode);
+            let id = id.unwrap_or_default();
+            let now = SystemTime::now();
+            let page = AgentPageView::of(&id, events, progress_events, liveness_ages, now);
+            match page.transpose() {
+                None => Response::text(404, "dash: no request of this run has that id"),
+                Some(page) => Response::listed(page.map_err(|e| e.to_string())),
+            }
+        }
         "/api/state" => {
             match state_json(
                 events,
