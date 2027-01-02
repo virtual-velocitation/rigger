@@ -109,13 +109,14 @@ use rigger_domain::agent::{
     in_producer_output, HostModel, RunDefinition, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
+use rigger_domain::message_store;
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::reply::{escaped_list, within_budget, Budget};
 use rigger_domain::run::part_accounts::MainLine;
 use rigger_domain::run_at::{RunAt, RunAtMap};
+use rigger_domain::run_store::{CloneIsGone, Starting};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
-use rigger_persistence::message_store;
 
 /// The run's event stream name. Defined in [`crate::run`] (spec 93, criterion 1) rather
 /// than here: `run.rs` is a `core` module and needs this constant, while `conductor` is
@@ -3015,6 +3016,8 @@ pub struct Deps<'a> {
     pub spawn_markers: &'a dyn SpawnMarkers,
     /// The definition the run's checkout holds, read before and after each move of its branch.
     pub definition: &'a dyn RunDefinition,
+    /// Whether the clone another run was started from is known to be gone.
+    pub clone_is_gone: CloneIsGone,
     /// The repository the run works in, and the trees and branches its units work on.
     pub trees: &'a dyn Trees,
     /// The project's code store, asked to advance right after every landed merge; None advances
@@ -3171,14 +3174,22 @@ pub fn run_serving(
     // and appends nothing. The run id then rides every event this process emits. A minted
     // boundary is folded like every other event the run appends. A store fault that stops the
     // run's start is held like a fault of its drive.
-    crate::run_store::ensure_started(&deps.folding(), &deps.criteria)
-        .map_err(Error::from)
-        .and_then(|run_id| drive(cfg, deps, verdict_key, channel, run_id))
-        .map_err(|e| held_on_a_fault(deps, e))
+    rigger_domain::run_store::ensure_started(
+        &deps.folding(),
+        &deps.criteria,
+        Starting {
+            run: uuid::Uuid::new_v4().to_string(),
+            at: std::time::SystemTime::now(),
+            clone_is_gone: deps.clone_is_gone,
+        },
+    )
+    .map_err(Error::from)
+    .and_then(|run_id| drive(cfg, deps, verdict_key, channel, run_id))
+    .map_err(|e| held_on_a_fault(deps, e))
 }
 
 /// THE CONDUCTOR'S FAULT HOLD: hold the run on `e`, a fault of the conductor's own that ended the
-/// run's start or its drive, before the run returns it ([`crate::run_store::hold_on_a_fault`], the fault's
+/// run's start or its drive, before the run returns it ([`rigger_domain::run_store::hold_on_a_fault`], the fault's
 /// text with its class marker stripped): for the orchestrator first, for a person when the same
 /// fault recurs after a release in the same run. `rigger status` and `rigger watch` name it with
 /// whoever resolves it, no probe ends it, and `rigger release` continues the run. It is the one home of every error a begun run's drive returns: each
@@ -3201,9 +3212,9 @@ fn held_on_a_fault(deps: &Deps, e: Error) -> Error {
     let e = without_halt_markers(e);
     let fault = strip_failure_marker(&e);
     let held = if retries_a_unit {
-        crate::run_store::hold_on_refused_unit_work(&deps.folding(), &fault)
+        rigger_domain::run_store::hold_on_refused_unit_work(&deps.folding(), &fault)
     } else {
-        crate::run_store::hold_on_a_fault(&deps.folding(), &fault)
+        rigger_domain::run_store::hold_on_a_fault(&deps.folding(), &fault)
     };
     if let Err(write) = held {
         (deps.log)(&format!(
@@ -3809,7 +3820,7 @@ struct RunCtx<'a> {
     cfg: &'a Config,
     deps: &'a Deps<'a>,
     /// The id of the current run (spec 06, unit 1): the fresh id minted by
-    /// [`crate::run_store::ensure_started`] when this run began, or the adopted id of the run
+    /// [`rigger_domain::run_store::ensure_started`] when this run began, or the adopted id of the run
     /// in flight. Every event this process appends through [`append_and_fold`](RunCtx::append_and_fold)
     /// carries it in [`crate::run::META_RUN_ID`] metadata, and it is threaded onto each
     /// spawn (via [`SpawnOpts::run_id`]) so a parked request is attributable to its run.
@@ -4094,7 +4105,7 @@ impl RunCtx<'_> {
 
     /// Run `move_branch`, a move of the run branch the checkout holds, and re-pin the run to the
     /// definition the move left there, its workflow with it, when the move changed a definition that
-    /// matched the pin ([`crate::run_store::record_definition_move`]): a run's own landing is never definition
+    /// matched the pin ([`rigger_domain::run_store::record_definition_move`]): a run's own landing is never definition
     /// drift to a relaunch, while an edit from outside the run still is. The checkout is the
     /// item's tree, which holds the configuration the run was loaded from and its helper copies,
     /// so a move that changes either changes the definition. Called with
@@ -4122,7 +4133,7 @@ impl RunCtx<'_> {
         let before = self.checkout_definition();
         let moved = git_step(move_branch())?;
         if let (Some(before), Some(after)) = (before, self.checkout_definition()) {
-            if crate::run_store::record_definition_move(
+            if rigger_domain::run_store::record_definition_move(
                 &self.deps.folding(),
                 &self.run_id,
                 &before,
@@ -4896,7 +4907,11 @@ impl RunCtx<'_> {
             return;
         }
         let list_files = &self.cfg.workflow.list_files;
-        if let Err(e) = message_store::tell_of_meetings(&self.deps.folding(), list_files) {
+        if let Err(e) = message_store::tell_of_meetings(
+            &self.deps.folding(),
+            list_files,
+            self.deps.clone_is_gone,
+        ) {
             self.owes_a_look.store(true, Ordering::SeqCst);
             (self.deps.log)(&format!(
                 "rigger: could not look for the live runs whose pieces name a file a piece of this one \

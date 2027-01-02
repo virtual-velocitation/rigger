@@ -7,11 +7,11 @@
 use std::time::SystemTime;
 
 use rigger_domain::hold_probe::{HoldProbe, ProbeOutcome};
-use rigger_persistence::progress_store::append_stamped;
+use rigger_domain::progress_store::append_stamped;
 
 use crate::eventstore::EventStore;
 use crate::run::{read::read_owed_probe, STREAM};
-use crate::run_store::{record_failed_probe, release_probed_hold};
+use rigger_domain::run_store::{record_failed_probe, release_probed_hold};
 
 /// One poll of the hold controller: the probe the current run's open hold is owed at `now`
 /// ([`read_owed_probe`]), made by `probe` in `root` once it falls due, its `hold-probe` line
