@@ -23,7 +23,7 @@
     #planGates h3{font-size:13px;font-weight:600;margin:20px 0 4px}
     #planGatesSaid p{margin:0 0 8px}
     #planGatesTable{overflow:auto;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:var(--surface)}
-    #planGatesTable td:first-child{white-space:nowrap}
+    #planGatesTable :is(th,td:first-child){white-space:nowrap}
     #planGatesTable tr:last-child td{border-bottom:0}
     /* The tick and the cross alone have a colour, which is too pale for words. */
     #planGatesTable .passed::first-letter{color:var(--good)}

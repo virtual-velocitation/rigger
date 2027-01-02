@@ -24,6 +24,7 @@ use common::fixtures::{
     commit_definitions, ended_unmerged, ev_value, failed, gate_record, of_unit, requested_spawn,
     run_started, temp_git_project_with_commit, unit_status,
 };
+use common::served::{page_blocks, served_console_body};
 use rigger::conductor::TYPE_UNIT_PROPOSED;
 use rigger::console::plan::{self, Plan};
 use rigger::console::theater::{DeclaredStage, InWorkflow};
@@ -320,6 +321,17 @@ fn the_plan_says_how_each_gate_last_ended_for_each_piece() {
     )));
     let claim = "the Plan says how each gate last ended for each piece";
     drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
+/// A GATE'S NAME AND A PIECE'S STAY ON ONE LINE in the table, which scrolls where it is too wide.
+#[test]
+fn a_gates_name_does_not_wrap_in_the_tables_heading() {
+    let style = page_blocks(&served_console_body(), "style").join("\n");
+    let rule = "#planGatesTable :is(th,td:first-child){white-space:nowrap}";
+    assert!(
+        style.lines().any(|line| line.trim() == rule),
+        "the page has no style {rule}"
+    );
 }
 
 /// EACH BOX SAYS HOW ITS PIECE STANDS: under its id the state's short tag and, each only where there is
