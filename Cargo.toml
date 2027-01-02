@@ -274,7 +274,7 @@ serial_test = "3"
 # a container to run the backend-agnostic store contract against it. A test-only
 # concern, so it is a dev-dependency and never sits in the production dependency
 # tree, even though the adapter it exercises is now compiled into every build.
-testcontainers = { version = "0.27" }
+testcontainers = { version = "0.29" }
 
 [target.'cfg(unix)'.dev-dependencies]
 # `O_NONBLOCK` for the test witness's FIFO read end (`tests/common/witness.rs`), opened before any
