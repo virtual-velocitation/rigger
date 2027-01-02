@@ -9,8 +9,9 @@ impl RunCtx<'_> {
     /// Record an infrastructure failure of `unit`'s stage run at `attempt` under `infra`'s
     /// ordinal (F3): never charged - no `remediate`, no `UnitFailed` - but marked
     /// [`STATUS_INFRA_RETRY`] with its `cause` and `evidence`, and, when an author's `missed`
-    /// handover caused it, its spawn ([`META_SPAWN`]) and what it lacked, which the rerun reads back to
-    /// continue that session and tell it so ([`missed_handover`](super::missed_handover)). Returns the state the stage reruns under (the next
+    /// handover caused it, its spawn ([`META_SPAWN`]) and what it lacked, or the refusal its account met, which
+    /// each later rerun of the attempt reads back to tell its writer so, and the next to continue that session,
+    /// where it is known ([`missed_handover`](super::missed_handover)). Returns the state the stage reruns under (the next
     /// retry ordinal) while the taxonomy's infra limit allows another run; past it, marks
     /// [`STATUS_INFRA_HALT`] and returns the error that halts the step: [`handover_halt`] after
     /// a missed handover, [`infra_halt`] after any other outage.
@@ -123,8 +124,8 @@ impl RunCtx<'_> {
 
     /// Append one infra mark ([`STATUS_INFRA_RETRY`] / [`STATUS_INFRA_HALT`]) for `unit`'s run
     /// at `(attempt, ordinal)`, its `detail` riding as the unit's evidence under the status and, when
-    /// an author's `missed` handover caused it, that spawn as its [`META_SPAWN`] and what it lacked under
-    /// [`MISSING`].
+    /// an author's `missed` handover caused it, that spawn as its [`META_SPAWN`] and what it lacked, or the
+    /// refusal its account met, under [`MISSING`].
     pub(super) fn emit_infra_mark(
         &self,
         unit: &str,

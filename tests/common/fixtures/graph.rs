@@ -671,21 +671,22 @@ impl PlantedTree {
 
 /// An opener of the record half composed with the code view it holds ([`view_graph`]), whatever
 /// the filter: the context a test wires where the composition root wires the code store's.
-pub struct ViewedRecords<'a> {
+pub struct ViewedRecords<'a, V = rigger::code_view::FactsView> {
     pub records: &'a dyn rigger::contextgraph::Neighbors,
-    pub view: rigger::code_view::FactsView,
+    pub view: V,
 }
 
-impl rigger::contextgraph::OpenGraph for ViewedRecords<'_> {
+impl<V: rigger::code_view::CodeView> rigger::contextgraph::OpenGraph for ViewedRecords<'_, V> {
     /// A copy of the view it holds, compared with a worktree that matches its tree.
     fn head(&self) -> Result<rigger::code_view::Head, String> {
-        use rigger::code_view::CodeView;
         let files = (self.view.files())
             .filter_map(|f| self.view.file(f.path))
             .map(std::borrow::Cow::into_owned)
             .collect();
-        let view = rigger::code_view::FactsView::new(self.view.stamp().clone(), files);
-        Ok(matching_head(view))
+        Ok(matching_head(Grouped {
+            facts: rigger::code_view::FactsView::new(self.view.stamp().clone(), files),
+            groupings: self.view.groupings().clone(),
+        }))
     }
 
     fn head_in(&self, worktree: &std::path::Path) -> Result<rigger::code_view::Head, String> {

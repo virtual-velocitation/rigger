@@ -127,7 +127,7 @@ pub(super) fn since(
         .collect();
     let mut with_a_run = BTreeSet::new();
     for (at, run) in runs.iter().enumerate().filter(|(_, run)| run.id != own.id) {
-        let said = run.said(line, accounts.names_on(&run.base, path));
+        let said = accounts.said_by(run, path);
         let is_placed = owners.iter().any(|runs| runs.contains(&at));
         let mut cannot_be_told =
             is_placed && (said.iter()).any(|one| one.is_there() && *one.over == Existed::Untold);

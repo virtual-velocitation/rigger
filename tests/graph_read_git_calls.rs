@@ -448,7 +448,12 @@ fn one_open() -> Vec<String> {
 
 /// `rigger <args>` run from `cwd` under `envs`, traced by git into `trace`, which must answer:
 /// its stdout and the trace.
-fn traced_read(cwd: &Path, args: &[&str], envs: &[(&str, &str)], trace: &Path) -> (String, String) {
+pub(crate) fn traced_read(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    trace: &Path,
+) -> (String, String) {
     let mut envs = envs.to_vec();
     envs.push(("GIT_TRACE", trace.to_str().unwrap()));
     let (out, err, ok) = run_rigger_envs(cwd, args, &envs);
@@ -463,7 +468,7 @@ fn traced_read(cwd: &Path, args: &[&str], envs: &[(&str, &str)], trace: &Path) -
 
 /// The git commands a `GIT_TRACE` log names, sorted: each git process names its command once, as
 /// a built-in or as the program it runs, by its first two words.
-fn git_commands(traced: &str) -> Vec<String> {
+pub(crate) fn git_commands(traced: &str) -> Vec<String> {
     let mut commands: Vec<String> = (traced.lines())
         .filter_map(|l| {
             let (_, rest) = l

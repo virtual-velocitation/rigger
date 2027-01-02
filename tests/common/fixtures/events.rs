@@ -1909,6 +1909,12 @@ pub struct LineSeen {
     /// What commits of the main line changed: each file's path before, empty where it was not renamed, and
     /// after.
     pub touched: Vec<(&'static str, Paths)>,
+    /// Each path the main line holds no file at any more, with its last commit that did.
+    pub held: Vec<(&'static str, &'static str)>,
+    /// Commits that are none of this repository's main line, each with that of its at which it left that.
+    pub met: Vec<(&'static str, &'static str)>,
+    /// The paths the reader's own checkout holds a file at.
+    pub here: Vec<&'static str>,
     /// What was renamed between two commits, each file's path in the one and in the other; git cannot tell of
     /// any other two.
     pub moved: Vec<([&'static str; 2], Paths)>,
@@ -1996,12 +2002,96 @@ impl rigger_domain::run::part_accounts::MainLine for LineSeen {
         Some(its.map(step).collect())
     }
 
+    fn last_held(&self, _base: &str, path: &str) -> Option<String> {
+        let (_, held) = self.held.iter().find(|(of, _)| *of == path)?;
+        Some(held.to_string())
+    }
+
+    fn met(&self, _base: &str, commit: &str) -> Option<String> {
+        let left = self.met.iter().find(|(of, _)| *of == commit);
+        let on_line = || self.history.iter().find(|on| **on == commit);
+        let met = left.map(|(_, met)| met).or_else(on_line)?;
+        Some(met.to_string())
+    }
+
+    fn is_here(&self, path: &str) -> bool {
+        self.here.contains(&path)
+    }
+
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
         let mut moved = self.moved.iter();
         let (_, files) = moved.find(|(between, _)| *between == [from, to])?;
         let files = files.iter();
         let files = files.map(|(was, now)| (was.to_string(), now.to_string()));
         Some(files.collect())
+    }
+}
+
+/// `line`, and whether anything was asked of it.
+pub struct AskedLine<'l> {
+    line: &'l LineSeen,
+    asked: std::cell::Cell<bool>,
+}
+
+impl<'l> AskedLine<'l> {
+    pub fn of(line: &'l LineSeen) -> Self {
+        let asked = std::cell::Cell::new(false);
+        AskedLine { line, asked }
+    }
+
+    pub fn is_asked(&self) -> bool {
+        self.asked.get()
+    }
+
+    fn ask(&self) -> &LineSeen {
+        self.asked.set(true);
+        self.line
+    }
+}
+
+impl rigger_domain::run::part_accounts::MainLine for AskedLine<'_> {
+    fn brought(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::landing::Brought>> {
+        self.ask().brought(run)
+    }
+
+    fn holds(&self, commit: &str, earlier: &str) -> Option<bool> {
+        self.ask().holds(commit, earlier)
+    }
+
+    fn renamed(&self, run: &[Event]) -> Option<Vec<rigger_domain::run::part_accounts::Renames>> {
+        self.ask().renamed(run)
+    }
+
+    fn names(
+        &self,
+        base: &str,
+        path: &str,
+    ) -> Option<Vec<rigger_domain::run::part_accounts::Named>> {
+        self.ask().names(base, path)
+    }
+
+    fn touched(
+        &self,
+        base: &str,
+        since: &str,
+    ) -> Option<Vec<rigger_domain::run::part_accounts::Touched>> {
+        self.ask().touched(base, since)
+    }
+
+    fn last_held(&self, base: &str, path: &str) -> Option<String> {
+        self.ask().last_held(base, path)
+    }
+
+    fn met(&self, base: &str, commit: &str) -> Option<String> {
+        self.ask().met(base, commit)
+    }
+
+    fn is_here(&self, path: &str) -> bool {
+        self.ask().is_here(path)
+    }
+
+    fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
+        self.ask().moved(from, to)
     }
 }
 

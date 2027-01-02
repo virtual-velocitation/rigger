@@ -449,6 +449,10 @@ is who checked or refused it: no second record says so. This project's check-in,
 went before it; a check-in that declares none is reviewed by `defaults.review`, a meeting included. A refusal of the
 account holds in every round: every item of a check-in's reject holds it back, outside the delta a
 later round reviewed and marked no correctness defect too, and none goes to the operator.
+Where the run replaced the owner's words on a file or a part, the prompt and the review are also given that,
+beside the piece that wrote it (`RunCtx::run_plan`), and the closing account says that the run revised his
+words, one the check-in's own fixes wrote over included; its review judges whether it does, and nothing is
+refused for want of it.
 `run::accounts::closing` is the one read of it,
 and `rigger status` prints it with who checked it, who refused it, or that nobody did. Where the
 workflow declares no check-in, the reviewed account of a run's one piece serves; any other run that
@@ -489,8 +493,9 @@ a file that has none (`only`), that it is left without one (`not_recorded`), or 
 the file existed for its writer (`over`), on each of the three emit surfaces: the one the last piece of the
 writer's own run to land there left, else the one that stands on the main line, each by the path the file had
 there, which is followed through what the writer and each piece that landed in its tree renamed
-(`worktree::InTree`); or that it could not be told, as where git does not show what was renamed and no account
-is found by the path the file has now. So no reader works that out from times, and an emit that carries no
+(`worktree::InTree`), and with it the owner's correction that account was written over, if any; or the
+correction that stood in place of either (below); or that it could not be
+told, as where git does not show what was renamed and no account is found by the path the file has now. So no reader works that out from times, and an emit that carries no
 answers reads no other run's records for it.
 
 `run::part_accounts` is that read, and the `--show` of a path and the `show` of `rigger_graph` print it
@@ -515,8 +520,8 @@ code moves. The emit guard opens the graph for such an emit alone, and groups th
 (`run::part_accounts::parts::Tree`) where that differs from the commit whose groups and concepts the graph
 holds, so a part is what the piece's own work made of it, and a file it added may be the member. It refuses an
 entry whose member is in no such part, or that names a file several concepts cite, and two of one part; and it
-records with each the part's `members` and which account of it existed for its writer. Where the graph cannot
-be read the emit is taken and says so. Nothing is kept in the graph. A piece that writes none is not refused:
+records with each the part's `members` and which account of it, or correction by the owner, existed for its
+writer. Where the graph cannot be read the emit is taken and says so. Nothing is kept in the graph. A piece that writes none is not refused:
 its reviewers, who are given what it wrote and what is on record of the system and of the groups and concepts
 the files it changed are in, or were before it deleted them, are told to look for one that is owed. Git says
 which files those are (`Worktree::changed_by`), answered for or not. A writer is given the same, of the files
@@ -536,8 +541,8 @@ still and how many others are, and how many of the part's files changed on the m
 part no account fits reads "not recorded" and lists the earlier accounts that had a member in it, or that name
 one and whose members could not be read, each by an address. `--show` and the `show` of `rigger_graph` read a
 part by its id, the system by `.` and an earlier account by its address, and name of a file the group it is in
-and the concepts that cite it. Only these, a launch, a review and an emit that carries `parts` read what the
-whole log tells of parts.
+and the concepts that cite it. Only these, a launch, a review, an emit that carries `parts` and the owner's
+correction of a part read what the whole log tells of parts.
 
 An account follows its file along the main line: a file that line renamed, by a run or by hand, is read
 under every name it had there, in the time it had it (`MainLine::names`), and one that line deleted is
@@ -554,6 +559,80 @@ are one change with its run: none that the run was made on or merged in, and non
 file as it was.
 Where the account's own place cannot be told, or this clone's main line lacks that commit, the count says so
 and the account is given all the same.
+
+**The owner corrects any of these.** `rigger correct <part> "<words>"` records, in his words, what a file, a
+group, a concept or the system is for, and `rigger correct <part> --accept` that he accepts the account beside
+them. The first is a `DecisionMade` whose `account` is `of: "correction"`, with one entry in `files` or in `parts`
+saying `account`. The command records with it the account that stood on the main line (`over`), the `members` of a
+group or a concept, the `base` a run started there would record (`recorded_run_base`) and the `commit` that was
+at. The second is a decision whose `supersedes` names the correction that stands, as that of a second correction
+does. What either holds is made in one place (`parts::owner_says`), and each prints what `--show` then says. Both
+are his alone: the command is refused in a run, and the emit guard refuses a correction an agent records and an
+agent's decision that names one in `supersedes`. Only a record made at a terminal, with no agent in its stamps, is
+read as a correction or as the end of one.
+
+Which correction stands has one home, beside the order of accounts (`part_accounts::which_stands`): the last of
+that part on the log, unless a later decision of the owner's ended it by name or an account written over it is on
+the main line. So one he replaced never comes back, and no commit, no end or reset of a run and no landing of an
+account written without sight of it ends one. A file's is followed forward along the main line
+from the commit it was recorded at (`names_since`), and a group's or a concept's is of the part it shares four
+fifths of its members with, by the rule above; where git cannot tell, it is of the path, or the members, as
+recorded. To a writer each file is the one its run left the main line with: the name that line has for a file now is
+taken back to the one it had at that commit (`MainLine::met`, `Writer::then`), so a writer whose tree has the file by
+its old name is given the correction of that file, and not that of another the line has by that name since. A path the main line renamed its file away from stands for that file by the name it has now
+(`called_now`), unless another file has come there that has not landed (`is_anothers`): the checkout asked from,
+a linked worktree or the main one, holds files at both paths, or it holds none at the old one and he has corrected
+that other file. What a read by the path gives, the name a correction by it is recorded under and the correction
+an acceptance by it ends are so of the same one file, and the other keeps its own. The first rename that line gets
+to a path he corrected brings the very file he meant, which his checkout had there before.
+A read gives a correction as what the part is for, the owner's and "not reviewed" since he wrote it, and beside
+it the account that would stand without it, which is the one he corrected or was written without sight of his
+words. Those that ended are listed with the accounts replaced, each with how it ended, and one that fits no part
+with the earlier accounts. A correction answers for no piece and no run, so what reads a hand-back or a closing
+account never meets it. With none on record a read asks git nothing more.
+
+**A writer answers for the owner's words, and may replace them.** While a correction stands it is what exists of
+its part for a writer, in place of the account beneath it, unless the writer's own run landed an account written
+over it (`part_accounts::Accounts::exists`): a later piece of a run goes on from what an earlier one made of his
+words, and one that answers after he corrected the part again answers for the new ones. The writer is given them
+as `--show` words them, with the correction's id, at its launch, where it starts from the file or a file in the
+part, and wherever it is told of a file it left with no answer, and its entry about the part, in `files` or in `parts`, names that id as `correction`. The emit guard holds
+the two together in one place for files and parts alike (`part_accounts::refuse_unseen`): an entry that names no
+correction, or another, where one exists, and one that names a correction where none does, as one that ended since
+the writer was shown it, is refused with what does exist for the writer, and nothing of that emit is recorded.
+Where what exists cannot be told at all, as with a graph that cannot be read, an entry is taken whichever it names.
+The guard records the correction with an entry it takes (`over`), as it does an account, and to a correction as to
+an account `holds` and `no_longer` fit, and `only` and `not_recorded` do not.
+
+A host that answers an emit within the session charges no attempt for such a refusal: the writer puts its account
+right and goes on. Where the records are read once the session has ended, the session ends on it, and the attempt is
+charged only for what its writer could have known. The guard says of each entry it refuses what exists and whether
+the id it names was ever a correction of that part (`part_accounts::Refusal`), and the conductor judges by that and by
+what the session was started with, its prompt or its resumed task, alone (`conductor::answers::is_news`): what it read
+besides is never guessed. An id that was never a correction of that part is the writer's own mistake and is charged, as
+the guard's other refusals are, and so is a refusal all of which the session was started knowing, one it was run
+again for included. Any other is charged to no attempt: the writer is run again as after a hand-back that left a file
+with no answer, on the tree it left, told each such refusal of its attempt, which the marks of the reruns hold, so a
+driver started since tells them too, and the next writer is told them where the one before it died. As the session
+that ended so is not known, the rerun is a new one, or goes on with the one an earlier attempt ran as. These reruns
+count up to the failure taxonomy's infra limit as any other, and a speculation lane is not run again and loses.
+
+An account recorded so was written over the correction, and one written over that account is too, which the guard
+records with it (`Existed::correction`), so no read has to go from the one to the other. As a correction is of one
+file, what was recorded over it is of that file whatever it was called then (`Run::said`), as where two pieces of a
+run each renamed it and a squash gave the main line the last name alone: a correction so ends the same however its
+run lands. The first of these on the main line ends the correction, which is then listed with what was
+replaced, and until then it stands, but for the writers of the run that landed one; one of a run that never lands
+ends nothing. That it still holds, or in part no longer does, is shown with it as with an account, and ends nothing
+either. The reviewers of the piece are given his words beneath each answer about a file, and each account of a
+part, that was recorded over them, whatever became of them since (`RunCtx::answers_block`,
+`RunCtx::parts_block`).
+
+What a run made of his words is told for its closing account (`part_accounts::revised`): of each correction, the
+account that now exists for the run, where a piece of it landed that over the correction or over an account of
+the run that was. His words and its own are given with it, and a file under the path it has now. An account that
+only says that what he said still holds, or in part no longer does, replaced nothing and is not told of, nor is any
+once he has corrected the part again or accepted the account beside his words, nor one of a file the run deleted.
 
 **A writer owes an answer for each file its work changed.** The writer of a piece, of each lane and of the
 check-in owes one, with its account, for every file its branch leaves changed from where it began, whichever
@@ -574,7 +653,8 @@ alone, again after every turn that does not answer, with what is on record of it
 fails the attempt (cause `unanswered`), its failure and the next attempt's prompt naming the files, and one of
 a speculation lane loses it. A turn whose gates were started is judged by no later drive either. Every
 reviewer, of a panel or a meeting, and its decider read each answer with the account, and beneath one that
-says an account still holds or holds no longer, that account; a meeting's reviewers are given both again once
+says an account still holds or holds no longer, that account, and beneath any given over the owner's correction,
+his words; a meeting's reviewers are given both again once
 the builder has told its account again.
 
 ```mermaid
@@ -1131,13 +1211,25 @@ each handing over to the owner with who made it, when and why, and
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
-lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
+lesson's `about`, the file a correction of the owner's is of or those its group or concept had a member in as he
+made it), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
 a shared file reaches the agent **at its next peers call**, or at its next tool call where the file is
 one its own piece names (below), without touching the agent's
 files: isolation guards the *files* (worktree), the event log is the *separate shared
 decision channel*. The two are orthogonal - the insight that makes live awareness safe.
+
+What the owner says a part of the project is for is listed as a ruling (`Sidecar::read_beside_live_runs`): LIVE
+while it stands, for every run, and HISTORICAL once it does not, with the decision of his that ended it or the piece and the run
+whose account replaced it. What ended it is `part_accounts::endings`, by the rule `rigger graph --show` reads. Git is asked only where an
+account was written over a correction, and the log is read for it only where the list holds one. Where git is
+not asked, two corrections of one path of which neither names the other are of one file only where both were made at
+the same commit: another file may have that path by now, and the owner's words on the first then still stand. An agent launched with the decisions that govern its files,
+a planner or a reviewer, is given his words beside them, of those files, of the system and of the groups and
+concepts those files are in now (`parts::corrected_for`), a resumed reviewer too. It is given those that exist for its
+own run, so once an account over a correction landed in that run its later reviewers are not given the correction, while the lists still hold
+it LIVE and another run's planner is given it. A writer is given the same with what it must answer for.
 
 What the operator records about the run's spec needs no asking. Before each tool call of a session
 the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision
@@ -1368,7 +1460,8 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   bounded pool of scoped OS threads over disjoint units. A session cannot call the in-process
   `emit`: it records through its spawn-bound `rigger mcp --spawn <id>` server, whose tools each
   launch pre-approves, so this driver leaves `emit` unused. `driver::cli::Driver`, the blocking
-  subprocess host, stays as the host `rigger canary` probes with.
+  subprocess host, which reads what a session recorded off its output once that has ended, stays as the host
+  `rigger canary` probes with.
 - **A session kept open (`converse`).** A spec's meeting (`rigger critique`) holds each seat's
   session open until the meeting ends, so a seat answers the others where it stands, and answers for a
   text the author changes in the meeting too; the critic alone reads a changed text in a new session,
@@ -1536,6 +1629,7 @@ structurally.
 | Two concurrent units edit the same file | Where the workflow declares `partition: by-blast-radius` for both, wave admission starts one only while its blast radius shares no file with the other in flight; either way they never share a worktree |
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
 | A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
+| A writer's account is refused for not naming what exists of a file or a part, on a host that reads records once the session has ended | Charged nothing where what the session was started with did not tell it so, and its writer is run again on the tree it left, told each such refusal of its attempt, up to the failure taxonomy's infra limit, where the step halts; charged as a reject where it did, or where the id it names was never a correction of that part; a speculation candidate loses its lane |
 | The builder leaves a file it changed in its unit's meeting with no answer about it | It alone is asked for it, before any gate runs or any reviewer is asked, charged nothing; where its asks run out the attempt fails naming the file (cause `unanswered`), or its speculation candidate loses its lane |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
 | A session is lost in the meeting that reviews a unit | The seat is started again when it is next asked, continuing its recorded session where the host can; lost twice with no turn between, it is an outage of the attempt, uncharged, whose rerun asks no turn on record again |

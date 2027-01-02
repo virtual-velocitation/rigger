@@ -5395,6 +5395,26 @@ impl MainLine for InRepo<'_> {
         (!repo.is_empty()).then(|| touched(repo, base, since).ok())??
     }
 
+    fn last_held(&self, base: &str, path: &str) -> Option<String> {
+        let InRepo(repo) = self;
+        if repo.is_empty() || path_in_ref(repo, base, path) {
+            return None;
+        }
+        let left = last_to(repo, "D", base, path).ok()??;
+        ref_commit(repo, &format!("{left}^")).ok()?
+    }
+
+    fn met(&self, base: &str, commit: &str) -> Option<String> {
+        let InRepo(repo) = self;
+        let met = (!repo.is_empty()).then(|| merge_bases(repo, base, commit).ok())?;
+        met?.into_iter().next()
+    }
+
+    fn is_here(&self, path: &str) -> bool {
+        let InRepo(repo) = self;
+        !repo.is_empty() && std::path::Path::new(repo).join(path).is_file()
+    }
+
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
         let InRepo(repo) = self;
         (!repo.is_empty()).then(|| diffed(repo, from, to).map(renames).ok())?
@@ -5708,11 +5728,22 @@ fn renamed_in(dir: &str, run: &[Event]) -> Result<Option<Vec<Renames>>, Error> {
     Ok(Some(steps))
 }
 
-/// [`InRepo`] as a writer's emit asks it: with what was renamed in the writer's tree, the worktree at `tree`,
-/// or the checkout at `repo` where that is empty.
+/// [`InRepo`] as one asks it who reads or writes in a tree of his own: with what was renamed there and the files
+/// it holds, the worktree at `tree`, or the checkout at `repo` where that is empty.
 pub struct InTree<'r> {
     pub repo: &'r str,
     pub tree: &'r str,
+}
+
+impl InTree<'_> {
+    /// That tree: one with no tree of its own works in the checkout.
+    fn dir(&self) -> &str {
+        if self.tree.is_empty() {
+            self.repo
+        } else {
+            self.tree
+        }
+    }
 }
 
 impl MainLine for InTree<'_> {
@@ -5732,17 +5763,24 @@ impl MainLine for InTree<'_> {
         InRepo(self.repo).touched(base, since)
     }
 
+    fn last_held(&self, base: &str, path: &str) -> Option<String> {
+        InRepo(self.repo).last_held(base, path)
+    }
+
+    fn met(&self, base: &str, commit: &str) -> Option<String> {
+        InRepo(self.repo).met(base, commit)
+    }
+
+    fn is_here(&self, path: &str) -> bool {
+        InRepo(self.dir()).is_here(path)
+    }
+
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
         InRepo(self.repo).moved(from, to)
     }
 
     fn renamed(&self, run: &[Event]) -> Option<Vec<Renames>> {
-        // A writer with no tree of its own works in the run's checkout.
-        let dir = if self.tree.is_empty() {
-            self.repo
-        } else {
-            self.tree
-        };
+        let dir = self.dir();
         (!dir.is_empty()).then(|| renamed_in(dir, run).ok())??
     }
 }
@@ -14595,6 +14633,75 @@ mod tests {
         }
     }
 
+    /// The last commit of a main line that held a file at a path is the one before the last that took it from
+    /// there, by a rename, a deletion or a merge of either; a path that line holds, or never held, has none, and
+    /// nor has any where git cannot tell.
+    #[test]
+    fn the_last_commit_that_held_a_path_is_the_one_before_its_file_left() {
+        // (the history, the path, the step that held it last)
+        let rows = [
+            (
+                "base f=a.b.c; base f=a.b.C; base f- g=a.b.C; base o=1",
+                "f",
+                Some("base f=a.b.C"),
+            ),
+            ("base f=a.b.c; base o=1; base f-", "f", Some("base o=1")),
+            (
+                "base f=a.b.c; item f- g=a.b.c; base o=1; merge",
+                "f",
+                Some("base o=1"),
+            ),
+            (
+                "base f=a.b.c; base f-; base f=a.b.C; base f- o=1",
+                "f",
+                Some("base f=a.b.C"),
+            ),
+            ("base f=a.b.c; base f-; base f=a.b.C", "f", None),
+            ("base f=a.b.c; base f- g=a.b.c", "g", None),
+            ("base f=a.b.c; base f- g=a.b.c", "h", None),
+            ("base f=a.b.c; item f- g=a.b.c", "f", None),
+        ];
+        for (history, path, held) in rows {
+            let (repo, ..) = item_history(&format!("{history}; item z=1"));
+            let p = repo.path().to_str().unwrap();
+            let held = held.map(|step| commit_by(p, step));
+            let in_tree = InTree { repo: p, tree: "" };
+            assert_eq!(InRepo(p).last_held("base", path), held, "{history}: {path}");
+            assert_eq!(in_tree.last_held("base", path), held, "{history}: {path}");
+            assert_eq!(InRepo(p).last_held("gone", path), None, "{history}: {path}");
+            assert_eq!(
+                InRepo("").last_held("base", path),
+                None,
+                "{history}: {path}"
+            );
+        }
+    }
+
+    /// What the reader's checkout holds is what its own worktree does, committed or not, and the repository's where
+    /// it names none; a directory is no file, and no repository holds any.
+    #[test]
+    fn what_is_here_is_what_the_readers_own_tree_holds() {
+        use crate::test_support::write_file;
+        let (repo, tree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_file(&repo.path().join("in/repo.txt"), b"a");
+        write_file(&tree.path().join("in/tree.txt"), b"a");
+        let (repo, tree) = (repo.path().to_str().unwrap(), tree.path().to_str().unwrap());
+        // (the repository, the worktree, whether each file is there)
+        let rows = [
+            (repo, tree, [false, true]),
+            (repo, "", [true, false]),
+            ("", "", [false, false]),
+        ];
+        for (repo, tree, held) in rows {
+            let line = InTree { repo, tree };
+            let paths = ["in/repo.txt", "in/tree.txt"];
+            assert_eq!(paths.map(|path| line.is_here(path)), held, "{repo} {tree}");
+            assert!(!line.is_here("in"), "{repo} {tree}");
+        }
+        assert!(InRepo(repo).is_here("in/repo.txt"));
+        assert!(!InRepo("").is_here("Cargo.toml"), "no repository");
+    }
+
     /// A file that was moved and edited is followed however many others that commit moved and edited, and
     /// whatever limit this clone's git is set to look for renames within.
     #[test]
@@ -15059,6 +15166,51 @@ mod tests {
             assert_eq!(InRepo(repo).moved(from, to), moved, "{from} to {to}");
             let in_tree = InTree { repo, tree: "" };
             assert_eq!(in_tree.moved(from, to), moved, "{from} to {to}, a writer's");
+        }
+    }
+
+    /// Where a commit left a line is the last commit both hold: itself where the line holds it, and the line's own
+    /// last where it holds that. Of a commit or a line the repository lacks, of two that share none, and with no
+    /// repository, it cannot be told.
+    #[test]
+    fn where_a_commit_left_a_line_is_the_last_both_hold() {
+        let repo = init_repo();
+        let at = repo.path().to_str().unwrap();
+        let commit = |name: &str| {
+            write_at(repo.path(), name, &told_again(name));
+            git_commit_all(at, name);
+            head_sha_of(at)
+        };
+        let first = commit("first");
+        let left = commit("left");
+        git(at, &["branch", "line"]).unwrap();
+        let beside = commit("beside");
+        let beyond = commit("beyond");
+        git(at, &["checkout", "-q", "line"]).unwrap();
+        let last = commit("last");
+        git(at, &["checkout", "-q", "--orphan", "apart"]).unwrap();
+        let apart = commit("apart");
+        // (the repository, the line, the commit, where that left it)
+        let rows = [
+            (at, "line", &*first, Some(&first)),
+            (at, "line", &last, Some(&last)),
+            (at, "line", &beside, Some(&left)),
+            (at, "line", &beyond, Some(&left)),
+            (at, &beside, &beyond, Some(&beside)),
+            (at, "line", &apart, None),
+            (at, "nowhere", &first, None),
+            (at, "line", "nowhere", None),
+            ("", "line", &first, None),
+        ];
+        for (repo, line, commit, met) in rows {
+            let case = format!("{commit} of {line} in {repo:?}");
+            assert_eq!(InRepo(repo).met(line, commit).as_ref(), met, "{case}");
+            let in_tree = InTree { repo, tree: "" };
+            assert_eq!(
+                in_tree.met(line, commit).as_ref(),
+                met,
+                "{case}, a writer's"
+            );
         }
     }
 

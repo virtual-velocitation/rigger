@@ -449,7 +449,8 @@ impl RunCtx<'_> {
     /// Assemble the prompt of a stage's spawn working in `dir`. Sections, in order: `lead`; the
     /// [`Self::spec_line`], naming the spec the run was started from; the unit's [`task_block`]
     /// (its name and verbatim acceptance criterion, for every non-producer stage that owns one -
-    /// implementers and the review tiers alike); the grounding context; the emit protocol; the
+    /// implementers and the review tiers alike); the grounding context, and after the full slice of it what
+    /// the owner says those files and their parts are for ([`Self::corrections_known`]); the emit protocol; the
     /// [`Self::question_ask`], how to raise a question about that spec; and,
     /// for the producer/planner only, the refine protocol carrying every criterion. A stage with
     /// no task block reads the spec line first, ahead of `lead`.
@@ -478,6 +479,11 @@ impl RunCtx<'_> {
         // two stitched sources onto the single unified traversal.
         let seed = self.grounded_seed(st);
         b.push_str(&self.graph_context(&seed, slice));
+        // What the owner says a part is for governs as his other decisions do, and it stands on the log and not in
+        // the graph: which of it exists for this run is read there. A writer is given it by `files_ask`.
+        if matches!(slice, GroundingSlice::Full) {
+            b.push_str(&self.corrections_known(dir, &seed)?);
+        }
         b.push_str(&emit_protocol());
         b.push_str(&self.question_ask());
         // A planner stage carries the refine protocol + the spec's acceptance criteria,
@@ -501,7 +507,7 @@ impl RunCtx<'_> {
 
     /// The task a RESUMED review tier is sent on a later round: the findings now recorded about
     /// the unit's files (this round's earlier tiers' among them, which the session has not
-    /// seen), the gate evidence of the commit this round judges in `dir` (the session saw only
+    /// seen), what the owner says of those files and their parts now ([`Self::corrections_known`]), the gate evidence of the commit this round judges in `dir` (the session saw only
     /// an earlier round's), the round's `packet`, its writer's newest account ([`review::account_block`](super::review::account_block))
     /// and the change ([`Self::review_packet`]), and the round's block - its delta and REQUIRED
     /// list. The session already holds the criterion, the grounding and its review protocol.
@@ -517,6 +523,7 @@ impl RunCtx<'_> {
         if let Some(g) = self.seeded_subgraph(&seed) {
             write_capped_findings(&mut b, &g, &seed);
         }
+        b.push_str(&self.corrections_known(dir, &seed)?);
         b.push_str(&self.review_gate_evidence(st, dir)?);
         b.push_str(packet);
         b.push_str(&round.block());

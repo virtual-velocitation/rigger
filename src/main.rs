@@ -8,11 +8,12 @@
 mod cli;
 
 use cli::{
-    check_point, cmd_canary, cmd_critique, cmd_dash, cmd_docs, cmd_emit, cmd_gate, cmd_graph,
-    cmd_grep_guard, cmd_ground, cmd_guard_write, cmd_hold, cmd_hook, cmd_init, cmd_instructions,
-    cmd_listen, cmd_mcp, cmd_owed, cmd_peers, cmd_playbooks, cmd_prime, cmd_progress, cmd_release,
-    cmd_replay, cmd_reset, cmd_result, cmd_resume_unit, cmd_run, cmd_say, cmd_setup, cmd_stats,
-    cmd_status, cmd_validate, cmd_version, cmd_watch, relaunch_a_dead_driver, CheckPoint, Site,
+    check_point, cmd_canary, cmd_correct, cmd_critique, cmd_dash, cmd_docs, cmd_emit, cmd_gate,
+    cmd_graph, cmd_grep_guard, cmd_ground, cmd_guard_write, cmd_hold, cmd_hook, cmd_init,
+    cmd_instructions, cmd_listen, cmd_mcp, cmd_owed, cmd_peers, cmd_playbooks, cmd_prime,
+    cmd_progress, cmd_release, cmd_replay, cmd_reset, cmd_result, cmd_resume_unit, cmd_run,
+    cmd_say, cmd_setup, cmd_stats, cmd_status, cmd_validate, cmd_version, cmd_watch,
+    relaunch_a_dead_driver, CheckPoint, Site,
 };
 
 // Spec 74, criterion 2: the SAME derivation seam `build.rs` embeds at compile time
@@ -65,6 +66,7 @@ const SUBCOMMANDS: &[&str] = &[
     "owed",
     "say",
     "listen",
+    "correct",
     "reset",
     "critique",
     "validate",
@@ -169,6 +171,7 @@ fn main() {
         "owed" => cmd_owed(),
         "say" => cmd_say(&args[2..]),
         "listen" => cmd_listen(&args[2..]),
+        "correct" => cmd_correct(&args[2..]),
         "reset" => cmd_reset(&args[2..]),
         "critique" => cmd_critique(&args[2..]),
         "validate" => cmd_validate(&args[2..]),
@@ -231,7 +234,8 @@ rigger graph --around <id>  print the context subgraph around a node\n  \
 rigger graph --show <entity> print an entity's definition site + line-numbered body\n                              \
 (the text half of lookup; resolves a full id, a bare name or a path);\n                              \
 of a file, also what it is for, who wrote that, who reviewed it\n                              \
-and how many changes reached the file since\n  \
+and how many changes reached the file since, the owner's\n                              \
+correction of that first where one stands\n  \
 rigger graph build          advance the project's code store to the head, from a\n                              \
 cold checkout or a live one (no run required)\n  \
 rigger graph communities    print the code store's coupling communities, read-only\n                              \
@@ -419,6 +423,18 @@ chose it. --json prints what came of any of these as an\n                       
 object. An agent of a run listens to nothing of its own\n            \
 [--stop <label>]          instead end what this clone chose by that very label,\n                              \
 and say what still covers it; refused for any other\n  \
+rigger correct <part> \"<words>\"\n                              \
+say what a part of the project is for, in the owner's\n                              \
+words: a file, the id of a group or a concept, or `.` for\n                              \
+the system, as `rigger graph --show` takes it. `--show`\n                              \
+then gives them as what it is for, with the account it\n                              \
+had beside them, until the part is corrected again, that\n                              \
+account is accepted or one written over them is on the\n                              \
+main line. Prints what `--show` then says.\n                              \
+The owner's own act: refused in a run\n            \
+--accept                  instead of the words: accept the account beside the\n                              \
+correction that stands, which ends that; refused where\n                              \
+none stands\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
 those of each clone's newest run. Sheds dead-run\n                              \

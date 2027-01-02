@@ -831,7 +831,8 @@ pub const CAUSE_REJECT: &str = "reject";
 /// too, as its mark says ([`MISSING`]).
 pub const CAUSE_UNANSWERED: &str = "unanswered";
 /// The field of a mark that says what a hand-back, or a lane nobody ruled on
-/// ([`STATUS_SPECULATION_UNJUDGED`]), lacked: its `files` are those left with no answer that fits.
+/// ([`STATUS_SPECULATION_UNJUDGED`]), lacked: its `files` are those left with no answer that fits, and its
+/// `refused`, where it has one, why the emit guard refused the account of a session that had not been told enough.
 pub const MISSING: &str = "missing";
 /// The `cause` of a `UnitFailed` whose attempt git refused a step of ([`Unit::refusal`]).
 pub const CAUSE_GIT_REFUSED: &str = "git-refused";

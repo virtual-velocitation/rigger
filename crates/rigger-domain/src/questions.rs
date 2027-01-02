@@ -78,9 +78,10 @@ use crate::prompt_surface::{
 };
 use crate::reply::unbroken;
 use crate::run::live::{run_of_each, said_run};
-use crate::run::stamp::{clone_of, owned, CloneId};
 #[cfg(any(feature = "store", not(feature = "core")))]
-use crate::run::stamp::{orchestrator_of, riggers_own};
+use crate::run::stamp::orchestrator_of;
+use crate::run::stamp::riggers_own;
+use crate::run::stamp::{clone_of, owned, CloneId};
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, is_builder, latest_results_lenient,
@@ -1879,14 +1880,12 @@ pub fn stamped_by(event: &Event) -> Option<&str> {
 
 /// Who recorded `event`: the agent its stamps name ([`stamped_by`]), else `by`, the name its body gives,
 /// else rigger where it is rigger's own ([`riggers_own`]).
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     stamped_by(event).or(by).or_else(|| riggers_own(event))
 }
 
 /// Whether whoever drives a run made `event` at a terminal, its operator or an orchestrator: its stamps
 /// name no agent and it is not rigger's own. The name its body gives says nothing of it.
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn is_the_operators(event: &Event) -> bool {
     recorded_by(event, None).is_none()
 }

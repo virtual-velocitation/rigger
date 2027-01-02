@@ -143,7 +143,8 @@ pub struct Server<'a> {
     /// Whether the clone at a path on a host is gone, wired via [`with_gone`](Server::with_gone).
     gone: fn(&str, &str) -> bool,
     /// What of every run's work is on the main line, by which `rigger_emit` and the `show` of
-    /// `rigger_graph` tell which account of a file stands and that show what reached the file since, and
+    /// `rigger_graph` tell which account of a file stands and that show what reached the file since and
+    /// `rigger_peers` which of the owner's corrections stand, and
     /// the caller's tree, whose files such a show
     /// answers of though the graph holds no node of one: both wired via
     /// [`with_main_line`](Server::with_main_line). With none wired git shows nothing and the tree holds
@@ -604,7 +605,7 @@ impl<'a> Server<'a> {
     /// blast-radius (§5.3) or to labels. When the caller passes a `files` array (the agent's
     /// blast-radius, labels, or both), only the records that meet one of them come back
     /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]); absent
-    /// or empty, every one does, an obligation or a
+    /// or empty, every one does, what the owner says a part of the project is for among them, an obligation or a
     /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
     /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
@@ -621,7 +622,7 @@ impl<'a> Server<'a> {
             .unwrap_or_default();
         let refused = |why| ToolError::new(INVALID_PARAMS, format!("rigger_peers: {why}"));
         let asked = About::asked(&files).map_err(refused)?;
-        let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone)
+        let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone, self.line)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
         Ok(peers_json(&peers, &asked, self.spawn.as_deref()))
     }
@@ -1080,7 +1081,8 @@ pub struct WhatFor<'v> {
 /// `rigger graph --show`; `None` where `asked` names neither a part of the project in `graph`, nor an account
 /// of one, nor a file. It names a file where the working tree at `tree` holds it, whatever the graph `located`
 /// by that name; and where that tree does not, as it does not a file another branch made or one deleted
-/// since, a path some record answers about, whether the graph located nothing or the node of that very path,
+/// since, a path some record answers about, if only the owner's correction of it (spec 249), whether the graph
+/// located nothing or the node of that very path,
 /// which each decision that names one leaves. `read` answers what is on record of what is asked for
 /// ([`parts::show`]), and is asked of nothing else.
 pub fn what_for<'v, E>(
@@ -1171,8 +1173,8 @@ pub struct Emitted {
 /// fails is told as that, never as a failed emit.
 ///
 /// `line` shows what of every run's work is on the main line, by which an account that answers about
-/// files or tells what parts of the project are for is recorded with which account of each existed, and
-/// `head` opens the code view of the emitter's tree, which the last of these alone reads, for the members
+/// files or tells what parts of the project are for is recorded with which account of each, or correction by the
+/// owner, existed, and `head` opens the code view of the emitter's tree, which the last of these alone reads, for the members
 /// each part has ([`check_emit`](rigger_graph::contextgraph::check_emit)).
 pub fn emit_event<'g, G: std::ops::Deref<Target = dyn RecordFold + 'g>>(
     store: &dyn EventStore,
@@ -1251,7 +1253,7 @@ fn append_emit(
     // The one emit guard every emit surface runs, on the event as built with its stamps and
     // BEFORE the append, so what it refuses lands nothing.
     rigger_graph::contextgraph::check_emit(store, stream, &mut event, line, head)
-        .map_err(|e| format!("rigger_emit: {e}"))?;
+        .map_err(|refusal| format!("rigger_emit: {}", refusal.why))?;
 
     let (at, position) = store
         .append(stream, ExpectedRevision::Any, std::slice::from_ref(&event))
