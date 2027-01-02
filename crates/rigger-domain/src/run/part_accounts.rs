@@ -27,6 +27,7 @@
 //! correction of that ([`was_corrected_by`]). What ended each of his corrections is told for a list
 //! of them all ([`endings`]), and what a run wrote over his words for its closing account ([`revised`]).
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -185,6 +186,30 @@ pub struct Renames {
     pub by: Option<String>,
     /// Each file's path before it, and after.
     pub files: Vec<(String, String)>,
+}
+
+/// What one step renamed: each file's path before it, and after.
+type Step<'s> = Vec<(&'s str, &'s str)>;
+
+/// The names the node `id` has had as `steps`, one after another, renamed its file, the first being `id`.
+fn names_by<'n>(id: &'n str, steps: &[Step]) -> Vec<Cow<'n, str>> {
+    let mut names = vec![Cow::Borrowed(id)];
+    for step in steps {
+        let last = names.last().map_or(id, |name| &**name);
+        let renamed = step.iter().find_map(|(was, now)| {
+            let rest = last.strip_prefix(was)?;
+            let is_of_it = rest.is_empty() || rest.starts_with([':', '#']);
+            is_of_it.then(|| format!("{now}{rest}"))
+        });
+        names.extend(renamed.map(Cow::Owned));
+    }
+    names
+}
+
+/// What `steps` to a writer's tree renamed, one after another.
+fn in_tree(steps: &[Renames]) -> Vec<Step<'_>> {
+    let steps = steps.iter().rev();
+    steps.map(|step| pairs(&step.files).collect()).collect()
 }
 
 /// The types of a run's records this reads beside its decisions.
@@ -630,16 +655,18 @@ impl Writer {
         self
     }
 
-    /// The path in its tree now of the file that the piece `unit` of its run left at `path` as it landed there; that
-    /// path where git does not tell.
-    fn now(&self, unit: &str, path: &str) -> String {
-        let since = self.landing_of(unit).unwrap_or_default();
-        let since = self.steps()[..since].iter().rev();
-        since.fold(path.to_string(), |name, step| {
-            let renamed = pairs(&step.files).find(|(was, _)| *was == name);
-            let now = renamed.map(|(_, now)| now.to_string());
-            now.unwrap_or(name)
-        })
+    /// The path in its tree, which `line` shows, of the file that the piece `unit` of its run left at `path` as it
+    /// landed there; none where that file is gone, though another has its path now; and `path` where what the piece
+    /// landed is not shown to be in that tree.
+    fn now(&self, line: &dyn MainLine, unit: &str, path: &str) -> Option<String> {
+        let Some(landed) = self.landing_of(unit) else {
+            return Some(path.to_string());
+        };
+        let now = names_by(path, &in_tree(&self.steps()[..landed]))
+            .pop()?
+            .into_owned();
+        let is_it = self.called(&self.names(&now), unit) == Some(path);
+        (is_it && line.is_here(&now)).then_some(now)
     }
 
     fn steps(&self) -> &[Renames] {
@@ -800,9 +827,9 @@ pub struct Revised {
 /// WHAT THE RUN WHOSE RECORDS ARE `run` WROTE OVER THE OWNER'S WORDS (spec 249), for its closing account to say: of
 /// each file and part he corrected, the account that now exists for the run where a piece of it landed that over
 /// his correction, directly or through another account of the run ([`landed_over`]), in the order those landed.
-/// Nothing of one he has corrected again since, or accepted the account beside. A part whose members moved on is
-/// told of too, since his correction ends by that account all the same. `line` shows the tree of who is told, and
-/// is asked only where there is such an account.
+/// Nothing of one he has corrected again since, or accepted the account beside, nor of a file that is gone. A part
+/// whose members moved on is told of too, since his correction ends by that account all the same. `line` shows the
+/// tree of who is told, and is asked only where there is such an account.
 pub fn revised(
     store: &dyn EventStore,
     stream: &str,
@@ -820,7 +847,7 @@ pub fn revised(
         let is_since = |one: &OnRecord| one.place > his.place;
         let (part, is_corrected_again) = match (&wrote, &his.correction.of) {
             (Corrected::File(Answer { path, .. }), _) => {
-                let path = writer.now(&unit, path);
+                let path = writer.now(line, &unit, path)?;
                 let names = writer.names(&path);
                 let of_it = Accounts::corrections_of(line, &decisions, Some(&writer), &names);
                 let is_again = |one: &OnRecord| is_since(one) && one.is_of(&writer, &names);

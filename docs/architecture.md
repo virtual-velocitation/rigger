@@ -632,7 +632,7 @@ What a run made of his words is told for its closing account (`part_accounts::re
 account that now exists for the run, where a piece of it landed that over the correction or over an account of
 the run that was. His words and its own are given with it, and a file under the path it has now. An account that
 only says that what he said still holds, or in part no longer does, replaced nothing and is not told of, nor is any
-once he has corrected the part again or accepted the account beside his words.
+once he has corrected the part again or accepted the account beside his words, nor one of a file the run deleted.
 
 **A writer owes an answer for each file its work changed.** The writer of a piece, of each lane and of the
 check-in owes one, with its account, for every file its branch leaves changed from where it began, whichever

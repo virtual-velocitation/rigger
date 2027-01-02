@@ -232,8 +232,8 @@ pub const FILES_ASK: &str = "\n\nThe account's `files` has one answer for each f
 pub const FILES_KNOWN: &str = "\n\nWhat is on record of the files this work starts from:\n{files}";
 
 /// CONTRACT: what a writer may say of a group of the code, a concept or the system (spec 221), after
-/// [`FILES_ASK`]: when, its shape, that it names the owner's correction as an answer does, and that no hand-back
-/// is refused for want of one.
+/// [`FILES_ASK`]: when, its shape, that it names the owner's correction as an answer does and the piece's account
+/// says so, and that no hand-back is refused for want of one.
 pub const PARTS_ASK: &str = "\n\nWhere your work changes what a whole part of the project is for, the \
      account says that too, under `parts` beside `files`, one entry for each such part:\n\
      \"parts\":[{\"of\":\"group\",\"member\":\"<one file, definition or document in it>\",\"account\":\"<what it is \
@@ -244,8 +244,8 @@ pub const PARTS_ASK: &str = "\n\nWhere your work changes what a whole part of th
      document or a definition in the one you mean. The part is taken as your tree has it by then, so a \
      file or a definition your work added may be named too, though `--show` names no part of it before it \
      lands. Where the owner corrected what the part is for, the entry carries his `correction` as an answer about \
-     a file does. Write one only where what the part is for has \
-     changed or nobody has said it and your work made it so. Work handed over without one is taken, and \
+     a file does, and your account of your work says that it revises the owner's words. Write one only \
+     where what the part is for has changed or nobody has said it and your work made it so. Work handed over without one is taken, and \
      your reviewers look for one that is owed.";
 
 /// FRAMING: what a writer is given, after [`FILES_KNOWN`], of the groups and the concepts the files it was

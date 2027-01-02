@@ -26,8 +26,9 @@ use serde_json::Value;
 
 use super::count::FileLine;
 use super::{
-    after, ask_after, corrections, ended_by, existing, pairs, renamed_by, renamed_to, which_stands,
-    Accounts, After, Ending, FileAccount, MainLine, OnLine, OnRecord, Place, Renames, Run, Said,
+    after, ask_after, corrections, ended_by, existing, in_tree, names_by, pairs, renamed_by,
+    renamed_to, which_stands, Accounts, After, Ending, FileAccount, MainLine, OnLine, OnRecord,
+    Place, Run, Said, Step,
 };
 use super::{is_a_main_line, Standing, StandingCorrection, Touched, Writer};
 use crate::code_facts::Half;
@@ -326,24 +327,6 @@ fn file_in(id: &str) -> Option<&str> {
     file_named(referenced_id(id))
 }
 
-/// What one step renamed: each file's path before it, and after.
-type Step<'s> = Vec<(&'s str, &'s str)>;
-
-/// The names the node `id` has had as `steps`, one after another, renamed its file, the first being `id`.
-fn names_by<'n>(id: &'n str, steps: &[Step]) -> Vec<Cow<'n, str>> {
-    let mut names = vec![Cow::Borrowed(id)];
-    for step in steps {
-        let last = names.last().map_or(id, |name| &**name);
-        let renamed = step.iter().find_map(|(was, now)| {
-            let rest = last.strip_prefix(was)?;
-            let is_of_it = rest.is_empty() || rest.starts_with([':', '#']);
-            is_of_it.then(|| format!("{now}{rest}"))
-        });
-        names.extend(renamed.map(Cow::Owned));
-    }
-    names
-}
-
 /// Whether `some` of `all` are mostly those: at least four fifths.
 fn are_mostly(some: usize, all: usize) -> bool {
     some * 5 >= all * 4
@@ -452,12 +435,6 @@ impl Share {
         ];
         fill(PART_MEMBERS, &slots)
     }
-}
-
-/// What `steps` to a writer's tree renamed, one after another.
-fn in_tree(steps: &[Renames]) -> Vec<Step<'_>> {
-    let steps = steps.iter().rev();
-    steps.map(|step| pairs(&step.files).collect()).collect()
 }
 
 /// What a reader asks for.
@@ -1298,7 +1275,7 @@ mod tests {
     use super::super::tests::{
         began, ended_each, landing, log, of, over, over_through, owned, telling, tells,
     };
-    use super::super::{revised, Revised, LIFE_TYPES};
+    use super::super::{revised, Renames, Revised, LIFE_TYPES};
     use super::*;
     use crate::code_facts::{FileFacts, Stamp};
     use crate::code_view::{Compared, DefRef, FactsView, FileRef, MentionRef};
