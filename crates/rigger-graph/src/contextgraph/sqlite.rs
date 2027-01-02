@@ -866,23 +866,16 @@ fn migrate_indexes(conn: &Connection) -> Result<(), Error> {
     .map_err(be)
 }
 
-/// Whether `table` (a trusted schema-literal name, never caller input) has a column named
-/// `col`, via `PRAGMA table_info` - so [`migrate_project_scope`] fires exactly once and leaves
-/// a fresh or already-migrated db untouched. A table the file does not hold has no column:
-/// `PRAGMA table_info` answers it with no row, so [`Projector::migrate_project`] skips a table
-/// absent and one without its `project` column through this one check.
-fn column_exists(conn: &Connection, table: &str, col: &str) -> Result<bool, Error> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(be)?;
-    let mut rows = stmt.query([]).map_err(be)?;
-    while let Some(row) = rows.next().map_err(be)? {
-        let name: String = row.get(1).map_err(be)?;
-        if name == col {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// Whether the file behind `conn` holds a table named `table` with a column named `column`. A table
+/// the file does not hold has no column, so [`Projector::migrate_project`] skips a table absent and
+/// one without its `project` column through this one check.
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, Error> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |r| r.get(0),
+    )
+    .map_err(be)
 }
 
 fn be<E: std::fmt::Display>(e: E) -> Error {

@@ -11,8 +11,8 @@ use super::log_position::{
     set_cursor, RebuildCursor, CAUGHT_UP, FOLD_BATCH,
 };
 use super::{
-    be, failed_at, fold_rule, in_transaction, owed_by_file, prune_in, remove_if_present, schema,
-    FrameError, Projector, PruneStats, PROJECTION_VERSION,
+    be, column_exists, failed_at, fold_rule, in_transaction, owed_by_file, prune_in,
+    remove_if_present, schema, FrameError, Projector, PruneStats, PROJECTION_VERSION,
 };
 use crate::contextgraph::{Error, KIND_DECISION, KIND_FINDING, KIND_LESSON};
 use crate::eventstore::{from_nanos, Event, EventStore, Position, Revision};
@@ -483,7 +483,7 @@ fn shadow_stands(path: &str) -> bool {
 /// another log or beside none ([`log_switched`], spec 124, A LOG SWITCHED UNDER A STANDING GRAPH)
 /// is not.
 fn shadow_resumable(shadow: &Connection, store: &str) -> Result<bool, Error> {
-    Ok(has_column(shadow, "rebuild_run_closure", "meta")?
+    Ok(column_exists(shadow, "rebuild_run_closure", "meta")?
         && fold_rule(shadow)? == PROJECTION_VERSION
         && caught_up_beside(shadow)?
             .is_none_or(|(_, recorded)| !log_switched(recorded.as_deref(), store)))
@@ -864,16 +864,6 @@ fn fold_source(
 /// [`FOLD_BATCH`], each a slice of `events`, never empty.
 fn fold_transactions(events: &[Event]) -> impl Iterator<Item = &[Event]> {
     events.chunks(FOLD_BATCH)
-}
-
-/// Whether the file behind `conn` holds a table named `table` with a column named `column`.
-fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Error> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
-        [table, column],
-        |r| r.get(0),
-    )
-    .map_err(be)
 }
 
 #[cfg(test)]
