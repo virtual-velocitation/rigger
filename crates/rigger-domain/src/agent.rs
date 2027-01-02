@@ -11,9 +11,7 @@ use serde_json::Value;
 use crate::config::{AgentDef, Workflow};
 use crate::spawn::SpawnRequest;
 
-/// The event a planning stage's agent emits to add a unit to the run DAG at
-/// runtime (the living-DAG / spawnUnit mechanic).
-pub const TYPE_UNIT_PROPOSED: &str = "UnitProposed";
+pub use crate::ledger::TYPE_UNIT_PROPOSED;
 
 /// The name rigger's MCP server is registered under, so its tools are `mcp__rigger__*`.
 pub const MCP_SERVER_NAME: &str = "rigger";

@@ -65,7 +65,7 @@ const MAX_RETRIES: u32 = 3;
 
 /// The text a run records of a workflow of `stages`, each its name and the stages it needs, the one
 /// named `plan` making the plan and the one named `implement` fanning out.
-fn recorded(stages: &[(&str, &[&str])]) -> String {
+pub fn recorded(stages: &[(&str, &[&str])]) -> String {
     let stage = |(name, needs): &(&str, &[&str])| RecordedStage {
         name: name.to_string(),
         stage: Stage {

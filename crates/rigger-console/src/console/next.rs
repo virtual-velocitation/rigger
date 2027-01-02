@@ -1,11 +1,12 @@
 //! What is next in a run (spec 323): its state where one holds, a line for each unit that has one, in
 //! the Theater's order, then one for the run, and which of them is at hand. The console's rail and a
-//! run's brief draw this one answer. `core`, like the module above it.
+//! run's brief draw this one answer, and the Plan says by it what is next of a piece that has not
+//! started. `core`, like the module above it.
 
 use serde::Serialize;
 use serde_json::Value;
 
-use super::theater::{has_none_to_come, placed, DeclaredStage, Piece};
+use super::theater::{has_none_to_come, in_force, placed, DeclaredStage, InWorkflow, Piece};
 use super::RunRead;
 use crate::blocker;
 use crate::eventstore::Event;
@@ -113,9 +114,11 @@ pub fn next(
     progress_events: &[Event],
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
-) -> Result<Next, serde_json::Error> {
+) -> Result<InWorkflow<Next>, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
-    of(&read, &units_of(&read, declared), progress_events)
+    let (stages, workflow) = in_force(&read, declared);
+    let answer = of(&read, &units_of(&read, stages), progress_events)?;
+    Ok(InWorkflow { workflow, answer })
 }
 
 /// Each unit of the run `read` with its place in it, in the order the Theater draws them in the stages
@@ -143,16 +146,20 @@ pub(super) fn units_of(read: &RunRead, declared: Vec<DeclaredStage>) -> Vec<(Pla
         .collect()
 }
 
+/// Whether the plan of `run` is made: each unit that plans landed.
+pub(super) fn is_planned(run: &RunState) -> bool {
+    run.planning.iter().all(|unit| run.landed(unit))
+}
+
 /// How many pieces of `units`, those of `run` ([`units_of`]), landed: none while the plan is being made
 /// or holds none.
 pub(super) fn tally(run: &RunState, units: &[(Place, Piece)]) -> Option<Tally> {
-    let is_planned = run.planning.iter().all(|unit| run.landed(unit));
     let pieces = units.iter().filter(|(place, _)| *place == Place::Piece);
     let landed = (pieces.clone())
         .filter(|(_, unit)| run.landed(&unit.id))
         .count();
     let planned = pieces.count();
-    (is_planned && planned > 0).then_some(Tally { landed, planned })
+    (is_planned(run) && planned > 0).then_some(Tally { landed, planned })
 }
 
 /// What is next in the run `read`, whose units are `units` ([`units_of`]) and whose launch records are
@@ -409,25 +416,25 @@ fn answers(event: &Event, unit: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::theater::tests::stage;
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::ledger::{
         STATUS_ANSWERED, STATUS_FIRST_CHECKS_START, TYPE_DAG_RECORDED, TYPE_MANUAL_REVIEW,
-        TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-        TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+        TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
+        TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
     use crate::run::{RunHeld, RunReleased};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
-        a_harm, a_question, answering, claiming, ended_unmerged, ev_value, of_unit, raising,
-        requested_spawn, run_started, unit_status, verdict_at_the_end,
+        a_harm, a_question, answering, claiming, ended_unmerged, ev_value, failed, of_unit,
+        raising, requested_spawn, run_started, unit_status, verdict_at_the_end,
     };
     use serde_json::json;
 
     /// A workflow as this project declares its own, the last stage first by name.
-    fn workflow() -> Vec<DeclaredStage> {
+    pub(in crate::console) fn workflow() -> Vec<DeclaredStage> {
         vec![
             stage("checkin", &["implement"], false),
             stage("critique", &["plan"], false),
@@ -436,29 +443,20 @@ mod tests {
         ]
     }
 
-    fn started(unit: &str) -> Event {
+    pub(in crate::console) fn started(unit: &str) -> Event {
         of_unit(TYPE_UNIT_STARTED, unit)
     }
 
-    fn landed(unit: &str) -> Event {
+    pub(in crate::console) fn landed(unit: &str) -> Event {
         of_unit(TYPE_UNIT_INTEGRATED, unit)
     }
 
-    fn escalated(unit: &str) -> Event {
+    pub(in crate::console) fn escalated(unit: &str) -> Event {
         of_unit(TYPE_UNIT_ESCALATED, unit)
     }
 
-    fn paused(unit: &str) -> Event {
+    pub(in crate::console) fn paused(unit: &str) -> Event {
         of_unit(TYPE_MANUAL_REVIEW, unit)
-    }
-
-    /// The failure that ends the attempt of `unit` numbered `attempt` from 0, the second its last.
-    fn failed(unit: &str, attempt: u32) -> Event {
-        let failed = json!({
-            "id": unit, "attempts": attempt + 1, "attempt": attempt, "cause": "reject",
-            "max_retries": 2,
-        });
-        ev_value(TYPE_UNIT_FAILED, failed)
     }
 
     fn resumed(unit: &str) -> Event {
@@ -472,11 +470,11 @@ mod tests {
         ev_value(TYPE_UNIT_STATUS, mark)
     }
 
-    fn asked(id: &str) -> Event {
+    pub(in crate::console) fn asked(id: &str) -> Event {
         requested_spawn(id)
     }
 
-    fn answered(id: &str) -> Event {
+    pub(in crate::console) fn answered(id: &str) -> Event {
         SpawnResult::ok(id, "done").to_event().unwrap()
     }
 
@@ -488,13 +486,13 @@ mod tests {
         held.to_event().unwrap()
     }
 
-    fn defect() -> Event {
+    pub(in crate::console) fn defect() -> Event {
         ev_value(TYPE_SPEC_DEFECT, json!({"reason": "no stage covers it"}))
     }
 
     /// The plan of the pieces `a`, `b` and `c`, the last of which needs the other two, with the gates
     /// `e2e` and `lint` at the run's end.
-    fn plan() -> Event {
+    pub(in crate::console) fn plan() -> Event {
         let plan = json!({
             "units": ["a", "b", "c", "checkin", "critique", "plan"],
             "planning": ["critique", "plan"],
@@ -508,7 +506,7 @@ mod tests {
     }
 
     /// [`plan`] made again with no piece `a`.
-    fn plan_without_a() -> Event {
+    pub(in crate::console) fn plan_without_a() -> Event {
         let plan = json!({
             "units": ["b", "c", "checkin", "critique", "plan"],
             "planning": ["critique", "plan"],
@@ -526,7 +524,7 @@ mod tests {
     }
 
     /// [`run`], its plan made and approved.
-    fn planned(rest: Vec<Event>) -> Vec<Event> {
+    pub(in crate::console) fn planned(rest: Vec<Event>) -> Vec<Event> {
         run([vec![landed("plan"), landed("critique")], rest].concat())
     }
 
@@ -563,7 +561,7 @@ mod tests {
         Entry::GoesBack { unit, attempt }
     }
 
-    fn waits(unit: &str, needs: &[&str]) -> Entry {
+    pub(in crate::console) fn waits(unit: &str, needs: &[&str]) -> Entry {
         let (unit, needs) = (unit.to_string(), names(needs));
         Entry::Waits { unit, needs }
     }
@@ -573,7 +571,7 @@ mod tests {
         Entry::MergeNext { unit, attempt }
     }
 
-    fn ready(unit: &str) -> Entry {
+    pub(in crate::console) fn ready(unit: &str) -> Entry {
         let unit = unit.to_string();
         Entry::ReadyToBuild { unit }
     }
@@ -604,7 +602,7 @@ mod tests {
     fn assert_next(declared: &[DeclaredStage], rows: Vec<(&str, Vec<Event>, Next)>) {
         for (case, read, want) in rows {
             let answer = next(&read, &[], 0, declared.to_vec()).expect("the records fold");
-            assert_eq!(answer, want, "{case}");
+            assert_eq!(answer.answer, want, "{case}");
         }
     }
 

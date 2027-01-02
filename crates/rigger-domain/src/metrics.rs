@@ -1310,21 +1310,22 @@ pub fn project(events: &[Event]) -> Metrics {
     metrics
 }
 
-/// The minimal `GateVerdict` view this fold needs. The canonical payload struct in
-/// [`crate::contextgraph`] is private, so the three load-bearing fields are decoded
+/// The minimal `GateVerdict` view this fold and the console's table of gates need. The canonical payload
+/// struct in [`crate::contextgraph`] is private, so the three load-bearing fields are decoded
 /// locally; the event-*type* constant is still single-sourced from there.
 #[derive(Deserialize)]
-struct GateVerdictView {
-    gate: String,
+pub struct GateVerdictView {
+    pub gate: String,
+    /// Whether the gate passed, a flaky pass included.
     #[serde(default)]
-    pass: bool,
+    pub pass: bool,
     #[serde(flatten)]
-    row: GateRow,
+    pub row: GateRow,
 }
 
 /// What of a `GateVerdict`'s body says whether the row records a run of its gate.
 #[derive(Deserialize)]
-pub(crate) struct GateRow {
+pub struct GateRow {
     /// The file a row of an older log keeps of a landing, which is no gate run.
     #[serde(default)]
     artifact: String,
@@ -1335,7 +1336,8 @@ pub(crate) struct GateRow {
 }
 
 impl GateRow {
-    pub(crate) fn records_a_run(&self) -> bool {
+    /// Whether the row records a run of its gate, and not that it was skipped or a file of a landing.
+    pub fn records_a_run(&self) -> bool {
         !self.skipped && self.artifact.is_empty()
     }
 }

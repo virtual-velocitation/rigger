@@ -28,10 +28,12 @@ use std::path::Path;
 use rigger_console::console;
 use rigger_console::console::figures::{figures, META_DECISION};
 use rigger_console::console::next::next;
-use rigger_console::console::theater::{theater, DeclaredStage};
+use rigger_console::console::plan::plan;
+use rigger_console::console::theater::{theater, DeclaredStage, META_STAGES};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::ledger::META_CONTRADICTION;
 use rigger_domain::progress::{SpawnLaunched, TYPE_SPAWN_LAUNCHED};
 use rigger_domain::questions::META_TO_THE_OWNER;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
@@ -72,7 +74,7 @@ struct ConsoleSession {
     /// it too.
     asked_before: Vec<Event>,
     /// The launch records of the current run in the order of their own store, whose positions are apart
-    /// from those of `events` (spec 324). What is next and the figures alone read them
+    /// from those of `events` (spec 324). What is next, the figures and the Plan alone read them
     /// ([`ConsoleSession::launches_at`]).
     launches: Vec<Event>,
     /// Why the session does not hold the run it was last given: none was yet, or the last
@@ -179,11 +181,14 @@ thread_local! {
 /// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
 /// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
 /// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312) and
-/// `accounts::is_done_unmerged` the attempt a piece ended unmerged at (spec 323), and
+/// `accounts::is_done_unmerged` the attempt a piece ended unmerged at (spec 323), and which every other
+/// gate verdict is sent with too (spec 326), `stages`, the dash's mark of the stages a pin of the run's
+/// definition put in force (spec 326), and
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
 /// `to_the_owner`, by which it says whose a question is (spec 241), `base`, the one a run's start
 /// recorded, and `decision`, the dash's mark of a decision of its run, both of which `figures` answers (spec
-/// 325), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
+/// 325), `contradiction`, what a later review took a landing back for, by which `plan` counts that failure
+/// among its piece's rejects (spec 326), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which are unset
@@ -223,8 +228,8 @@ struct WireEvent {
     clone: Option<String>,
     #[serde(default)]
     host: Option<String>,
-    // The key an end-of-run gate's verdict, or the attempt a piece ended unmerged at, is known by,
-    // absent on every other record.
+    // The key a gate's verdict, or the attempt a piece ended unmerged at, is known by, absent on
+    // every other record.
     #[serde(default)]
     replay_key: Option<String>,
     // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
@@ -236,9 +241,16 @@ struct WireEvent {
     // The record's `META_BASE` stamp, on a run's start alone, absent where that recorded none.
     #[serde(default)]
     base: Option<String>,
+    // The record's `META_CONTRADICTION` stamp, on the failure that took a landing back.
+    #[serde(default)]
+    contradiction: Option<String>,
     // The id of a decision, on the records the dash marks as one ([`META_DECISION`]).
     #[serde(default)]
     decision: Option<String>,
+    // The stages in force from a pin of the run's definition, as text, on those records alone
+    // ([`META_STAGES`]).
+    #[serde(default)]
+    stages: Option<String>,
 }
 
 impl WireEvent {
@@ -263,7 +275,9 @@ impl WireEvent {
             (META_ACTOR, self.actor),
             (META_TO_THE_OWNER, self.to_the_owner),
             (META_BASE, self.base),
+            (META_CONTRADICTION, self.contradiction),
             (META_DECISION, self.decision),
+            (META_STAGES, self.stages),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
@@ -509,8 +523,8 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
 /// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
 /// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
 /// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
-/// `console::fold` computes. `theater`, `next` and `figures` are no facets of that fold: each is read at the
-/// position its input names ([`op_of_the_run`]). Every other name (`plan`/`brief`/`health`) is a
+/// `console::fold` computes. `theater`, `next`, `figures` and `plan` are no facets of that fold: each is read
+/// at the position its input names ([`op_of_the_run`]). Every other name (`brief`/`health`) is a
 /// documented `{"error": ...}` reply, never a stall or a stub return shaped like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let v: ViewInput = match serde_json::from_slice(input) {
@@ -529,6 +543,7 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "figures" => op_of_the_run(session, input, |read, launches, max_retries, _| {
             figures(read, launches, max_retries)
         }),
+        "plan" => op_of_the_run(session, input, plan),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
 }
@@ -557,9 +572,10 @@ enum OfTheRunReply<T> {
 /// ([`ConsoleSession::launches_at`]), the configured remediation bound and the stages.
 type OfTheRun<T> = fn(&[Event], &[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
 
-/// `view("theater")` (spec 302), `view("next")` (spec 323) and `view("figures")` (spec 325), which no stage
-/// changes: what `read` answers of the run at the position asked of in the stages asked with, or an error
-/// saying why the session holds none to read.
+/// `view("theater")` (spec 302), `view("next")` (spec 323), `view("plan")` (spec 326) and `view("figures")`
+/// (spec 325), which no stage changes: what `read` answers of the run at the position asked of, handed the
+/// stages asked with, in which it reads a run that has none on record, or an error saying why the session
+/// holds none to read.
 fn op_of_the_run<T: serde::Serialize>(
     session: &ConsoleSession,
     input: &[u8],
@@ -1332,8 +1348,8 @@ mod dispatch_tests {
     #[test]
     fn view_of_an_unbuilt_view_model_answers_with_an_error_reply() {
         let mut s = ConsoleSession::new();
-        let v = call(&mut s, "view", r#"{"name":"plan"}"#);
-        let why = "view: \"plan\" is not yet available";
+        let v = call(&mut s, "view", r#"{"name":"health"}"#);
+        let why = "view: \"health\" is not yet available";
         assert_eq!(v, serde_json::json!({ "error": why }));
     }
 
@@ -1351,6 +1367,16 @@ mod dispatch_tests {
     fn view_at(s: &mut ConsoleSession, name: &str, position: u64) -> serde_json::Value {
         let stages = r#"[{"name":"implement","needs":["plan"],"fans_out":true},
             {"name":"plan","needs":[],"fans_out":false}]"#;
+        view_passed(s, name, position, stages)
+    }
+
+    /// The view `name` of `s` at `position`, passed the stages `stages`.
+    fn view_passed(
+        s: &mut ConsoleSession,
+        name: &str,
+        position: u64,
+        stages: &str,
+    ) -> serde_json::Value {
         let input = format!(r#"{{"name":"{name}","position":{position},"stages":{stages}}}"#);
         call(s, "view", &input)
     }
@@ -1375,9 +1401,9 @@ mod dispatch_tests {
                 let piece = |stands: serde_json::Value| serde_json::json!({"id": id, "state": stands[0], "attempt": stands[1]});
                 stands.map(piece).into_iter().collect()
             };
-            serde_json::json!({"run": "started", "unplaced": [], "stages": [
-                {"name": "plan", "needs": [], "fans_out": false, "pieces": pieces("plan", plan)},
-                {"name": "implement", "needs": ["plan"], "fans_out": true, "pieces": pieces("u", u)},
+            serde_json::json!({"run": "started", "workflow": "not-recorded", "unplaced": [], "stages": [
+                {"name": "plan", "needs": [], "fans_out": false, "gates": [], "pieces": pieces("plan", plan)},
+                {"name": "implement", "needs": ["plan"], "fans_out": true, "gates": [], "pieces": pieces("u", u)},
             ]})
         };
         // (the position, what is drawn there)
@@ -1419,9 +1445,9 @@ mod dispatch_tests {
         }
     }
 
-    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with: before
-    /// the run set out it says so, and a record pushed or a scrub made since changes nothing of an
-    /// earlier moment.
+    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with, none
+    /// being on record: before the run set out it says so, and a record pushed or a scrub made since changes
+    /// nothing of an earlier moment.
     #[test]
     fn what_is_next_is_answered_at_the_position_it_is_asked_at() {
         let mut s = ConsoleSession::new();
@@ -1429,8 +1455,8 @@ mod dispatch_tests {
         let not_started = serde_json::json!({"run": "not-started"});
         let started =
             |states: serde_json::Value, entries: serde_json::Value, at_hand: Option<u32>| {
-                serde_json::json!({"run": "started", "states": states, "entries": entries,
-                "at_hand": at_hand, "standing": []})
+                serde_json::json!({"run": "started", "workflow": "not-recorded", "states": states,
+                "entries": entries, "at_hand": at_hand, "standing": []})
             };
         let nothing_yet = started(serde_json::json!([]), serde_json::json!([]), None);
         let ready = |unit: &str| {
@@ -1456,6 +1482,163 @@ mod dispatch_tests {
             None,
         );
         assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
+    }
+
+    /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with,
+    /// none being on record: before the run set out it says so, then that no plan is recorded, then the
+    /// pieces of the plan that stands by then, each as it stood, with their longest chain still to land,
+    /// still being made until its planning landed, when what is next of one that has not started is said
+    /// too; and a scrub made or a record pushed since changes nothing of an earlier moment.
+    #[test]
+    fn the_plan_is_answered_at_the_position_it_is_asked_at() {
+        use serde_json::json;
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        type Json = serde_json::Value;
+        let started = |is_recorded: bool, is_being_made: bool, pieces: Json, chain: Json| {
+            let of_pieces = pieces.as_array().unwrap().iter();
+            let rows: Vec<_> = of_pieces
+                .map(|piece| json!({"piece": piece["id"], "cells": []}))
+                .collect();
+            json!({"run": "started", "workflow": "not-recorded", "is_recorded": is_recorded,
+                "is_being_made": is_being_made, "pieces": pieces, "chain": chain,
+                "gates": {"columns": [], "rows": rows}})
+        };
+        let u = |state: &str| {
+            json!({"id": "u", "needs": [], "column": 0, "row": 0, "state": state, "tag": state,
+                "before_start": null, "rejects": 0, "commit": null})
+        };
+        let not_started = json!({"run": "not-started"});
+        let unplanned = started(false, false, json!([]), Json::Null);
+        let of = |id| json!({"is": "of", "pieces": [id]});
+        let first = started(true, true, json!([u("not started")]), of("u"));
+        let all_landed = json!({"is": "all-landed"});
+        let u_landed = started(true, true, json!([u("integrated")]), all_landed);
+        let replanned = r#"{"type":"DagRecorded","position":100,
+            "data":{"units":["plan","u","v"],"planning":["plan"],"needs":{"v":["u"],"u":["plan"]}}}"#;
+        for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", replanned)] {
+            call(&mut s, op, input);
+            for (position, want) in [
+                (4, &not_started),
+                (5, &unplanned),
+                (6, &first),
+                (99, &u_landed),
+            ] {
+                let answer = view_at(&mut s, "plan", position);
+                assert_eq!(&answer, want, "{position}, after {op}");
+            }
+        }
+        let v = |before_start: serde_json::Value| {
+            json!({"id": "v", "needs": ["u"], "column": 1, "row": 0, "state": "not started",
+                "tag": "not started", "before_start": before_start, "rejects": 0, "commit": null})
+        };
+        let landed = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":101}"#;
+        call(&mut s, "fold_push", landed);
+        let ready = json!({"kind": "ready-to-build", "unit": "v"});
+        for (position, is_being_made, next_of_v) in [(100, true, json!(null)), (101, false, ready)]
+        {
+            let pieces = json!([u("integrated"), v(next_of_v)]);
+            let want = started(true, is_being_made, pieces, of("v"));
+            assert_eq!(view_at(&mut s, "plan", position), want, "{position}");
+        }
+    }
+
+    /// A wire event's `contradiction`, the stamp of the failure that took a landing back, reaches the event
+    /// the core folds (spec 326): that failure counts among the rejects of its piece in the Plan, and the
+    /// same one without the stamp, which no review on record made, does not.
+    #[test]
+    fn a_landing_a_review_took_back_counts_as_a_reject_in_the_plan() {
+        for (stamp, rejects) in [(r#","contradiction":"the list is empty""#, 1), ("", 0)] {
+            let mut s = ConsoleSession::new();
+            call(&mut s, "fold_reset", A_RUN);
+            let taken_back = format!(
+                r#"{{"type":"UnitFailed","position":10{stamp},
+                    "data":{{"id":"u","attempts":1,"attempt":0,"cause":"reject","max_retries":3}}}}"#
+            );
+            call(&mut s, "fold_push", &taken_back);
+            let u = view_at(&mut s, "plan", 10)["pieces"][0].clone();
+            let stands = serde_json::json!([u["tag"], u["rejects"]]);
+            let want = serde_json::json!(["reject-recurrence", rejects]);
+            assert_eq!(stands, want, "{stamp:?}: {u}");
+        }
+    }
+
+    /// EVERY VIEW READS THE RUN IN ONE WORKFLOW (spec 326): where the run recorded one whose closing stage
+    /// has another name than that of the stages passed, the Theater, what is next and the Plan each tell
+    /// that stage apart from the pieces; and from a pin on that holds none, each reads the stages passed, by
+    /// which it is one of the pieces. Each says which of the two it read.
+    #[test]
+    fn the_three_views_agree_on_what_is_a_piece() {
+        use serde_json::json;
+        let stages = |closing: &str| {
+            json!([
+                {"name": closing, "needs": ["implement"], "fans_out": false, "gates": []},
+                {"name": "implement", "needs": ["plan"], "fans_out": true, "gates": []},
+                {"name": "plan", "needs": [], "fans_out": false, "gates": []},
+            ])
+            .to_string()
+        };
+        let mut start = sent(1, 1, "RunStarted", json!({"run": "r1"}));
+        start["stages"] = json!(stages("wrap-up"));
+        let planned = json!({"units": ["plan", "u", "wrap-up"], "planning": ["plan"],
+            "needs": {"u": ["plan"], "wrap-up": ["u"]}});
+        let mut holds_none = sent(4, 4, "DecisionMade", json!({"id": "d-1"}));
+        holds_none["stages"] = json!("null");
+        let events = json!([
+            start,
+            sent(2, 2, "DagRecorded", planned),
+            sent(3, 3, "UnitIntegrated", json!({"id": "plan"})),
+            holds_none,
+        ]);
+        let mut s = ConsoleSession::new();
+        let loaded = call(&mut s, "fold_reset", &json!({"events": events}).to_string());
+        assert_eq!(loaded.get("error"), None);
+
+        let ids = |pieces: &serde_json::Value| -> Vec<serde_json::Value> {
+            let pieces = pieces.as_array().expect("a list of pieces").iter();
+            pieces.map(|piece| piece["id"].clone()).collect()
+        };
+        let u_is_ready = json!({"kind": "ready-to-build", "unit": "u"});
+        // (the position, which workflow, the Theater's stages with their pieces, what is next, the Plan's pieces)
+        let rows = [
+            (
+                3,
+                "recorded",
+                json!([
+                    ["plan", ["plan"]],
+                    ["implement", ["u"]],
+                    ["wrap-up", ["wrap-up"]]
+                ]),
+                json!([u_is_ready, {"kind": "once-every-piece-lands", "unit": "wrap-up",
+                    "pieces": {"landed": 0, "planned": 1}}]),
+                json!(["u"]),
+            ),
+            (
+                4,
+                "not-recorded",
+                json!([
+                    ["plan", ["plan"]],
+                    ["implement", ["u", "wrap-up"]],
+                    ["checkin", []]
+                ]),
+                json!([u_is_ready, {"kind": "waits", "unit": "wrap-up", "needs": ["u"]}]),
+                json!(["u", "wrap-up"]),
+            ),
+        ];
+        for (position, workflow, in_stages, entries, pieces) in rows {
+            let [theater, next, plan] = ["theater", "next", "plan"]
+                .map(|name| view_passed(&mut s, name, position, &stages("checkin")));
+            for view in [&theater, &next, &plan] {
+                assert_eq!(view["workflow"], workflow, "{position}: {view}");
+            }
+            let drawn: Vec<serde_json::Value> = (theater["stages"].as_array().unwrap().iter())
+                .map(|stage| json!([stage["name"], ids(&stage["pieces"])]))
+                .collect();
+            assert_eq!(json!(drawn), in_stages, "{position}: the Theater");
+            assert_eq!(theater["unplaced"], json!([]), "{position}: the Theater");
+            assert_eq!(next["entries"], entries, "{position}: what is next");
+            assert_eq!(json!(ids(&plan["pieces"])), pieces, "{position}: the Plan");
+        }
     }
 
     /// THE FIGURES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 325), with the base the run's start is
@@ -1708,7 +1891,7 @@ mod dispatch_tests {
         assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
     }
 
-    /// WHERE NO RUN IS DRAWN (specs 302, 323 and 325) the Theater, what is next and the figures say which: none on a log that holds none, and,
+    /// WHERE NO RUN IS DRAWN (specs 302, 323, 325 and 326) the Theater, what is next, the figures and the Plan say which: none on a log that holds none, and,
     /// before a log is loaded or once one could not be, an error with why, never that there is no
     /// run.
     #[test]
@@ -1736,19 +1919,19 @@ mod dispatch_tests {
             for reset in resets {
                 call(&mut s, "fold_reset", reset);
             }
-            for name in ["theater", "next", "figures"] {
+            for name in ["theater", "next", "figures", "plan"] {
                 assert_eq!(view_at(&mut s, name, 1), want, "{name}, {resets:?}");
             }
         }
     }
 
-    /// The Theater, what is next or the figures, asked without the position it is to be read at is refused, never
+    /// The Theater, what is next, the figures or the Plan, asked without the position it is to be read at is refused, never
     /// answered live.
     #[test]
     fn a_view_of_the_run_is_never_answered_at_a_position_it_was_not_given() {
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        for name in ["theater", "next", "figures"] {
+        for name in ["theater", "next", "figures", "plan"] {
             let v = call(
                 &mut s,
                 "view",
@@ -2573,7 +2756,8 @@ mod dispatch_tests {
 
     /// `fold_reset`'s wire events carry an OPTIONAL `replay_key` (spec 312), by which the fold knows
     /// the verdict of a gate that waits for the run's end: a run that defers one reads done on the
-    /// page once that verdict passed, and not by a verdict that says no key.
+    /// page once that verdict passed, and not by a verdict that says no key, nor by one of a piece,
+    /// whose key or lack of one changes nothing.
     #[test]
     fn the_page_reads_a_run_done_once_its_end_of_run_gate_passed() {
         let run = r#"{"type":"DagRecorded","data":{"units":["u"],"deferred":["late"]},"position":1},
@@ -2584,12 +2768,51 @@ mod dispatch_tests {
                 r#",{{"type":"GateVerdict","data":{{"gate":"late","pass":true}},"position":4{key}}}"#
             )
         };
+        // A piece's own verdict, one on the merged tree, a skip and one of a piece named `deferred`,
+        // none of which is the run's end, each with its key or with none (spec 326).
+        let of_pieces = |pass: bool, keyed: bool| {
+            let keys = [
+                "u/gate:late#0",
+                "u/postmerge-gate:late#0",
+                "u/gate-skip:late#0",
+                "deferred/gate:late#0",
+            ];
+            let verdict = |(at, key): (usize, &str)| {
+                let key = format!(r#","replay_key":"{key}""#);
+                let key = if keyed { key } else { String::new() };
+                format!(
+                    r#",{{"type":"GateVerdict","data":{{"gate":"late","pass":{pass}}},"position":{}{key}}}"#,
+                    5 + at
+                )
+            };
+            keys.into_iter()
+                .enumerate()
+                .map(verdict)
+                .collect::<String>()
+        };
+        let passed = pass(r#","replay_key":"deferred/gate:late""#);
         for (case, verdict, statusline) in [
             ("not run", String::new(), "- . 1/1 units . healthy"),
             ("no key", pass(""), "- . 1/1 units . healthy"),
+            ("passed", passed.clone(), "- . 1/1 units . done"),
             (
-                "passed",
-                pass(r#","replay_key":"deferred/gate:late""#),
+                "pieces' passes",
+                of_pieces(true, false),
+                "- . 1/1 units . healthy",
+            ),
+            (
+                "pieces' passes with their keys",
+                of_pieces(true, true),
+                "- . 1/1 units . healthy",
+            ),
+            (
+                "pieces' fails after the pass",
+                passed.clone() + &of_pieces(false, false),
+                "- . 1/1 units . done",
+            ),
+            (
+                "pieces' fails after the pass, with their keys",
+                passed + &of_pieces(false, true),
                 "- . 1/1 units . done",
             ),
         ] {
@@ -2600,6 +2823,35 @@ mod dispatch_tests {
                 &format!(r#"{{"events":[{run}{verdict}]}}"#),
             );
             assert_eq!(v["statusline"], statusline, "{case}: {v}");
+        }
+    }
+
+    /// A wire event's `stages`, which a record that pins the run's definition is sent with, and a
+    /// verdict's `replay_key` both reach the event the core folds (spec 326): a pin that holds no
+    /// stages on record is told apart from a record that pins nothing, which has no such key.
+    #[test]
+    fn the_stages_in_force_and_a_verdicts_key_reach_the_event_the_core_folds() {
+        let stages = r#"[{"name":"build","needs":[],"fans_out":true,"gates":["style","build"]}]"#;
+        for (case, type_, said, key) in [
+            ("a pin", "RunStarted", Some(stages), None),
+            ("a pin that holds none", "DecisionMade", Some("null"), None),
+            ("no pin", "DecisionMade", None, None),
+            ("a verdict", "GateVerdict", None, Some("u/gate:style#0")),
+        ] {
+            let mut sent = serde_json::json!({ "type": type_ });
+            for (name, value) in [(META_STAGES, said), ("replay_key", key)] {
+                if let Some(value) = value {
+                    sent[name] = serde_json::json!(value);
+                }
+            }
+            let sent: WireEvent = serde_json::from_str(&sent.to_string()).unwrap();
+            let read = sent.into_event();
+            let read = [META_STAGES, META_REPLAY_KEY].map(|name| read.meta.get(name).cloned());
+            assert_eq!(
+                read,
+                [said, key].map(|value| value.map(str::to_string)),
+                "{case}"
+            );
         }
     }
 

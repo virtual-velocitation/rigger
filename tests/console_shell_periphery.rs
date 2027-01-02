@@ -206,40 +206,6 @@ fn the_served_console_route_carries_every_named_shell_region_and_both_theme_bloc
     );
 }
 
-/// The Design states plainly: "Each view region is empty in this spec except for the
-/// sentence naming the spec that fills it." Proven over the real socket for the one
-/// view still empty (the Briefing lists the project's runs, spec 212, and what is owed, spec 213;
-/// the Theater draws the current run, the Agents view lists the agents at work and the Fleet the
-/// live projects, spec 302; the Knowledge view draws the code as groups, spec 303; the Conference room
-/// draws the specs' meetings, spec 236; the Messages view lists what agents and orchestrators say, spec
-/// 321), pinned to ITS OWN region (not just "the word appears somewhere on
-/// the page") - so a later spec that fills the wrong view, or drops the naming while filling its
-/// own, is caught here rather than by a person
-/// reading the page.
-#[test]
-fn the_served_console_route_names_the_filling_spec_in_the_empty_region() {
-    let raw = get_raw("/console");
-    let (_, body) = split_response(&raw);
-    let body = std::str::from_utf8(body).expect("the console shell is UTF-8 HTML");
-
-    let (region, spec) = ("plan", "96");
-    // Pinned to the `<section class="view" ...>` tag specifically - `data-view="X"`
-    // alone would match the nav tab BUTTON of the same name first.
-    let marker = format!("class=\"view\" data-view=\"{region}\"");
-    let start = body
-        .find(&marker)
-        .unwrap_or_else(|| panic!("missing the {region:?} view section: {body}"));
-    let end = body[start..]
-        .find("</section>")
-        .map(|i| start + i)
-        .unwrap_or(body.len());
-    let window = &body[start..end];
-    assert!(
-        window.contains(&format!("spec {spec}")),
-        "the {region:?} view must name spec {spec} as the one that fills it: {window:?}"
-    );
-}
-
 /// Spec 94 criterion 1 OWNS "the theme toggle's persistence in the browser's storage",
 /// proven the same way this codebase already proves served-page JS contracts, but over
 /// the REAL SOCKET this time: the served page's own script both reads the stored theme

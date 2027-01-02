@@ -30,11 +30,18 @@ pub mod agents;
 pub mod brief;
 /// The figures of a run (spec 325): which run it is and how big it is.
 pub mod figures;
+/// How each gate last ended for each piece of a run (spec 326), the table the Plan draws.
+pub mod gates;
 // The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
 // semantic zoom, label placement). `core`, like this module itself - see `map`'s own doc.
 pub mod map;
 /// What is next in a run (spec 323): its state, its entries and the one at hand.
 pub mod next;
+/// The pieces of a run as the Plan draws them (spec 326): each in its place, with the pieces it needs and how
+/// it stands.
+pub mod plan;
+/// Which attempts of a run's units a review rejected.
+mod rejects;
 // The Theater's reading of a run (spec 302): its pieces in the stages of a declared workflow.
 pub mod theater;
 
@@ -304,6 +311,12 @@ impl<'a> RunRead<'a> {
             blockers,
         })
     }
+}
+
+/// The commit of the work `landing` landed as the console shows it: the first 7 characters of
+/// [`ledger::UnitIntegrated::branch_commit`], empty where there is none.
+fn short_commit(landing: &ledger::UnitIntegrated) -> String {
+    landing.branch_commit().chars().take(7).collect()
 }
 
 /// Fold a recorded run stream into the [`ConsoleState`] both `rigger status`

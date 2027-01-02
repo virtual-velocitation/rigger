@@ -12,7 +12,9 @@
 
 use crate::common;
 use crate::console_brief_periphery::verdict;
-use crate::console_page::{drive_page, drive_this_page, over_the_served_core, with_a_script_in};
+use crate::console_page::{
+    drive_page, drive_this_page, over_the_served_core, the_snapshot_sent, with_a_script_in,
+};
 
 use common::cli::{
     backdate_store_file_by, dash_over, emit_unit_proposed, handed_over, json_at, read_run_events,
@@ -43,7 +45,7 @@ use std::time::{Duration, UNIX_EPOCH};
 const SPEC: &str = "specs/views.md";
 
 /// A plan and its critique, a piece for each proposal, a closing stage, and a gate at the run's end.
-const WORKFLOW: &str = r#"defaults:
+pub(crate) const WORKFLOW: &str = r#"defaults:
   grounder: nop
   max_retries: 3
 gates:
@@ -281,7 +283,8 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let events = read_run_events(root);
     // What is next as the rail is told it, which the run's brief is held to.
     let answered = |read: &[Event]| {
-        let next = json!(next(read, &[], 3, declared.clone()).expect("the log folds"));
+        let next = next(read, &[], 3, declared.clone()).expect("the log folds");
+        let next = json!(next.answer);
         let run = OpenedRun {
             events: read.to_vec(),
             archive: Archive::Read,
@@ -395,6 +398,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     steps.sort_by_key(|(position, ..)| *position);
     for (_, _, want) in &mut steps {
         want["run"] = json!("started");
+        want["workflow"] = json!("recorded");
     }
     let drive = format!(
         r#"{RAIL}
@@ -414,15 +418,11 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         workflow = json_at(&served, "/api/console/workflow"),
         steps = json!(steps),
     );
-    // A prompt of the run holds backticks, which the harness's own text cannot, so node reads a file.
-    let snapshot = state.path().join("snapshot.json");
-    let sent = json_at(&served, "/api/console/snapshot").to_string();
-    std::fs::write(&snapshot, sent).unwrap();
     let drive = format!(
-        r#"Object.assign(SNAPSHOT, JSON.parse(process.mainModule.require("fs").readFileSync({}, "utf8")));
+        r#"Object.assign(SNAPSHOT, {});
         const coming = SNAPSHOT.events.splice(1); SNAPSHOT.head = SNAPSHOT.events[0].position;
         {}"#,
-        json!(snapshot),
+        the_snapshot_sent(state.path(), &served),
         over_the_served_core(state.path(), &drive)
     );
     let page = with_a_script_in(&served_console_body(), &["map"], "window.page = page;");
@@ -757,13 +757,14 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
 /// EACH FORM OF THE ANSWER reads as itself on the rail: a state of the run with no line, two states at
 /// once, the lines the run above has none of, where each unit stands where there is neither, and, in
 /// words of its own each, a run with nothing of any of these, no run, one that had not started, one that
-/// is not read, with why, and lines given though the workflow could not be read, with why. Words of the
+/// is not read, with why, and lines given though no workflow is on record and today's could not be read, with why. Words of the
 /// record that hold markup show as text.
 #[test]
 fn the_rail_says_each_form_of_the_answer() {
     let of = |next: Next| {
         let mut answer = json!(next);
         answer["run"] = json!("started");
+        answer["workflow"] = json!("not-recorded");
         answer
     };
     let states = |states: Vec<State>| Next {
