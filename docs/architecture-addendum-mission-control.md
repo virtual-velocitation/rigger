@@ -1053,7 +1053,8 @@ otherwise it says that the run could not be read.
 #### 6.9 The scrubber, replay and the palette
 
 The scrubber's range is the run's console events; its marks are verdicts (red reject, green
-approve), integrations (accent, taller) and the plan critique (violet approve, red reject), each saying its piece, its time and, of a verdict, its round; its ticks
+approve), integrations (accent, taller) and the plan critique (violet approve, red reject), each saying its piece, its time and, of a verdict, its round under the
+pointer and, with the slider at its event, in the readout's full words and to assistive technology; its ticks
 are wall-clock hours, each labelled with its time in the reader's zone where the label does not overlap the one
 before it. Dragging scrubs; the play button replays from the cursor at five events
 per second, its sign a pause while it does; space toggles play, but on a focused button, which it presses; the arrow keys step one

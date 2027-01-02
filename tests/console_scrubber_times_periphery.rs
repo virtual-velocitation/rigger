@@ -26,6 +26,7 @@ const shows = function(before, seconds, words, place, when){
   same([get("cursor").title, get("range").getAttribute("aria-valuetext")], [full, full ? full + " . " + place : place], when + ", in full"); };
 const hours = function(){ return get("ticks").kids.map(function(k){ return [k.textContent, k.style.left]; }); };
 const comes = function(wire){ source.on.event({ data: JSON.stringify(wire) }); };
+const zoned = function(seconds){ return clock(seconds) + " " + timeSaid(DAY + seconds).split(" ").pop(); };
 "#;
 
 /// Drive the page with `acts` in both zones.
@@ -67,6 +68,30 @@ fn each_hour_is_labelled_where_its_label_fits() {
         wide(300); same(hours(), [all[0], all[3]], "3 px apart"); same(ticks().length, 4, "every tick stays, narrower");
     "#;
     drive_in_two_zones(acts, "each hour is labelled where its label fits");
+}
+
+
+/// WHAT A MARK OR A TICK SAYS CAN BE READ: under the pointer the slider's own title is the words of the one
+/// nearest, and without a mouse the readout and the slider's spoken value say a mark's at its event. A mark
+/// says its piece, its round, what came of it and when.
+#[test]
+fn a_mark_says_its_words_under_the_pointer_and_at_its_event() {
+    let acts = r#"
+        comes(record(10010, of(17, 6, 0), "SpawnResult", { id: "u1/adjudicator#1", output: JSON.stringify({ verdict: "reject" }) }));
+        comes(record(10015, of(17, 7, 0), "UnitIntegrated", { id: "u1", commit: "c" }));
+        comes(record(10020, of(17, 8, 0)));
+        const judged = "u1 r2 reject \u00b7 " + zoned(of(17, 6, 0)), landed = "u1 integrated \u00b7 " + zoned(of(17, 7, 0));
+        const range = get("range"); range.clientWidth = 1020; // one pixel a position
+        const under = function(x){ range.fire("pointermove", { offsetX: x }); return range.title; };
+        same([under(1010), under(1008), under(1014)], [judged, judged, landed], "on a mark, beside it and nearer the next");
+        same(under(120), timeSaid(DAY + of(16, 0, 0)), "on a tick");
+        same(under(500), "", "away from each");
+        under(1010); range.fire("pointerleave"); same(range.title, "", "the pointer left");
+        const says = function(){ return [get("cursor").title, range.getAttribute("aria-valuetext")].map(function(said){ return said.includes(judged); }); };
+        slide(10010); same(says(), [true, true], "at the mark's event");
+        slide(10015); same(says(), [false, false], "past it");
+    "#;
+    drive_in_two_zones(acts, "a mark's words can be read");
 }
 
 

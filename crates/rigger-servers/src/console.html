@@ -1253,8 +1253,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (!state.error) RUN.shown = state.run;
     sayRun();
     sayRunNow();
-    renderCursor();
     renderTrack();
+    renderCursor();
   }
 
   // The header names the run shown. With none shown it says that none is recorded or that the run
@@ -1274,7 +1274,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // What the readout beside the track says of the moment the slider is at: the time of the run's newest record
-  // then, and how far before live that is. Where either time is not known it says nothing of it.
+  // then, and how far before live that is. Where either time is not known it says nothing of it. In full, and to
+  // assistive technology, it says the words of the mark it stands on too. The track is drawn first.
   function renderCursor() {
     var at = NOW.figures && NOW.figures.newest;
     var place = "event " + STATE.cursor + "/" + STATE.head;
@@ -1282,8 +1283,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var ago = at && STATE.headAt ? spanText(Math.max(0, STATE.headAt - at)) + " before live" : "replay";
     var el = document.getElementById("cursor");
     el.textContent = STATE.live ? "LIVE " + (time || ". ") + place : time + place + " . " + ago;
-    el.title = at ? whenText(at) : "";
-    document.getElementById("range").setAttribute("aria-valuetext", (at ? el.title + " . " : "") + place);
+    var mark = TRACK.marks.find(function (one) {
+      return one.position === STATE.cursor;
+    });
+    el.title = (at ? [whenText(at)] : []).concat(mark ? [markWords(mark)] : []).join(" . ");
+    document.getElementById("range").setAttribute("aria-valuetext", (el.title ? el.title + " . " : "") + place);
   }
 
   var MARK_COLOR_VAR = {
@@ -1308,35 +1312,53 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // How far apart two labels of the track stand at least, in pixels: one is five characters, about 32 wide.
   var LABEL_ROOM = 40;
 
+  // The marks and the ticks the track shows, as the core last answered them.
+  var TRACK = { marks: [], ticks: [] };
+
+  // How near the pointer a mark or a tick is that it is on, in pixels: a mark is 6 wide.
+  var POINTER_ROOM = 5;
+
+  // The words of the mark or the tick nearest `x`, in pixels along the slider, "" with none there.
+  function wordsAt(x) {
+    var width = document.getElementById("range").clientWidth;
+    var room = POINTER_ROOM;
+    var nearest = null;
+    TRACK.marks.concat(TRACK.ticks).forEach(function (item) {
+      var off = Math.abs(alongTrack(item.position) * width - x);
+      if (off >= room) return;
+      room = off;
+      nearest = item;
+    });
+    if (!nearest) return "";
+    return TRACK.marks.indexOf(nearest) === -1 ? whenText(nearest.at) : markWords(nearest);
+  }
+
   // The ticks, each under the time of its hour, and the marks. A label with no room after the one kept before
   // it is left out.
-  function paintTrack(track) {
+  function paintTrack() {
     var rail = document.getElementById("rail");
     rail.replaceChildren();
     var labels = document.getElementById("ticks");
     labels.replaceChildren();
     var width = labels.clientWidth;
     var kept = -Infinity;
-    (track.ticks || []).forEach(function (t) {
+    TRACK.ticks.forEach(function (t) {
       var el = document.createElement("div");
       el.className = "tick";
       el.style.left = alongTrack(t.position) * 100 + "%";
-      el.title = whenText(t.at);
       rail.appendChild(el);
       var x = alongTrack(t.position) * width;
       if (x - kept < LABEL_ROOM) return;
       kept = x;
       var label = textEl("span", "", clockText(t.at));
       label.style.left = el.style.left;
-      label.title = el.title;
       labels.appendChild(label);
     });
-    (track.marks || []).forEach(function (m) {
+    TRACK.marks.forEach(function (m) {
       var el = document.createElement("div");
       el.className = "mark mark-" + m.kind + (m.tall ? " tall" : "");
       el.style.left = alongTrack(m.position) * 100 + "%";
       el.style.background = "var(" + (MARK_COLOR_VAR[m.color] || "--accent") + ")";
-      el.title = markWords(m);
       rail.appendChild(el);
     });
   }
@@ -1364,7 +1386,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (fill && knob && STATE.head > 0) {
       fill.style.width = knob.style.left = alongTrack(STATE.cursor) * 100 + "%";
     }
-    paintTrack(callOp("scrub_track", {}));
+    var track = callOp("scrub_track", {});
+    TRACK = { marks: track.marks || [], ticks: track.ticks || [] };
+    paintTrack();
   }
 
   // How long after an answer a view asks again for what changes with no event recorded here.
@@ -2328,8 +2352,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         // A record that comes makes the newest one before it an earlier moment, at which only the
         // launches made by then count.
         sayRunNow();
-        renderCursor();
         renderTrack();
+        renderCursor();
       }
       if (wire.type === "RunStarted") {
         // The stream sends the records of the clone's current run, so its start is that run's.
@@ -2761,6 +2785,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         stopPlaying();
         var pos = parseInt(range.value, 10);
         goTo(pos, pos >= STATE.head);
+      });
+      // It lies over the marks and the ticks, so it says their words for them.
+      range.addEventListener("pointermove", function (e) {
+        range.title = wordsAt(e.offsetX);
+      });
+      range.addEventListener("pointerleave", function () {
+        range.title = "";
       });
       // Its own keys go by event too: the browser's would go by position, most of which hold none.
       var keys = {
