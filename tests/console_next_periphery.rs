@@ -12,7 +12,9 @@
 
 use crate::common;
 use crate::console_brief_periphery::verdict;
-use crate::console_page::{drive_page, drive_this_page, over_the_served_core, with_a_script_in};
+use crate::console_page::{
+    drive_page, drive_this_page, over_the_served_core, the_snapshot_sent, with_a_script_in,
+};
 
 use common::cli::{
     backdate_store_file_by, dash_over, emit_unit_proposed, handed_over, json_at, read_run_events,
@@ -416,15 +418,11 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
         workflow = json_at(&served, "/api/console/workflow"),
         steps = json!(steps),
     );
-    // A prompt of the run holds backticks, which the harness's own text cannot, so node reads a file.
-    let snapshot = state.path().join("snapshot.json");
-    let sent = json_at(&served, "/api/console/snapshot").to_string();
-    std::fs::write(&snapshot, sent).unwrap();
     let drive = format!(
-        r#"Object.assign(SNAPSHOT, JSON.parse(process.mainModule.require("fs").readFileSync({}, "utf8")));
+        r#"Object.assign(SNAPSHOT, {});
         const coming = SNAPSHOT.events.splice(1); SNAPSHOT.head = SNAPSHOT.events[0].position;
         {}"#,
-        json!(snapshot),
+        the_snapshot_sent(state.path(), &served),
         over_the_served_core(state.path(), &drive)
     );
     let page = with_a_script_in(&served_console_body(), &["map"], "window.page = page;");

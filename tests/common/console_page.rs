@@ -476,6 +476,16 @@ pub fn over_the_served_core(state: &Path, drive: &str) -> String {
     over_a_real_core(&instantiate, "source !== null", drive)
 }
 
+/// What the script reads the snapshot the dash at `served` sends by, from a file in the folder `state`: a
+/// prompt of a driven run holds backticks, which the harness's own text cannot.
+pub fn the_snapshot_sent(state: &Path, served: &str) -> String {
+    let snapshot = state.join("snapshot.json");
+    let sent = json_at(served, "/api/console/snapshot").to_string();
+    std::fs::write(&snapshot, sent).unwrap();
+    let path = json!(snapshot);
+    format!(r#"JSON.parse(process.mainModule.require("fs").readFileSync({path}, "utf8"))"#)
+}
+
 /// `drive` once `loaded` holds, the page's core being the real one `instantiate` answers with.
 fn over_a_real_core(instantiate: &str, loaded: &str, drive: &str) -> String {
     // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.

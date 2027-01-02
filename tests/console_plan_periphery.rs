@@ -11,14 +11,18 @@
 use crate::common;
 use crate::console_next_periphery::WORKFLOW;
 use crate::console_page::{
-    answered, drive_page, over_the_served_core, stage, started, three_stages,
+    answered, drive_page, over_the_served_core, stage, started, the_snapshot_sent, three_stages,
 };
 use crate::console_theater_periphery::marked;
 
 use common::cli::{
-    dash_over, json_at, rigger_file, seed_on_the_run, start_run, temp_store_project,
+    dash_over, emit_unit_proposed, handed_over, json_at, rigger_file, run_on_arms_beside,
+    seed_on_the_run, start_run, temp_store_project, write_spec_project, ISOLATED_WORKER,
 };
-use common::fixtures::{ev_value, failed, gate_record, of_unit, run_started};
+use common::fixtures::{
+    commit_definitions, ev_value, failed, gate_record, of_unit, run_started,
+    temp_git_project_with_commit,
+};
 use rigger::conductor::TYPE_UNIT_PROPOSED;
 use rigger::console::plan::plan;
 use rigger::console::theater::DeclaredStage;
@@ -26,6 +30,7 @@ use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::Event;
 use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED};
 use serde_json::json;
+use std::path::Path;
 
 /// `drive` with `said`, the words over the graph, and `drawn`, the graph: the size it takes, each box as
 /// its text, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
@@ -329,10 +334,8 @@ fn the_plan_says_why_the_run_was_not_read_and_nothing_before_that_is_known() {
     }
 }
 
-/// `drive` on the console the built dash serves of a run whose records are `records`, which a decision made
-/// before the run stands before: the page over the core the dash serves, its snapshot read and the
-/// workflow's request answered as the dash answers it. `opening`, run before the page reads its first
-/// answer, may hold back some of the snapshot.
+/// [`over_the_dash_of`] a run whose records are `records`, which a decision made before the run stands before,
+/// with no workflow on record.
 fn over_the_built_dash(records: Vec<Event>, opening: &str, drive: &str, claim: &str) {
     let project = temp_store_project();
     let root = project.path();
@@ -343,7 +346,13 @@ fn over_the_built_dash(records: Vec<Event>, opening: &str, drive: &str, claim: &
     for event in records {
         seed_on_the_run(root, event);
     }
+    over_the_dash_of(root, opening, drive, claim);
+}
 
+/// `drive` on the console the built dash serves of the project at `root`: the page over the core the dash
+/// serves, its snapshot read and the workflow's request answered as the dash answers it. `opening`, run
+/// before the page reads its first answer, may hold back some of the snapshot.
+fn over_the_dash_of(root: &Path, opening: &str, drive: &str, claim: &str) {
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let drive = over_the_plan(&format!(
@@ -357,7 +366,7 @@ fn over_the_built_dash(records: Vec<Event>, opening: &str, drive: &str, claim: &
         {opening}
         {}"#,
         over_the_served_core(state.path(), &drive),
-        snapshot = json_at(&served, "/api/console/snapshot"),
+        snapshot = the_snapshot_sent(state.path(), &served),
     );
     drive_page("#/plan", "UTC", true, &drive, claim);
 }
@@ -440,6 +449,106 @@ fn the_built_dash_says_how_each_gate_last_ended_for_each_piece() {
     );
     let claim = "the built dash says how each gate last ended for each piece";
     over_the_built_dash(records, "", &drive, claim);
+}
+
+/// The workflow a run is driven by whose pieces are gated by, in this order, one gate that is red until a file
+/// is there, one the plan leaves to the run's end and one of the piece's own diff, with one that no stage names.
+const GATED: &str = r#"defaults:
+  grounder: nop
+  max_retries: 3
+gates:
+  tests: { run: "test -e fixed.txt", kind: core }
+  late: { run: "true", kind: deferred }
+  fmt: { run: "true", kind: core, post_merge: false }
+  extra: { run: "true", kind: core }
+stages:
+  plan:
+    agent: planner
+    produces: dag
+  implement:
+    needs: [plan]
+    agent: worker
+    strategy: fan-out
+    gates: [tests, late, fmt]
+    on_pass: merge
+    review: { adjudicator: judge }
+"#;
+
+/// HOW EACH GATE LAST ENDED, OF A RUN RIGGER DROVE (spec 326): given a piece whose gate is red at its first
+/// attempt and green at its second, one that needs it and whose proposal adds a gate, and a project whose
+/// workflow was changed since, WHEN the run's console is open on the Plan, THEN the gates the run's own
+/// workflow declares stand in the order it declares them, before the proposal's, and each cell says what the
+/// driver recorded under its own keys: a pass on the merged tree; the piece's own pass where the gate is
+/// skipped on the merged tree; that the gate is left to the run's end; or that it is not declared for the
+/// piece; AND stepped back to the first attempt's failure, that the gate failed at that attempt.
+#[test]
+fn the_built_dash_says_how_each_gate_of_a_run_rigger_drove_last_ended() {
+    let agent = |id: &str| {
+        format!("---\nid: {id}\nmodel: sonnet\ntools: [Read]\nisolation: none\n---\nDo the unit.\n")
+    };
+    let (planner, judge) = (agent("planner"), agent("judge"));
+    let agents = [
+        ("planner", &*planner),
+        ("worker", ISOLATED_WORKER),
+        ("judge", &*judge),
+    ];
+    let criteria = ["the alpha view is drawn", "the beta view is drawn"];
+    let [alpha, beta] = criteria;
+    let text = format!("# Views\n\n## Done when\n\n- [ ] {alpha}\n- [ ] {beta}\n");
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_spec_project(root, &agents, GATED, "specs/views.md", &text);
+    commit_definitions(root);
+    let propose = |id: &str, criterion: &str, needs: &[&str], gates: &[&str]| {
+        emit_unit_proposed(&json!({
+            "id": id, "agent": "worker", "criterion": criterion, "needs": needs, "gates": gates,
+        }))
+    };
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    case "$RIGGER_SPAWN" in
+      plan/implementer#0)
+{alpha}{beta}    echo '{done}' ;;
+      u-alpha/implementer#1) echo mended > fixed.txt; echo '{done}' ;;
+      */implementer#0) echo drawn > "${{RIGGER_SPAWN%%/*}}.txt"; echo '{done}' ;;
+      */adjudicator#*) echo '{{"verdict":"approve"}}' ;;
+      *) exit 1 ;;
+    esac
+    ;;
+"#,
+        alpha = propose("u-alpha", alpha, &[], &[]),
+        beta = propose("u-beta", beta, &["u-alpha"], &["extra"]),
+        done = handed_over("done"),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_on_arms_beside(
+        root,
+        &["run", "specs/views.md"],
+        scratch.path(),
+        &arms,
+        |_| {},
+    );
+    assert!(ok, "the run ends well; stderr:\n{err}\nstdout:\n{out}");
+    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
+
+    let drive = over_the_gates(
+        r#"
+        const COLUMNS = ["Piece", "tests", "late", "fmt", "extra"], AT_THE_END = ["at the run's end"];
+        const PASSED = ["✓ passed"], MERGED = ["✓ passed", "on the merged tree"];
+        const ENDED = [COLUMNS, [["u-alpha"], MERGED, AT_THE_END, PASSED, ["not declared"]],
+          [["u-beta"], MERGED, AT_THE_END, PASSED, MERGED]];
+        same([gatesSaid(), table()], [[NOT_RUN], ENDED], "the whole run");
+        const failed = SNAPSHOT.events.filter(function(e){ return e.type === "UnitFailed"; });
+        same(failed.map(function(e){ return e.data.id; }), ["u-alpha"], "the one failure");
+        slide(failed[0].position);
+        same([gatesSaid(), table()], [[NOT_RUN], [COLUMNS,
+          [["u-alpha"], ["✗ failed", "attempt 1"], AT_THE_END, ["✓ passed", "attempt 1"], ["not declared"]],
+          [["u-beta"], ["not run"], AT_THE_END, ["not run"], ["not run"]]]], "at the red gate's end");
+        key("End"); same(table(), ENDED, "the whole run again");
+        "#,
+    );
+    let claim = "the built dash says how each gate of a driven run last ended";
+    over_the_dash_of(root, "", &drive, claim);
 }
 
 /// THE GRAPH AND THE TABLE ARE SCROLLED BY THE KEYBOARD: each can be reached with it, and the two keys that
