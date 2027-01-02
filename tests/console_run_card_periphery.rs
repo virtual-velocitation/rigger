@@ -14,6 +14,7 @@ use common::fixtures::{
 };
 use common::served::{next_frame, open_stream};
 use rigger::console::figures::figures;
+use rigger::console::unix_seconds;
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
 use rigger::dash::{AgentPageView, AgentsView, BriefView};
 use rigger::eventstore::Event;
@@ -386,7 +387,6 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
         }
     };
     let decided = |id: &str| decision(json!({"id": id, "summary": "chosen"}));
-    let of = |event: Event, spawn: &str| event.with_meta(META_SPAWN, spawn);
     let said = Saying {
         text: "the list moves".to_string(),
         about: BTreeSet::new(),
@@ -399,19 +399,15 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
         start("r0", "specs/9-before.md", "before"),
         decided("d-before"),
         start("r1", "specs/325-the-frame.md", "main"),
-        of(decided("d-plan"), "plan/implementer#0"),
+        decided("d-plan").with_meta(META_SPAWN, "plan/implementer#0"),
         decided("d-operator"),
-        of(decided("d-<lens>"), "a/lens:sdet#0"),
+        decided("d-<lens>").with_meta(META_SPAWN, "a/lens:sdet#0"),
         message.with_meta(META_CLONE, "/work/a"),
         receipt("1", "receipts/session/s", "s", &[], Vec::new()),
-        of(decision(piece_account("a", "drawn", "")), "a/implementer#0"),
+        decision(piece_account("a", "drawn", "")).with_meta(META_SPAWN, "a/implementer#0"),
         ev(TYPE_DECISION_MADE, "{"),
     ]);
     let log = read_run_events(root);
-    let secs = |event: &Event| {
-        let since = event.recorded_at.duration_since(UNIX_EPOCH);
-        since.unwrap().as_secs()
-    };
     let (started, operator, lens) = (log[2].position, &log[4], &log[5]);
 
     let state = tempfile::tempdir().unwrap();
@@ -424,7 +420,7 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
         decided("d-next"),
     ]);
     let second = [(); 2].map(|()| next_frame(&mut stream, "event").data);
-    let next_at = secs(read_run_events(root).last().unwrap());
+    let next_at = unix_seconds(read_run_events(root).last().unwrap().recorded_at);
 
     let drive = format!(
         r#"{CARD}
@@ -459,8 +455,8 @@ fn the_card_counts_the_decisions_and_names_the_latest() {
         new_start = rows("10-more", "release/2", [0, 0, 0, 0]),
         new_one = rows("10-more", "release/2", [0, 0, 1, 0]),
         before_lens = lens.position - 1,
-        lens_at = secs(lens),
-        operator_at = secs(operator),
+        lens_at = unix_seconds(lens.recorded_at),
+        operator_at = unix_seconds(operator.recorded_at),
     );
     let drive = format!(
         "Object.assign(SNAPSHOT, {snapshot});\n{}",
