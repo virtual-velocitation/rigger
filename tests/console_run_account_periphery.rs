@@ -288,8 +288,7 @@ fn over_an_account(drive: &str) -> String {
         r#"
         const accounts = function(){{ return askedRun.filter(function(a){{ return a.url.split("?")[0] === "{ACCOUNT}"; }}); }};
         const answer = async function(ok, body, status){{ const a = accounts(); a[a.length - 1](ok, body, status); await settle(); }};
-        const at = function(n){{ return new Date(({STARTED} + n) * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const at = function(n){{ return timeSaid({STARTED} + n); }};
         const HEAD = ["Piece", "Where it stood last", "When"], OWN = "the run's own step, not a piece of the work";
         const says = function(words, what){{ same(el("openAccount").kids.flatMap(texts), words, what); }};
         const ONE = {one}, ONE_SAYS = ["What was asked", "specs/<b>1</b>.md", "What came of it"].concat(HEAD,

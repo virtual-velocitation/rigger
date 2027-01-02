@@ -273,8 +273,7 @@ fn a_saved_run_opens_with_nothing_to_ask() {
         r##"
         same([shownViews(), saidBy(["copyLine"])[0] === null], [[], false], "what it is stands before any view is open");
         await settle();
-        const told = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const told = timeSaid;
         const when = told({WHEN}), said = document.getElementById("copyLine");
         const absent = "The archive of earlier runs' checks, holds and plans (episodes.db, beside the event log) is not there, so this shows what the log holds.";
         same([el("open").hidden, el("lists").hidden], [false, true], "the run is open");
@@ -557,7 +556,7 @@ fn a_browser_that_cannot_decompress_a_copy_says_so_in_place_of_its_views() {
         for (file, [of, holds], held, address, shows, of_view, of_moment) in cases {
             let drive = over_the_palette(&format!(
                 r##"
-                const told = new Date({saved} * 1000).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }});
+                const told = timeSaid({saved});
                 const over = "A saved copy of {of} of {PROJECT}, saved " + told + ". {holds} Nobody has checked this for secrets.";
                 const quiet = function(when){{
                   same(saidBy(["copyLine", "addressHeld", "statusline"]), [over, null, null], "what is said, " + when);

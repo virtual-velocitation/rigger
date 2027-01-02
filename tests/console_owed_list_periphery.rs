@@ -260,8 +260,7 @@ fn the_briefing_lists_each_obligation_as_text_with_its_age_and_overdue_mark() {
           [["what " + M, "o-<i>1</i>"], ["who " + M], ["why " + M], ["end " + M], ["2 days 3 hours", "overdue"]],
           [["what plain", "o-2"], ["who plain"], ["why plain"], ["end plain"], ["45 seconds"]],
         ], "the rows, oldest first");
-        const when = new Date(AS_OF * 1000).toLocaleString(undefined,
-          { dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ });
+        const when = timeSaid(AS_OF);
         same([note("owedBound"), note("owedNone")], ["As of " + when + ": the <b>bound</b>", null], "the bound line");
         "#,
     );

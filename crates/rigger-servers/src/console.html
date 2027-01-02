@@ -987,8 +987,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     line.hidden = !latest;
     line.replaceChildren();
     if (!latest) return;
-    var clock = new Date(latest.at * 1000).toLocaleTimeString(undefined, { timeStyle: "short" });
-    partsIn(line, ["Latest decision ", fact(latest.id), " ", "\u00b7 " + clock]);
+    partsIn(line, ["Latest decision ", fact(latest.id), " ", "\u00b7 " + clockText(latest.at)]);
     line.title = whenText(latest.at);
   }
 
@@ -1575,7 +1574,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // An element holding `text` from the record as text, never as markup.
       textEl: textEl,
       // The time `seconds` after the epoch, and the record's time `at`, which it gives in words, in the
-      // reader's own zone and format.
+      // reader's own zone, which it names, on the 24-hour clock (whenText, below).
       whenText: whenText,
       timeText: timeText,
       // A count of tokens in short (tokensText, below), and a run's figure of them (tokensSaid, below).
@@ -1844,11 +1843,27 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById(list + "Table").hidden = words !== "";
   }
 
-  // A time in the reader's own zone and format, to the minute, or to the second where `isExact`.
+  // A time in the reader's own zone, which it names, and the reader's own form of a date, on the 24-hour
+  // clock, to the minute, or to the second where `isExact`.
   function whenText(seconds, isExact) {
     return new Date(seconds * 1000).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: isExact ? "medium" : "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: isExact ? "2-digit" : undefined,
+      hourCycle: "h23",
+      timeZoneName: "short",
+    });
+  }
+
+  // That time's hours and minutes alone. What shows them has whenText's under the pointer.
+  function clockText(seconds) {
+    return new Date(seconds * 1000).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
     });
   }
 

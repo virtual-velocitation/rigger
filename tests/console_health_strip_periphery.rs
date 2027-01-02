@@ -194,7 +194,7 @@ fn a_page_whose_frames_cease_says_so_since_the_last_one_until_one_comes() {
     let drive = format!(
         r#"{STRIP}
         const AT = 1767000000000; let at = AT; Date.now = function(){{ return at; }};
-        const minute = function(at){{ return new Date(at).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const minute = function(at){{ return timeSaid(at / 1000); }};
         await opened(); same(__waits.length, 0, "no period is told");
         frame("period", {{ heartbeat_ms: 40 }}); same(__waits.map(function(w){{ return w.ms; }}), [80], "by the period told");
         frame("period", {{ heartbeat_ms: 15000 }});

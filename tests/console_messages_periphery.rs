@@ -763,7 +763,7 @@ fn over_the_messages(answers: &Value, drive: &str) -> String {
         const reached = function(id, what){{ same([marked(), broughtIntoView === rowOf(id)], [[id], true], what); broughtIntoView = null; }};
         const numbers = function(id){{ return (by(id).textContent.match(/\d+/g) || []).map(Number); }};
         const counted = function(){{ return by("messagesCount").hidden ? null : numbers("messagesCount"); }};
-        const when = function(at){{ return new Date(at).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const when = function(at){{ return timeSaid(new Date(at) / 1000); }};
         const answered = async function(){{ await settle(); const asks = askedMessages.splice(0);
           asks.forEach(function(ask){{ if (!(ask.url in ANSWERS)) throw new Error("no such answer: " + ask.url); ask(true, ANSWERS[ask.url]); }});
           await settle(); return asks.map(function(ask){{ return ask.url; }}); }};

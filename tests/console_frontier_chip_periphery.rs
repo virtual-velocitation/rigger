@@ -114,7 +114,7 @@ fn a_run() -> Value {
 const FRONTIER: &str = r#"
 const moved = function(state, age, after, when){ const c = chip("frontier");
   same([c.state, c.text], ["sig " + state, "frontier " + age + " ago"], when);
-  const last = new Date((T + after) * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const last = timeSaid(T + after);
   same([c.said.includes(last), c.said], [true, c.said], when + ": when it last moved"); };
 const untold = function(when){ const c = chip("frontier"); same([c.state, c.text], ["sig stale", "frontier"], when); return c.said; };
 const comes = function(position, after, type, data){

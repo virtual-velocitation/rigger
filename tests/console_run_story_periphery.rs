@@ -284,8 +284,7 @@ fn over_a_story(drive: &str) -> String {
     let story = |piece| answer_of(vec![plan(&[piece]), started(piece)], Archive::Read, true);
     format!(
         r#"
-        const at = function(minute){{ return new Date(({FROM} + 60 * minute) * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const at = function(minute){{ return timeSaid({FROM} + 60 * minute); }};
         const ONE = {one}, ONE_SAYS = ["The story", at(1), "The plan: a", at(2), "a started"];
         const TWO = {two}, TWO_SAYS = ["The story", at(1), "The plan: b", at(2), "b started"];
         const stories = function(){{ return askedRun.filter(function(a){{ return a.url.split("?")[0] === "{STORY}"; }}); }};

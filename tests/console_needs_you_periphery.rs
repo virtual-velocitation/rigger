@@ -697,8 +697,7 @@ fn a_page_that_stopped_updating_says_since_when_until_the_stream_is_open_again()
         r#"{NEEDS}
         let dock = [{{ kind: "escalated", subject: "u-1", detail: "given up" }}];
         CORE.fold_reset = function(){{ return {{ dock: dock }}; }};
-        const stopped = function(at){{ return "The page stopped updating " + new Date(at).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short" }}) + "."; }};
+        const stopped = function(at){{ return "The page stopped updating " + timeSaid(at / 1000) + "."; }};
         const AT = 1767000000000, LIST = ["u-1: given up"];
         const failing = function(at, state){{ Date.now = function(){{ return at; }}; source.readyState = state; source.onerror(); }};
         await settle(); needs(LIST, null, null, "updating");
@@ -1142,7 +1141,7 @@ fn a_runs_matters_are_drawn_as_last_read_after_what_its_fold_lists() {
         const drawnAll = entries("needs").concat(entries("matters")).map(function(li){{ return li.textContent; }});
         same(new Set(drawnAll).size, {count}, "no two read alike");
         const LOCAL = [1767310200000, 1767319200000].map(function(at){{
-          return new Date(at).toLocaleString("en-US", {{ timeZone: "America/New_York", dateStyle: "medium", timeStyle: "short" }}); }});
+          return timeSaid(at / 1000); }});
         drawnAll.forEach(function(text){{ same(LOCAL.map(function(time){{ return text.includes(time); }}), [true, true], text); }});
         const named = function(name){{ return drawnAll.filter(function(text){{ return text.includes(name); }}).length; }};
         same(["gate-a", "gate-b", "u/implementer#0", "u-1"].map(named), [5, 5, 1, 1], "what each is about");

@@ -584,7 +584,7 @@ fn over_the_answers(drive: &str) -> String {
           return BLOCKS.filter(function(e){{ return !e.hidden; }}).map(function(e){{
             const items = e.id === "agentRecords" && e.kids.find(function(k){{ return k.tagName === "OL"; }});
             return [e.id, items ? items.kids.map(facts) : e.kids.length ? facts(e) : e.textContent]; }}); }};
-        const when = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const when = timeSaid;
         const folds = function(){{ return [held("agentTask").open, held("agentInstructions").open]; }};
         const ONE_GROUP = [["a", "It <b>works</b>", [["working", "implementer #0", "0s ago", "ran the tests"]]]];
         {drive}
