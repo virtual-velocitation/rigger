@@ -26,6 +26,11 @@ view("theater", function (page) {
   }
 
   function draw() {
+    // Until the run is read there is only why it could not be, once that is known.
+    if (!page.isLoaded()) {
+      var why = page.currentRun().why;
+      return place.replaceChildren.apply(place, why ? [hint(why)] : []);
+    }
     var workflow = page.workflow();
     if (workflow) place.replaceChildren.apply(place, drawing(workflow));
   }
@@ -118,6 +123,7 @@ view("theater", function (page) {
     draw();
     return page.askWorkflow();
   });
+  page.onUnread(draw);
   page.onMoved(draw);
   page.onWorkflow(draw);
 });
