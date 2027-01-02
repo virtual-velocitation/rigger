@@ -121,7 +121,7 @@ const comes = function(position, after, type, data){
   source.on.event({ data: JSON.stringify({ type: type, data: data, position: position, recorded_at: T + after }) }); };
 const beat = function(seconds){ at += seconds; frame("heartbeat"); };
 const stand = function(kinds){ frame("matters", { matters: kinds.map(function(kind, n){
-  return { kind: kind, about: "run", since: "2025-12-29T09:30:00Z", who: "nobody_yet", owners_at: "2025-12-29T09:40:00Z",
+  return { kind: kind, about: kind === "no_sign_of_life" ? { agents: ["u/implementer#0"] } : "run", since: "2025-12-29T09:30:00Z", who: "nobody_yet", owners_at: "2025-12-29T09:40:00Z",
     allowed_time: "short", of_project: true, is_owners: n === 0, commands: [], caution: null }; }) }); };
 "#;
 

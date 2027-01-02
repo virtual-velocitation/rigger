@@ -370,7 +370,9 @@ EventSource.CLOSED = 2;
 /// command, `elapse`, which runs every wait that stands and answers how long each was set for in
 /// milliseconds, `until`, which waits through turns of the event loop for what `holds` to say so,
 /// `settle`, which lets all that is under way be done, a saved copy's opening, which ends in a view
-/// that shows, included, and `same`, which fails the harness naming what differed.
+/// that shows, included, `same`, which fails the harness naming what differed, and `chip`, the state, text
+/// and words of the strip's chip of a name, which fails unless the chip says one thing under the pointer and
+/// to assistive technology and shows one state for each thing it says.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
@@ -398,6 +400,13 @@ const pick = function(){ key("K", { metaKey: true });
   document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
 const elapse = function(){ const due = __waits.splice(0);
   due.forEach(function(wait){ wait.f(); }); return due.map(function(wait){ return wait.ms; }); };
+const SAID = new Map();
+const chip = function(name){ const e = document.getElementById(name + "Chip"), said = e.getAttribute("aria-label");
+  same([e.within, e.getAttribute("title")], [null, said], name + " says one thing under the pointer and to assistive technology");
+  const state = e.className, before = SAID.get(name + said);
+  if (!said || (before && before !== state)) throw new Error(name + " says " + state + " as it says " + before + ": " + said);
+  SAID.set(name + said, state);
+  return { state: state, text: e.textContent, said: said }; };
 const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;
