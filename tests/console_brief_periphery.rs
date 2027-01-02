@@ -347,6 +347,7 @@ fn the_brief_says_where_a_run_stands() {
         run: RUN.to_string(),
         base: "main".to_string(),
         commit: "c0ffee".to_string(),
+        pieces: Vec::new(),
     };
     let asked_of_a = |rest: Records| {
         let asked = vec![(40, began("a")), (50, requested_spawn(builder))];
@@ -1081,6 +1082,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
         run: RUN.to_string(),
         base: "main".to_string(),
         commit: "c0ffee".to_string(),
+        pieces: Vec::new(),
     };
 
     // (the case, the run's records, what came of it but for what `of_planned` says)
