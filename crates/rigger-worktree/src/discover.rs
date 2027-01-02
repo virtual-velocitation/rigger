@@ -409,12 +409,12 @@ fn checkout(toplevel: &Path, prefix: PathBuf, file: bool) -> Option<Repository> 
         return None;
     }
     let common = read_format(&std::fs::read(common_dir.join("config")).ok()?)?;
-    let recorded = common.clone().overlaid(&common_dir)?;
-    let format = common.overlaid(&git_dir)?;
+    let recorded = common.clone().overlaid(&common_dir).ok()?;
+    let format = common.overlaid(&git_dir).ok()?;
     if recorded.included || format.included {
         return None;
     }
-    let main = recorded.main_checkout(&common_dir)?;
+    let main = recorded.main_checkout(&common_dir).ok()?;
     let (bare, worktree) = if !shared || format.worktree_config {
         (format.bare, format.worktree)
     } else {
@@ -517,23 +517,25 @@ impl Format {
 
     /// This format, a common directory's, as the worktree whose administrative directory is
     /// `admin` reads it: under per-worktree configuration with `admin`'s `config.worktree` read
-    /// after it, an include there marking it [`Format::included`]. None where that file cannot be
-    /// read or git refuses it.
-    fn overlaid(mut self, admin: &Path) -> Option<Self> {
+    /// after it, an include there marking it [`Format::included`]. A failure naming that file
+    /// where it cannot be read or git refuses it.
+    fn overlaid(mut self, admin: &Path) -> Result<Self, String> {
         if !self.worktree_config {
-            return Some(self);
+            return Ok(self);
         }
-        match std::fs::read(admin.join("config.worktree")) {
+        let file = admin.join("config.worktree");
+        match std::fs::read(&file) {
             Ok(text) => {
-                for (name, value) in config_entries(&text)? {
+                let refused = || format!("{}: git refuses it", file.display());
+                for (name, value) in config_entries(&text).ok_or_else(refused)? {
                     self.included |= is_include(&name);
-                    self.take(&name, value)?;
+                    self.take(&name, value).ok_or_else(refused)?;
                 }
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(_) => return None,
+            Err(e) => return Err(format!("{}: {e}", file.display())),
         }
-        Some(self)
+        Ok(self)
     }
 
     /// The main checkout git records in this format, the physical common directory
@@ -543,18 +545,22 @@ impl Format {
     /// common directory's parent where the common directory is named `.git`; and none anywhere
     /// else, as for a git directory kept apart, a bare repository or a `.git` that is a symlink to
     /// a directory of another name, where `git worktree list` names the common directory itself
-    /// as the main worktree or marks it bare. None where the directory `core.worktree` names does
-    /// not resolve.
-    fn main_checkout(&self, common_dir: &Path) -> Option<Option<PathBuf>> {
+    /// as the main worktree or marks it bare. A failure naming the directory `core.worktree` names where
+    /// it does not resolve.
+    fn main_checkout(&self, common_dir: &Path) -> Result<Option<PathBuf>, String> {
         if self.bare == Some(true) {
-            return Some(None);
+            return Ok(None);
         }
         if let Some(worktree) = &self.worktree {
-            return Some(Some(std::fs::canonicalize(common_dir.join(worktree)).ok()?));
+            let named = common_dir.join(worktree);
+            let physical = std::fs::canonicalize(&named);
+            return physical
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", named.display()));
         }
         let dot_git = common_dir.file_name() == Some(".git".as_ref());
         let main = common_dir.parent().filter(|_| dot_git);
-        Some(main.map(Path::to_path_buf))
+        Ok(main.map(Path::to_path_buf))
     }
 }
 
@@ -936,20 +942,24 @@ fn repository_asked(start: &Path, out: &[u8]) -> Result<Repository, String> {
     let [toplevel, git_dir, common, prefix] = text.split('\n').collect::<Vec<_>>()[..] else {
         return Err(NO_REPOSITORY.to_string());
     };
-    let unread = |what: &str, path: &Path, e| format!("{what}: {}: {e}", path.display());
-    let physical =
-        |path: &Path| std::fs::canonicalize(path).map_err(|e| unread(NO_REPOSITORY, path, e));
+    let physical = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|e| format!("{NO_REPOSITORY}: {}: {e}", path.display()))
+    };
+    let no_main = |why: String| format!("{NO_MAIN}: {why}");
     let common_dir = physical(&start.join(common))?;
     let config = common_dir.join("config");
-    let text = std::fs::read(&config).map_err(|e| unread(NO_MAIN, &config, e))?;
+    let text = std::fs::read(&config).map_err(|e| no_main(format!("{}: {e}", config.display())))?;
     let recorded = config_entries(&text)
-        .and_then(|entries| Format::of(entries)?.overlaid(&common_dir))
-        .ok_or(NO_MAIN)?;
+        .and_then(Format::of)
+        .ok_or_else(|| no_main(format!("{}: git refuses it", config.display())))?
+        .overlaid(&common_dir)
+        .map_err(no_main)?;
     let main = if recorded.included {
-        main_asked(&common_dir).ok_or(NO_MAIN)?
+        main_asked(&common_dir)
     } else {
-        recorded.main_checkout(&common_dir).ok_or(NO_MAIN)?
-    };
+        recorded.main_checkout(&common_dir)
+    }
+    .map_err(no_main)?;
     Ok(Repository {
         toplevel: physical(Path::new(toplevel))?,
         git_dir: physical(Path::new(git_dir))?,
@@ -963,10 +973,13 @@ fn repository_asked(start: &Path, out: &[u8]) -> Result<Repository, String> {
 /// The main checkout git records for the repository whose physical common directory is
 /// `common_dir`, asked of git in one `git config --list` run there, which reads every file the
 /// configuration includes: the `core.bare` and `core.worktree` it lists, the last of each
-/// winning as in git ([`Format::take`]), read as [`Format::main_checkout`] reads them. None where
-/// git refuses, or lists a value [`Format::take`] or [`Format::main_checkout`] cannot read.
-fn main_asked(common_dir: &Path) -> Option<Option<PathBuf>> {
-    let listed = git_output(common_dir, &["config", "-z", "--list"], GitOutput::Stdout).ok()?;
+/// winning as in git ([`Format::take`]), read as [`Format::main_checkout`] reads them. A failure
+/// with git's cause where git refuses, and naming the entry or the directory where it lists a
+/// value [`Format::take`] or [`Format::main_checkout`] cannot read.
+fn main_asked(common_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let args = ["config", "-z", "--list"];
+    let listed = git_output(common_dir, &args, GitOutput::Stdout)
+        .map_err(|why| git_failure(&args, common_dir, String::from_utf8_lossy(&why).trim()).0)?;
     let mut format = Format::default();
     for entry in listed.split(|&c| c == 0).filter(|entry| !entry.is_empty()) {
         let (name, value) = match entry.iter().position(|&c| c == b'\n') {
@@ -977,7 +990,8 @@ fn main_asked(common_dir: &Path) -> Option<Option<PathBuf>> {
         let Ok(name) = std::str::from_utf8(name) else {
             continue;
         };
-        format.take(name, value)?;
+        (format.take(name, value))
+            .ok_or_else(|| format!("git lists a `{name}` that cannot be read"))?;
     }
     format.main_checkout(common_dir)
 }
@@ -1382,24 +1396,49 @@ mod tests {
         }
     }
 
-    /// WHAT COULD NOT BE READ IS NAMED: git's answer naming a directory that is gone, or a common
-    /// directory whose configuration is, fails with that path and what the OS said of it.
+    /// WHAT COULD NOT BE READ IS NAMED: given git's answer naming a common directory that is gone,
+    /// or one whose configuration, worktree configuration or main checkout cannot be read, or whose
+    /// included file git refuses, then the failure holds the path and what the OS or git said of it.
     #[test]
-    fn a_repository_git_names_and_the_disk_lacks_fails_with_the_path_and_the_cause() {
+    fn a_repository_that_cannot_be_read_fails_with_the_path_and_the_cause() {
         let dir = tempfile::tempdir().unwrap();
         let start = std::fs::canonicalize(dir.path()).unwrap();
-        std::fs::create_dir(start.join("bare")).unwrap();
-        for (common, lacks) in [("gone", "gone"), ("bare", "bare/config")] {
+        let common = start.join(".git");
+        let config = common.join("config");
+        let why = || {
             let top = start.display();
-            let out = format!("{top}\n{top}\n{common}\n\n");
-            let lacks = start.join(lacks);
-            let os = std::fs::read(&lacks).unwrap_err();
-            let why = repository_asked(&start, out.as_bytes()).err().unwrap();
-            assert!(
-                why.ends_with(&format!("{}: {os}", lacks.display())),
-                "{why}"
-            );
+            let out = format!("{top}\n{top}\n.git\n\n");
+            repository_asked(&start, out.as_bytes()).err().unwrap()
+        };
+        let os = |path: &Path| format!("{}: {}", path.display(), std::fs::read(path).unwrap_err());
+
+        let lacks = why();
+        assert!(lacks.ends_with(&os(&common)), "{lacks}");
+        init_repo(&start);
+        std::fs::remove_file(&config).unwrap();
+        let lacks = why();
+        assert!(lacks.ends_with(&os(&config)), "{lacks}");
+
+        std::fs::create_dir(common.join("config.worktree")).unwrap();
+        std::fs::write(common.join("broken"), "[core\n").unwrap();
+        let format = "[core]\nrepositoryformatversion = 1\n";
+        for (sets, unread) in [
+            ("[extensions]\nworktreeConfig = true\n", "config.worktree"),
+            ("[core]\nworktree = gone\n", "gone"),
+        ] {
+            std::fs::write(&config, format!("{format}{sets}")).unwrap();
+            let why = why();
+            assert!(why.ends_with(&os(&common.join(unread))), "{sets}: {why}");
         }
+
+        std::fs::write(&config, format!("{format}[include]\npath = broken\n")).unwrap();
+        let said = git_output(&common, &["config", "-z", "--list"], GitOutput::Stdout);
+        let said = String::from_utf8(said.expect_err("git refuses the included file")).unwrap();
+        let why = why();
+        assert!(
+            !said.trim().is_empty() && why.ends_with(said.trim()),
+            "{why}"
+        );
     }
 
     /// Each row: what git's run answered, what a walk up from the directory met, and what that
