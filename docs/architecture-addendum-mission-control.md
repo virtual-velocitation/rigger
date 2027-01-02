@@ -847,7 +847,9 @@ skip, a settle record and a gate an agent asked for are no run. With no run a ce
 was not recorded the columns are those others alone, and the tab says so over the table.
 
 With no run, or before it started, the tab says so; with no piece, that no plan is recorded yet or
-that the plan holds none; and it says when the plan is still being made or was not recorded.
+that the plan holds none; and it says when the plan is still being made or was not recorded. Where no
+workflow is on record and the project's cannot be read, it says why, and that no closing stage is
+told apart from the pieces: that stage then has a box and a row as a piece does.
 
 The rest of this section is not built: the instruments (units landed, ETA to done, rounds and
 rejects, elapsed, tokens, mean landed-unit duration) and token burn per unit as sparklines. Nor
@@ -1240,7 +1242,7 @@ once and moves into the Knowledge tab unchanged; it therefore follows spec 93.
 | 94 | The console shell and the live data plane: the served page (shell, tabs, dock frame, health strip, statusline, scrubber, palette, theme, embedded fonts), the snapshot and stream endpoints, the position-addressed fold in the page, replay and the shareable URL, the statusline command and its editor registration |
 | 99 | The agent's session is in the log: transcript sources, the turn records and usage in the progress store, the live tailer, ingestion at result and step time, usage on `SpawnResult`, `StepTaken` recorded by every step |
 | 95 | Theater, Agents and the dock: lanes and phase cells, agent cards with transcript-derived activity, the drive lane, the transcript view with prompt, turns, gate evidence, diff and result, Next and Needs-you and Run |
-| 96 | The review of a piece, which has no view yet, and Plan: the review record's shape, the findings board with adversary threads and verdict cards, the code pane, governing decisions, the finding audit (none of the review is built); the graph of the pieces with their needs, state and longest chain still to land, and the gates table (built, by spec 326); the instruments with provenance-named ETA and token burn (not built) |
+| 96 | The review of a piece by a panel that holds no meeting, which has no view yet, and Plan: the review record's shape, the findings board with adversary threads and verdict cards, the code pane, governing decisions, the finding audit; the graph of the pieces with their needs, state and longest chain still to land, and the gates table (built, by spec 326); the instruments with provenance-named ETA and token burn (not built) |
 | 97 | Briefing, Fleet and attention: the generated brief, the fleet board over the registry with per-instance folds, the cross-project inbox, notifications, the guarded action set |
 | 98 | The Knowledge tab absorbs the inspector: the three lenses in the console with the run-activity overlay and the Memory hand-off. The old dashboard page went with spec 307, and `rigger dash` serves the console |
 
