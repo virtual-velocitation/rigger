@@ -1723,17 +1723,21 @@ fn each_run_branch_naming_is_reported_by_file_and_item() {
 /// names it (`clippy::module_inception`, `unused_lifetimes`).
 fn principle_lints(root: &Path) -> Vec<String> {
     let manifest = common::fixtures::read_text(&manifest_at(root));
-    [("clippy", "clippy::"), ("rust", "")]
-        .iter()
-        .flat_map(|(tool, prefix)| {
-            table_lines(&manifest, &format!("workspace.lints.{tool}"))
-                .iter()
-                .filter(|line| !line.trim_start().starts_with('#'))
-                .filter_map(|line| line.split_once('='))
-                .map(|(lint, _)| format!("{prefix}{}", lint.trim()))
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    [
+        ("clippy", "clippy::"),
+        ("rust", ""),
+        ("rustdoc", "rustdoc::"),
+    ]
+    .iter()
+    .flat_map(|(tool, prefix)| {
+        table_lines(&manifest, &format!("workspace.lints.{tool}"))
+            .iter()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter_map(|line| line.split_once('='))
+            .map(|(lint, _)| format!("{prefix}{}", lint.trim()))
+            .collect::<Vec<_>>()
+    })
+    .collect()
 }
 
 /// Every `allow`/`expect`/`warn` attribute of one of `lints` over every `.rs` file under `root`'s

@@ -68,7 +68,7 @@ jobs:
   # which no single change waits for.
 
   # `lint` and `test` each name the whole workspace: `--all` on fmt, `--workspace` on
-  # clippy, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
+  # clippy, doc, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
   # root reaches the root package alone, so no member crate's own tests would run and none of its
   # clippy targets would be linted here - the blind spot of a multi-crate workspace whose root
   # is itself a package. The per-unit gates in .rigger/workflow.yml name the workspace for the
@@ -89,6 +89,9 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy (default features)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Cargo.toml denies a broken link in a doc comment; only a doc build reads the links.
+      - name: doc
+        run: cargo doc --locked --workspace --no-deps
       # deny.toml's rules: no known vulnerability, no yanked crate, and who may depend on each crate.
       - name: dependencies
         uses: EmbarkStudios/cargo-deny-action@v2
