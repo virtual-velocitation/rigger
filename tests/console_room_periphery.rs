@@ -9,7 +9,10 @@
 //! earlier moment.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, escaped, json_at, over_the_palette, WHEN};
+use crate::console_page::{
+    dash_over, drive_page, escaped, json_at, over_the_palette, over_the_room, room_of, told, turn,
+    ROOM, WHEN,
+};
 
 use common::cli::spec_meeting::{
     critique, deciding, edit_spec, live_critique, scaffold, seats_stub, stub, CRITIC_WORKFLOW,
@@ -19,8 +22,8 @@ use common::cli::{
     clone_at, close_as_printed, emit_decision, handed, init_event_log, pin_identity,
     read_run_events, recorded_at, rigger_db, rigger_file, run_rigger_envs_ok, say_with,
     seed_aged_decision, seed_critique, seed_old_pass, seed_on_the_run, seed_turn, seed_turn_start,
-    temp_project, this_host, typed_now, write_store_conn, HostsRecord, LiveCall, SeatTurn,
-    ORCHESTRATOR,
+    seed_turn_words, temp_project, this_host, typed_now, write_store_conn, HostsRecord, LiveCall,
+    SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, ev_value, handing_over, named, not_knowing, sorted_dir_names, stamped,
@@ -31,8 +34,6 @@ use common::repo::{
 };
 use common::served::{body_of, http_probe};
 use common::workflow_probe::write_workflow;
-use rigger::eventstore::sqlite::Store;
-use rigger::eventstore::{Direction, EventStore, Filter};
 use rigger::messages::{self, Act, Named, Passed, Saying};
 use rigger::review::{close_decision, turn_spawn_id};
 use rigger::run::live::LiveRun;
@@ -41,59 +42,7 @@ use rigger::spawn::{SpawnResult, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-/// The route the page asks for the specs' meetings.
-const ROOM: &str = "/api/console/room";
-
-/// What the built dash over `root` answers of the meetings, and of the one on `spec` where one is named.
-fn room_of(root: &Path, spec: Option<&str>) -> Value {
-    let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
-    let asked = spec.map(|spec| format!("{ROOM}?spec={}", escaped(spec)));
-    json_at(&served, asked.as_deref().unwrap_or(ROOM))
-}
-
-/// The messages and marks of the meeting `room` holds, each without its place and its time, which are
-/// first held to be those of the record at that place in the log of `root`, in the log's order. Each word
-/// a decision leads to stands as its seat and what that seat's turn, at the place named, says. Each is held
-/// to say that it decides something where it is a decision or an answer that says something, and no other.
-fn told(root: &Path, room: &Value) -> Vec<Value> {
-    let log = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
-    let all = log.read_all(0, Direction::Forward, &Filter::default());
-    let secs = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let recorded: BTreeMap<u64, u64> = (all.unwrap().iter())
-        .map(|e| (e.position, secs(e.recorded_at)))
-        .collect();
-    let entries = room["meeting"]["entries"].as_array().unwrap();
-    let places: Vec<u64> = entries.iter().map(|e| e["at"].as_u64().unwrap()).collect();
-    assert!(places.is_sorted(), "in the order of the log: {places:?}");
-    (entries.iter())
-        .map(|entry| {
-            let mut entry = entry.clone();
-            let decides = entry["kind"] == "decision" || entry["answers"]["says"].is_string();
-            let row = entry.as_object_mut().unwrap();
-            assert_eq!(row.remove("decides"), Some(json!(decides)), "{row:?}");
-            let at = row.remove("at").unwrap().as_u64().unwrap();
-            let when = row.remove("when").unwrap().as_u64().unwrap();
-            assert_eq!(when, recorded[&at], "when the record at {at} was made");
-            let open = row.get_mut("open").and_then(Value::as_array_mut);
-            for word in open.into_iter().flatten() {
-                let mut turns = entries.iter().filter(|e| e["kind"] == "turn");
-                let turn = turns.find(|turn| turn["at"] == word["at"]).unwrap();
-                assert_eq!(turn["by"], word["seat"], "whose words are led to");
-                *word = json!([word["seat"], turn["words"]]);
-            }
-            entry
-        })
-        .collect()
-}
-
-/// A seat's turn that says `words`, which make it `says`, as the room is told it.
-fn turn(seat: &str, says: &str, words: &str) -> Value {
-    json!({"by": seat, "kind": "turn", "says": says, "words": words, "earlier_text": null,
-        "after_the_end": false})
-}
+use std::time::{Duration, UNIX_EPOCH};
 
 /// A seat's turn that adds nothing.
 fn nothing(seat: &str) -> Value {
@@ -223,7 +172,7 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
           ["critic", "nothing to add", when(10), {NOTHING:?}],
           ["The meeting ended here: its text was settled.", when(11)],
         ], "the transcript");
-        same(saidBy(["roomSpec", "roomStands"]), ["{SPEC_REL}", "Settled"], "its head");
+        same(saidBy(["roomName", "roomStands"]), ["{SPEC_REL}", "Settled"], "its head");
         "##,
         author = json!(author),
         marked = json!(marked),
@@ -316,7 +265,8 @@ fn of_the_pair(seat: &str, attempt: u32) -> SeatTurn<'_> {
 /// HOW A MEETING STANDS, over the shapes calls leave on the record. A request a later one of its seat's
 /// replaced shows nothing; what a dead call asked for reads as asked, with no answer yet, and the
 /// meeting as open; and one its author closed reads as closed, over the seat that owed a turn, with a
-/// turn asked for before the close and recorded after it standing after the mark.
+/// turn asked for before the close and recorded after it standing after the mark. A result that stands
+/// ahead of its request is told once, at the request, as its words or as its loss.
 #[test]
 fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
     type Seed = fn(&Path);
@@ -340,11 +290,19 @@ fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
         seed_critique(root, &[(TYPE_SPAWN_RESULT, late)]);
         emit_decision(root, &deciding("d-9", "it landed"));
     };
+    let ahead: Seed = |root| {
+        seed_turn_words(root, of_the_pair("critic", 0), REMARK);
+        let lost = SpawnResult::failed(turn_spawn_id(SPEC_HASH, "builder", 0), "it ended");
+        let lost = serde_json::to_value(&lost).unwrap();
+        seed_critique(root, &[(TYPE_SPAWN_RESULT, lost)]);
+        seed_turn_start(root, of_the_pair("critic", 0));
+        seed_turn_start(root, of_the_pair("builder", 0));
+    };
     let close = close_decision(SPEC_REL, SPEC_HASH);
     let mut late = nothing("builder");
     late["after_the_end"] = json!(true);
     // (the case, its record, how it stands, what is told; `by` of the close is filled in below)
-    let cases: [(&str, Seed, &str, Vec<Value>); 3] = [
+    let cases: [(&str, Seed, &str, Vec<Value>); 4] = [
         (
             "a request replaced",
             replaced,
@@ -356,6 +314,15 @@ fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
             left_open,
             "open",
             vec![nothing("critic"), asked("builder")],
+        ),
+        (
+            "results ahead of their requests",
+            ahead,
+            "open",
+            vec![
+                turn("critic", "remark", REMARK),
+                json!({"by": "builder", "kind": "lost", "why": "it ended"}),
+            ],
         ),
         (
             "closed by its author",
@@ -549,8 +516,9 @@ fn with_no_log_and_with_no_meeting_the_room_says_so_and_makes_no_file() {
     let drive = over_the_room(&format!(
         r##"
         askedRoom[1](true, {none}); await settle();
+        const unlisted = document.getElementById("roomUnlisted").textContent;
         same(saidBy(["roomNone", "roomWhole"]), ["No meeting is on record. " +
-          "Hold one with rigger critique <spec>. A meeting held before turns were recorded is not listed.", null], "none");
+          "Hold one with rigger critique <spec>. " + unlisted, null], "none");
         same([location.hash, replaced], ["#/room", []], "the address names none");
         "##
     ));
@@ -713,7 +681,6 @@ fn a_decision_leads_to_its_message_and_that_to_the_words_it_was_made_over() {
         const answer = async function(){{ await settle(); askedRoom[askedRoom.length - 1](true, ROOM); await settle(); }};
         const marked = function(){{ const li = list("roomTranscript").filter(function(li){{
           return li.getAttribute("aria-current") === "true"; }}); same(li.length, 1, "one is marked"); return li[0]; }};
-        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
         await answer();
         same(list("roomDecisions").map(texts), [
           ["request r-1", "what the author asked", AUTHOR + ", " + at(decided[0])],
@@ -963,22 +930,6 @@ fn a_record_that_is_a_decision_and_an_answer_is_told_once() {
     );
 }
 
-/// `drive` over the open page, with `drawn`, the transcript as each entry's own texts, and `meetings`,
-/// the list beside it as each one's texts, the one shown after a `>`.
-fn over_the_room(drive: &str) -> String {
-    format!(
-        r##"
-        const list = function(id){{ return document.getElementById(id).kids; }};
-        const drawn = function(){{ return list("roomTranscript").map(texts); }};
-        const meetings = function(){{ return list("roomList").map(function(li){{
-          const shown = li.kids[0].getAttribute("aria-current") === "true";
-          return (shown ? [">"] : []).concat(texts(li)); }}); }};
-        await settle();
-        same(askedRoom.length, 2, "asked at its showing and once the stream is open");
-        {drive}"##
-    )
-}
-
 /// A room of three meetings and one of them whole, `entries` its messages, at [`WHEN`].
 fn a_room(entries: Value) -> Value {
     json!({
@@ -1162,7 +1113,7 @@ fn a_meeting_and_a_message_each_have_an_address() {
         same(askedRoom.map(function(asked){{ return asked.url; }}), ["{ROOM}?at=1", "{ROOM}?at=1"], "none is named");
         askedRoom[1](true, ROOM); await settle();
         same([location.hash, replaced], ["#/room/meeting/specs/1-a.md?at=1", ["#/room/meeting/specs/1-a.md?at=1"]], "it is named");
-        same(saidBy(["roomSpec", "roomStands", "roomSaid"]), ["specs/1-a.md", "Closed by its author", null], "and drawn");
+        same(saidBy(["roomName", "roomStands", "roomSaid"]), ["specs/1-a.md", "Closed by its author", null], "and drawn");
         same(meetings(), [["specs/2 b?.md", "Open", "last word " + JAN + "11:29 PM"],
           [">", "specs/1-a.md", "Closed by its author", "last word " + JAN + "11:30 PM"],
           ["specs/3-c.md", "Settled", "last word Dec 31, 2025, 11:30 PM"]], "the list");
@@ -1186,12 +1137,12 @@ fn a_meeting_and_a_message_each_have_an_address() {
         same(saidBy(["roomSaid"]), ["No meeting on specs/none.md had begun by this moment."], "one not met on by then");
         location.hash = "#/room/meeting/specs/none.md";
         await last("{ROOM}?spec=specs%2Fnone.md", ABSENT);
-        same([saidBy(["roomSpec", "roomStands", "roomSaid"]), drawn()],
+        same([saidBy(["roomName", "roomStands", "roomSaid"]), drawn()],
           [[null, null, "No meeting on specs/none.md is on record."], []], "a spec never met on");
         same(meetings().length, 3, "the list stands");
         location.hash = "#/room/elsewhere";
         await last("{ROOM}", ROOM);
-        same([location.hash, saidBy(["roomSaid", "roomSpec"])], ["#/room/elsewhere",
+        same([location.hash, saidBy(["roomSaid", "roomName"])], ["#/room/elsewhere",
           ["This address names no meeting and no message.", null]], "an address of neither");
         "##
     ));
@@ -1741,6 +1692,75 @@ fn at_a_moment_the_room_holds_what_was_recorded_by_then() {
     }
     let refused = http_probe(&served, &format!("{ROOM}?at=noon")).unwrap();
     assert!(refused.starts_with("HTTP/1.1 400 "), "{refused}");
+}
+
+/// RESULTS THAT STAND AHEAD OF THEIR REQUESTS, told by the dash that was up before them: given a seat's words
+/// and a session of the other found silent, both recorded before either was asked for, there is no meeting
+/// until the first request, where the words are told; the loss is told at its own request; the seat lost
+/// reads as asked only once it is asked again; and a decision then leads to the words at their request. At
+/// each of those moments the same is told afterwards, and a dash started then tells the same.
+#[test]
+fn an_open_room_tells_a_result_ahead_of_its_request_once_it_is_asked_for() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, PAIR_WORKFLOW);
+    init_event_log(root);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let none = json!({"meetings": [], "meeting": null});
+    let (critic, builder) = (of_the_pair("critic", 0), of_the_pair("builder", 0));
+    seed_turn_words(root, critic, REMARK);
+    assert_eq!(
+        json_at(&served, ROOM),
+        none,
+        "words of a turn not asked for"
+    );
+    let silent = SpawnResult::liveness_fault(builder.id(), "it went silent", "hang");
+    let silent = serde_json::to_value(&silent).unwrap();
+    seed_critique(root, &[(TYPE_SPAWN_RESULT, silent)]);
+    assert_eq!(json_at(&served, ROOM), none, "a loss of one not asked for");
+
+    let words = turn("critic", "remark", REMARK);
+    let lost = json!({"by": "builder", "kind": "lost", "why": "it went silent"});
+    let asked = json!({"by": "builder", "kind": "asked"});
+    let decision = json!({"by": clone_at(root).1, "kind": "decision", "id": "d-1",
+        "summary": "it renders once", "request": null, "answers": null, "closes": false,
+        "open": [["critic", REMARK]]});
+    let (again, decided) = (
+        of_the_pair("builder", 1),
+        deciding("d-1", "it renders once"),
+    );
+    // (what is recorded next, all that is told from then on)
+    type Step<'a> = (&'a dyn Fn(), Vec<Value>);
+    let steps: [Step; 4] = [
+        (&|| seed_turn_start(root, critic), vec![words.clone()]),
+        (
+            &|| seed_turn_start(root, builder),
+            vec![words.clone(), lost.clone()],
+        ),
+        (
+            &|| seed_turn_start(root, again),
+            vec![words.clone(), lost.clone(), asked.clone()],
+        ),
+        (
+            &|| emit_decision(root, &decided),
+            vec![words, lost, asked, decision],
+        ),
+    ];
+    let mut by_then = Vec::new();
+    for (record, tells) in steps {
+        record();
+        let room = json_at(&served, ROOM);
+        assert_eq!(listed(&room), pairs(&[(SPEC_REL, "open")]));
+        assert_eq!(told(root, &room), tells);
+        let entries = room["meeting"]["entries"].as_array().unwrap();
+        by_then.push((entries.last().unwrap()["at"].clone(), room));
+    }
+    for (at, room) in &by_then {
+        let then = json_at(&served, &format!("{ROOM}?at={at}"));
+        assert_eq!(then, *room, "as it stood at {at}");
+    }
+    assert_eq!(room_of(root, None), by_then[3].1, "a dash started now");
 }
 
 /// STEPPING BACK WITH THE SLIDER asks for the room at that moment, once, since nothing recorded later

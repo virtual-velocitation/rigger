@@ -179,8 +179,8 @@ pub fn stage_max_retries(stage: &Stage, defaults: &Defaults) -> u32 {
 /// One [`Blocker`] per unit that has NOT integrated (an integrated unit is done, not a
 /// blocker): [`Kind::Waiting`] for one `waiting` names ([`crate::questions::waiting`]),
 /// [`Kind::Resumed`] while an operator's grant is in effect, and any other keyed by its [`Status`]:
-/// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`, or
-///   [`Kind::Checking`] while a check-in's first checks run;
+/// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on the attempt it reads as
+///   ([`ledger::Unit::reads_as`]), or [`Kind::Checking`] while a check-in's first checks run;
 /// - `Verified` -> [`Kind::Reviewing`];
 /// - `Reviewed` -> [`Kind::ApprovedNotIntegrated`];
 /// - `Failed` -> [`Kind::RejectRecurrence`] `#attempts/max` (mid-remediation), `max` the
@@ -242,7 +242,7 @@ pub fn classify(
                 Kind::Checking
             }
             Status::Pending | Status::Grounding | Status::Red | Status::Green => Kind::Building {
-                attempt: u.attempts + 1,
+                attempt: u.reads_as(),
             },
         };
         out.push(Blocker {

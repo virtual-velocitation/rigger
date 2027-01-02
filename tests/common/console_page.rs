@@ -2,6 +2,7 @@
 //! markup, and the built binary's dash it is served by: what the suites of the console's views
 //! share. Mounted once by `tests/all.rs`; a suite reaches it with `use crate::console_page;`.
 
+use crate::common::cli::rigger_file;
 pub use crate::common::cli::{dash_over, json_at};
 use crate::common::fixtures::at;
 use crate::common::served::{
@@ -12,11 +13,13 @@ use miniz_oxide::inflate::decompress_to_vec_zlib;
 use rigger::code_view::Compared;
 use rigger::composed::Label;
 use rigger::dash::GraphLabel;
-use rigger::eventstore::{Event, Position};
+use rigger::eventstore::sqlite::Store;
+use rigger::eventstore::{Direction, Event, EventStore, Filter, Position};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -201,12 +204,13 @@ fn page_elements(page: &str) -> Value {
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
 /// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url`, each
-/// for the specs' meetings in `askedRoom` with its `url`, each for the project's messages in
+/// for the meetings on specs and pieces in `askedRoom` with its `url`, each for the project's messages in
 /// `askedMessages` with its `url` and each
 /// for the file of the project's understanding in `askedUnderstanding` with its `url` and each for the
 /// run's state in `askedState`, until the driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
-/// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
+/// `elapse`. A click on a fold's summary opens the fold or closes it, which is told after the click is.
+/// An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
 /// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not. `broughtIntoView` is the element last scrolled to, which a driver
 /// sets to null to stand for a reader who has scrolled away. The `bottom` a driver sets on an element is where
@@ -232,7 +236,8 @@ El.prototype = {
   fire: function(t, e){ (this.on[t] || []).forEach(function(f){ f(e || {}); }); },
   click: function(){ this.fire("click");
     if (this.download) downloads.push([this.download, __files.get(this.href)]);
-    else if (this.tagName === "A") location.hash = this.getAttribute("href"); },
+    else if (this.tagName === "A") location.hash = this.getAttribute("href");
+    else if (this.tagName === "SUMMARY") { this.parent.open = !this.parent.open; this.parent.fire("toggle"); } },
   open: false,
   showModal: function(){ if (this.open) throw new Error("the dialog is open"); this.open = true; },
   close: function(){ this.open = false; },
@@ -486,6 +491,85 @@ pub fn over_the_palette(drive: &str) -> String {
           {{ word: word, parts: parts, reached: parts.length, nearest: [], tests_hidden: 0 }}, more); }};
         const found = function(words, withheld){{ return {{ words: words, asked: words.length, withheld: withheld || null }}; }};
         await settle();
+        {drive}"##
+    )
+}
+
+/// The route the page asks for the meetings on specs and pieces.
+pub const ROOM: &str = "/api/console/room";
+
+/// What the built dash over `root` answers of the meetings, and of the one on the spec `spec` where one is
+/// named.
+pub fn room_of(root: &Path, spec: Option<&str>) -> Value {
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asked = spec.map(|spec| format!("{ROOM}?spec={}", escaped(spec)));
+    json_at(&served, asked.as_deref().unwrap_or(ROOM))
+}
+
+/// The messages and marks of the meeting `room` holds, each without its place and its time, which are
+/// first held to be those of the record at that place in the log of `root`, in the log's order. Each word
+/// a decision leads to stands as its seat and what that seat's turn, at the place named, says, and the turn a
+/// seat's record was made in as whose the entry at the place named is and what it is. Each is held
+/// to say that it decides something where it is a decision or an answer that says something, and no other.
+pub fn told(root: &Path, room: &Value) -> Vec<Value> {
+    let log = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
+    let all = log.read_all(0, Direction::Forward, &Filter::default());
+    let secs = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let recorded: BTreeMap<u64, u64> = (all.unwrap().iter())
+        .map(|e| (e.position, secs(e.recorded_at)))
+        .collect();
+    let entries = room["meeting"]["entries"].as_array().unwrap();
+    let places: Vec<u64> = entries.iter().map(|e| e["at"].as_u64().unwrap()).collect();
+    assert!(places.is_sorted(), "in the order of the log: {places:?}");
+    (entries.iter())
+        .map(|entry| {
+            let mut entry = entry.clone();
+            let is_one = entry["kind"] == "decision" || entry["kind"] == "ruling";
+            let decides = is_one || entry["answers"]["says"].is_string();
+            let row = entry.as_object_mut().unwrap();
+            assert_eq!(row.remove("decides"), Some(json!(decides)), "{row:?}");
+            let at = row.remove("at").unwrap().as_u64().unwrap();
+            let when = row.remove("when").unwrap().as_u64().unwrap();
+            assert_eq!(when, recorded[&at], "when the record at {at} was made");
+            let open = row.get_mut("open").and_then(Value::as_array_mut);
+            for word in open.into_iter().flatten() {
+                let mut turns = entries.iter().filter(|e| e["kind"] == "turn");
+                let turn = turns.find(|turn| turn["at"] == word["at"]).unwrap();
+                assert_eq!(turn["by"], word["seat"], "whose words are led to");
+                *word = json!([word["seat"], turn["words"]]);
+            }
+            if let Some(turn) = row.get_mut("made_in") {
+                let led_to = entries.iter().find(|e| e["at"] == *turn).unwrap();
+                *turn = json!([led_to["by"], led_to["kind"]]);
+            }
+            entry
+        })
+        .collect()
+}
+
+/// A seat's turn that says `words`, which make it `says`, as the room is told it.
+pub fn turn(seat: &str, says: &str, words: &str) -> Value {
+    json!({"by": seat, "kind": "turn", "says": says, "words": words, "earlier_text": null,
+        "after_the_end": false})
+}
+
+/// `drive` over the open page, with `drawn`, the transcript as each entry's own texts, `meetings`,
+/// the list beside it as each one's texts, the one shown after a `>`, `links`, each link within an element, in
+/// order, `fold`, what an entry of that list folds, and `pieces`, the line of each piece in it.
+pub fn over_the_room(drive: &str) -> String {
+    format!(
+        r##"
+        const list = function(id){{ return document.getElementById(id).kids; }};
+        const drawn = function(){{ return list("roomTranscript").map(texts); }};
+        const meetings = function(){{ return list("roomList").map(function(li){{
+          const shown = li.kids[0].getAttribute("aria-current") === "true";
+          return (shown ? [">"] : []).concat(texts(li)); }}); }};
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        const fold = function(li){{ return li.kids.find(function(e){{ return e.tagName === "DETAILS"; }}); }};
+        const pieces = function(li){{ return fold(li).kids.find(function(e){{ return e.tagName === "UL"; }}).kids; }};
+        await settle();
+        same(askedRoom.length, 2, "asked at its showing and once the stream is open");
         {drive}"##
     )
 }

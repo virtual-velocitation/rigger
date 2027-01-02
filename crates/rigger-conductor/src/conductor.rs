@@ -24,8 +24,9 @@ use crate::failure::{self, Signal};
 use crate::gate::{self, BuildBudget, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::ledger::{
-    self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX, STATUS_CHECKS_START,
-    STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
+    self, deferred_gate_verdict_key, gate_key_attempt, RequiredItem, RunState, MISSING,
+    REVERIFY_INFIX, STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
+    STATUS_REVIEW_ROUND_START,
 };
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
@@ -123,7 +124,7 @@ use rigger_domain::wave::{ready_stages, unit_slug};
 /// Re-exported so this module's own ~150 call sites are unaffected.
 pub use crate::run::STREAM;
 
-pub use crate::ledger::{META_COMPENSATED, REVIEW_ONLY_NO_ARTIFACT};
+pub use crate::ledger::{unit_of_gate_key, META_COMPENSATED, REVIEW_ONLY_NO_ARTIFACT};
 
 /// A gate's trust moving up or down, as older records hold it: neither is emitted. The strings
 /// live in the ledger as the single source and these are re-exports.
@@ -330,30 +331,6 @@ use crate::metrics::STATUS_MEETING_SETTLED;
 pub use crate::metrics::STATUS_SPECULATION_REJECTED;
 
 use crate::ledger::STATUS_REVIEW_TIER;
-/// The `UnitStatus.status` token a durable REVIEW-ROUND-START mark carries (spec 103,
-/// criterion 6, round 3, closing
-/// sdet-u103c6-r3-round-start-sha-live-not-log-derived-across-a-park): [`RunCtx::
-/// review_round_start_sha`] stamps this the FIRST time [`RunCtx::review_unit`] is entered
-/// for a given `(unit, attempt)` - `attempt` already lane-keyed on the speculation path,
-/// exactly like the `verified`/`green` keys it shares the format with - carrying the sha
-/// `dir` holds at THAT moment, in [`META_WORKTREE_SHA`], before any tier has run. A LATER
-/// re-entry for the SAME `(unit, attempt)` - a resumed step after a tier parked, or a
-/// same-call sibling park in a concurrent chunk that leaves the whole round unresolved -
-/// finds this mark already durable and reads the stamped sha back
-/// ([`recorded_review_round_start_sha`]) instead of re-deriving it live from `dir`, which
-/// may by then carry an EARLIER tier's own committed residue: `guard_review_round_tree_
-/// on_tier_err` deliberately skips restoring that residue while ANY tier is still parked
-/// (an in-flight park has not resolved yet, so it could not have left new residue to
-/// guard against - see that function's own doc comment), so a live re-read would silently
-/// adopt the residue as the round's own new baseline the moment a later entry recomputed
-/// it. Like [`STATUS_ADOPTION_RECORDED`] this is deliberately NOT a [`ledger::Status`]
-/// variant, so `Status::parse` returns `None` and both the ledger and metrics folds
-/// ignore it - the mark exists purely as log-derived ground truth for this one read.
-///
-/// In a unit's meeting (spec 234) each turn of its builder's records one more
-/// ([`turn_mark_key`]), once every gate is green on what the turn left: from then on that commit is
-/// the one the round judges, so the attempt's LAST mark is the round's baseline.
-const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 
 /// The `UnitStatus` token of a SPAWN SESSION mark: spawn [`META_SPAWN`] of the unit, at the
 /// mark's `attempt` and in its `dir`, ran as the Claude Code session [`META_SESSION_ID`] names (continuing
@@ -563,35 +540,6 @@ fn gate_intersects_radius(inputs: &[String], blast_radius: &[String]) -> bool {
         return true;
     }
     blast_radius.iter().any(|f| any_glob_matches(inputs, f))
-}
-
-/// The producing UNIT of a gate-verdict replay key (`{unit}/gate:{gate}#{attempt}`), used
-/// when seeding the content-address cache from prior GREEN verdicts so the cache value
-/// carries which unit earned the green (provenance the cache-hit evidence cites). A deferred
-/// key (`deferred/gate:{gate}`) yields `"deferred"`; a key with no
-/// `/gate:` marker, any other gate record's, yields `None`. Pure string parse; the domain's
-/// `ledger::scope_of_gate_record` reads the unit of every kind of gate record's key.
-///
-/// Also the one authority `rigger replay` reuses to re-scope the candidate "gate runs"
-/// column to the gates the re-drive actually reaches: it recovers the STAGE a seeded
-/// gate verdict ran under so the composition root can ask whether the candidate config
-/// still declares that gate (a post-merge or skip key carries no `/gate:` infix, so it
-/// yields `None` and is left as recorded).
-pub fn unit_of_gate_key(key: &str) -> Option<&str> {
-    key.split_once("/gate:").map(|(unit, _)| unit)
-}
-
-/// The ATTEMPT ordinal a gate-run key ran under, recovered from the
-/// `{unit}/gate:{gate}#{attempt}~retry{n}` grammar [`gate_key`] mints. Distinct attempts are
-/// distinct gate runs (a re-implementation re-gates), so the gate-outcome read
-/// ([`recorded_gate_outcome`]) and the attempt high-water ([`RunCtx::gate_verdict_high_water`])
-/// read it to tell attempts apart. The run segment AFTER `/gate:` (never the whole key) is read
-/// by [`spawn::attempt_of`], the one owner of the `#{attempt}~retry{n}` tail, so neither a `#` in
-/// the unit portion nor an infra rerun's retry ordinal is mis-read as the attempt. A key with no
-/// `/gate:` infix (a skip or post-merge key) or no `#` yields `None`.
-fn gate_key_attempt(key: &str) -> Option<u32> {
-    let (_, run) = key.split_once("/gate:")?;
-    run.contains('#').then(|| spawn::attempt_of(run))
 }
 
 /// The content address of a gate run (spec 12, unit 1): a stable digest over the gate
@@ -12103,7 +12051,8 @@ struct HandBack<'h> {
 
 /// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account it owes, an answer that fits for each
 /// of `files`, by path, or several of them. A record of one says what its writer is told, whatever its tree
-/// holds by then ([`Missing::on`]).
+/// holds by then ([`Missing::on`]), and how a lane's meeting ended is read from its `files`
+/// ([`crate::metrics::MeetingEnd::Failed`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Missing {
@@ -12129,9 +12078,6 @@ impl Missing {
         serde_json::from_value(mark[MISSING].clone()).unwrap_or_default()
     }
 }
-
-/// The field of a mark that says what a hand-back lacked ([`Missing`]).
-const MISSING: &str = "missing";
 
 /// That a writer changed `files` and its account has no answer that fits for them, each named.
 fn no_answer(files: &[String]) -> String {

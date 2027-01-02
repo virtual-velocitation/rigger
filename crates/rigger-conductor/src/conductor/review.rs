@@ -1491,9 +1491,8 @@ impl RunCtx<'_> {
     /// attempt, so what it ruled stands at whichever infra round or retry it ruled, and is read from the
     /// run's record: a host asked to answer for it could lose that answer to an outage, and the
     /// adjudicator asked anew would find the claim that called it decided and nothing open. A verdict that
-    /// blames infrastructure ruled on nothing ([`spawn::rejects_for_infra`]), and a spawn that failed or
-    /// ended with no verdict line gave none ([`spawn::SpawnResult::gives_a_verdict`]), so after either it
-    /// is asked anew.
+    /// blames infrastructure, a spawn that failed and one that ended with no verdict line ruled on nothing
+    /// ([`spawn::SpawnResult::gives_a_ruling`]), so after any of them it is asked anew.
     fn verdict_given(
         &self,
         unit: &str,
@@ -1505,8 +1504,7 @@ impl RunCtx<'_> {
         let given = results.find(|result| {
             spawn::unit_of(&result.id) == Some(unit)
                 && spawn::attempt_of(&result.id) == attempt
-                && result.gives_a_verdict()
-                && !spawn::rejects_for_infra(&result.output)
+                && result.gives_a_ruling()
         });
         Ok(given.map(|given| {
             let resolved_model = given.meta_str(spawn::META_RESOLVED_MODEL);

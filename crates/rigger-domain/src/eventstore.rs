@@ -1518,8 +1518,8 @@ impl Watch {
 
 /// The events of some types on one stream, kept by a reader that asks for them again and again: each
 /// asking reads what was recorded since the one before it and no more, and nothing where its [`Watch`]es
-/// saw nothing new. Of what it reads it keeps the events its reader has a use for. The stream is one that
-/// loses no event of those types.
+/// saw nothing new. Of what it reads it keeps the events its reader has a use for, each also once the stream
+/// has lost it, as a reset moves some types of an ended run's.
 pub struct Kept {
     stream: &'static str,
     types: &'static [&'static str],
@@ -1552,6 +1552,12 @@ impl Kept {
         }
     }
 
+    /// This, whose first read begins at the revision `next` and passes over what stands before it.
+    pub fn beginning_at(mut self, next: Revision) -> Self {
+        self.next = next;
+        self
+    }
+
     /// Where the last event read stands, kept or not, `None` before the first. A record that no longer holds
     /// it there is not the one it was read from, or was put back to an earlier copy.
     pub fn last(&self) -> Option<&Place> {
@@ -1572,15 +1578,22 @@ impl Kept {
             has_moved |= watch.moved(store, self.stream, event_type)?;
         }
         if has_moved {
-            let types = TypeSelection::Only(self.types);
-            let since = store.read_stream_typed(self.stream, self.next, types)?;
-            if let Some(last) = since.last() {
-                self.next = last.revision + 1;
-                self.last = Some((last.position, last.id.clone()));
-            }
-            self.events.extend(since.into_iter().filter(self.keeps));
+            self.read_on(store)?;
         }
         self.watches = watches;
+        Ok(())
+    }
+
+    /// [`Self::read`] with no look for anything new first, for a reader that asks that of the log's head: a
+    /// look for the newest event of a rare type can cost a store every record since that event.
+    pub fn read_on(&mut self, store: &dyn EventStore) -> Result<(), Error> {
+        let types = TypeSelection::Only(self.types);
+        let since = store.read_stream_typed(self.stream, self.next, types)?;
+        if let Some(last) = since.last() {
+            self.next = last.revision + 1;
+            self.last = Some((last.position, last.id.clone()));
+        }
+        self.events.extend(since.into_iter().filter(self.keeps));
         Ok(())
     }
 }
@@ -1665,6 +1678,36 @@ mod watch_tests {
                 _ => None,
             });
             assert_eq!(reads, read, "asking {n}");
+        }
+    }
+
+    /// READ ON with no look for anything new, by a reader that has asked that of the log itself: each reading
+    /// is the one read of what follows the last, the first from where the reader begins, and one that fails
+    /// loses nothing.
+    #[test]
+    fn a_reader_that_reads_on_begins_where_it_says_and_looks_for_nothing() {
+        let types = ["A", "C", "A", "B"].iter();
+        let all: Vec<Event> = (types.map(|type_| ev_value(type_, serde_json::json!({})))).collect();
+        let mut kept = Kept::new("run", &["A", "B"], |_| true).beginning_at(1);
+        // (how much of the log is there, whether the read is answered, the places kept, where it reads from)
+        let readings: [(usize, bool, &[Position], Revision); 5] = [
+            (2, true, &[], 1),
+            (3, false, &[], 1),
+            (3, true, &[3], 1),
+            (4, true, &[3, 4], 3),
+            (4, true, &[3, 4], 4),
+        ];
+        for (n, (held, is_answered, places, begins)) in readings.into_iter().enumerate() {
+            let log = HandBuiltLog::new("run", all[..held].to_vec());
+            let store = ReadCountingStore::new(&log).capped(is_answered.into());
+            assert_eq!(kept.read_on(&store).is_ok(), is_answered, "reading {n}");
+            let kept: Vec<Position> = kept.events().iter().map(|e| e.position).collect();
+            assert_eq!(kept, places, "reading {n}");
+            let reads = store.reads();
+            let [CountedRead::Typed { from, .. }] = &reads[..] else {
+                panic!("reading {n} is one typed read: {reads:?}");
+            };
+            assert_eq!(*from, begins, "reading {n}");
         }
     }
 

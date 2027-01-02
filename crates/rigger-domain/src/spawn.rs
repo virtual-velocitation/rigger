@@ -249,6 +249,15 @@ pub fn review_step_of(role: &str) -> Option<(ReviewKind, u32)> {
     (kind != ReviewKind::Adjudicator || k == 1).then_some((kind, k))
 }
 
+/// Whether the spawn `id` is an ADJUDICATOR's: its role token ([`spawn_role`]) reads as that kind
+/// ([`review_step_of`]).
+pub fn is_an_adjudicators(id: &str) -> bool {
+    matches!(
+        review_step_of(spawn_role(id)),
+        Some((ReviewKind::Adjudicator, _))
+    )
+}
+
 /// `role` split at [`STEP_TOKEN_SEPARATOR`] into its token and step ordinal: a role with no
 /// separator is step 1, and a suffix [`step_suffix`] refuses is `None`.
 fn step_token(role: &str) -> Option<(&str, u32)> {
@@ -1045,20 +1054,22 @@ impl SpawnResult {
             .to_string()
     }
 
-    /// Whether this is an ADJUDICATOR result: the role token of its spawn id (see
-    /// [`spawn_role`]) reads as the adjudicator kind through [`review_step_of`]. Only an
+    /// Whether this is an ADJUDICATOR result ([`is_an_adjudicators`]). Only an
     /// adjudicator result carries a gating verdict, so only it disposes a review's findings.
     pub fn is_adjudicator(&self) -> bool {
-        matches!(
-            review_step_of(spawn_role(&self.id)),
-            Some((ReviewKind::Adjudicator, _))
-        )
+        is_an_adjudicators(&self.id)
     }
 
     /// Whether this is a verdict its review's adjudicator gave: an adjudicator's result that is no error
     /// and carries a verdict line ([`has_verdict_line`]), one that blames infrastructure included.
     pub fn gives_a_verdict(&self) -> bool {
         self.is_adjudicator() && !self.is_error() && has_verdict_line(&self.output)
+    }
+
+    /// Whether this is a RULING: a verdict its adjudicator gave ([`Self::gives_a_verdict`]) that blames no
+    /// infrastructure ([`rejects_for_infra`]), which would have judged nothing.
+    pub fn gives_a_ruling(&self) -> bool {
+        self.gives_a_verdict() && !rejects_for_infra(&self.output)
     }
 
     /// Parse this ADJUDICATOR result's grown verdict line (spec 11) into its
@@ -1298,8 +1309,8 @@ pub fn has_ended_lenient(events: &[Event], id: &str) -> bool {
         .is_some_and(|result| is_an_end(&result))
 }
 
-/// Whether `result`, the latest of its spawn, ended it ([`ended_by`]).
-fn is_an_end(result: &SpawnResult) -> bool {
+/// Whether `result` is one that ends its spawn ([`ended_by`]).
+pub(crate) fn is_an_end(result: &SpawnResult) -> bool {
     !result.is_liveness_fault()
 }
 
@@ -1713,25 +1724,31 @@ mod tests {
     }
 
     /// A VERDICT GIVEN is an adjudicator's result with a verdict line and no error, an approve, a reject and
-    /// one that blames infrastructure alike.
+    /// one that blames infrastructure alike. It is a RULING unless it blames infrastructure.
     #[test]
-    fn a_result_gives_a_verdict_by_its_role_its_line_and_its_ending_in_no_error() {
+    fn a_result_gives_a_verdict_by_its_role_its_line_and_its_ending_in_no_error_and_rules_by_its_cause(
+    ) {
         const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
         let (approve, judge) = (r#"{"verdict":"approve"}"#, "u/adjudicator#0~retry3");
         let errored = SpawnResult {
             error: "the session ended".to_string(),
             ..SpawnResult::ok(judge, approve)
         };
-        for (result, gives) in [
-            (SpawnResult::ok(judge, approve), true),
-            (SpawnResult::ok(judge, r#"{"verdict":"reject"}"#), true),
-            (SpawnResult::ok(judge, INFRA), true),
-            (SpawnResult::ok(judge, "The read is scoped."), false),
-            (SpawnResult::ok(judge, ""), false),
-            (errored, false),
-            (SpawnResult::ok("u/adversary#0", approve), false),
+        for (result, gives, rules) in [
+            (SpawnResult::ok(judge, approve), true, true),
+            (
+                SpawnResult::ok(judge, r#"{"verdict":"reject"}"#),
+                true,
+                true,
+            ),
+            (SpawnResult::ok(judge, INFRA), true, false),
+            (SpawnResult::ok(judge, "The read is scoped."), false, false),
+            (SpawnResult::ok(judge, ""), false, false),
+            (errored, false, false),
+            (SpawnResult::ok("u/adversary#0", approve), false, false),
         ] {
             assert_eq!(result.gives_a_verdict(), gives, "{result:?}");
+            assert_eq!(result.gives_a_ruling(), rules, "{result:?}");
         }
     }
 

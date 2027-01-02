@@ -603,8 +603,8 @@ impl InfraRetries {
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,
 ///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`]), never an
 ///   outage.
-/// - [`CAUSE_UNANSWERED`]: the builder changed files in the unit's meeting and had no ask left to answer
-///   for them in (spec 221), so no gate and no reviewer judged them.
+/// - [`CAUSE_UNANSWERED`]: files the builder changed in the unit's meeting and never answered for
+///   ([`ledger::CAUSE_UNANSWERED`]).
 pub(super) const CAUSE_REJECT: &str = ledger::CAUSE_REJECT;
 pub(super) const CAUSE_INTEGRATE_CONFLICT: &str = "integrate-conflict";
 pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
@@ -612,7 +612,7 @@ pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
 pub(super) const CAUSE_INFRA_REVIEW: &str = "infra:review";
 pub(super) const CAUSE_INFRA_HANDOVER: &str = "infra:handover";
 pub(super) const CAUSE_GIT_REFUSED: &str = ledger::CAUSE_GIT_REFUSED;
-pub(super) const CAUSE_UNANSWERED: &str = "unanswered";
+pub(super) const CAUSE_UNANSWERED: &str = ledger::CAUSE_UNANSWERED;
 
 /// The most characters of a missed hand-over's last line its evidence records.
 pub(super) const HANDOVER_LAST_LINE_CHARS: usize = 200;
@@ -640,7 +640,7 @@ pub(super) fn review_failure_cause(reason: &str) -> String {
     }
 }
 
-/// The `gate:<name>` cause (spec 69, criterion 3) for a plain gate-suite failure: the
+/// The [`ledger::gate_cause`] (spec 69, criterion 3) for a plain gate-suite failure: the
 /// FIRST failing gate's id, parsed off the `"{gate}: {evidence}"` convention
 /// [`RunCtx::run_gates`] already formats every evidence string with. Falls back to
 /// `gate:unknown` on empty evidence - defensive; `run_gates` never returns a failing
@@ -651,5 +651,5 @@ pub(super) fn gate_failure_cause(evidence: &[String]) -> String {
         .and_then(|e| e.split_once(": "))
         .map(|(name, _)| name)
         .unwrap_or("unknown");
-    format!("{}{name}", ledger::CAUSE_GATE_PREFIX)
+    ledger::gate_cause(name)
 }
