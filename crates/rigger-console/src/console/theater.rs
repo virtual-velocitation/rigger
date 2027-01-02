@@ -11,15 +11,24 @@ use crate::cycle::in_order_of_needs;
 use crate::eventstore::Event;
 use crate::ledger::{Status, Unit};
 
-/// A stage of a declared workflow, as much of it as drawing a run in it takes: what the server
-/// sends the page of it, and the page hands [`theater`].
+/// A stage of a workflow, as much of it as the page is sent: in the server's answer of the one the
+/// project declares, which the page hands [`theater`], and in the mark of a record that pins a run's
+/// definition ([`META_STAGES`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeclaredStage {
     pub name: String,
     pub needs: Vec<String>,
     /// Whether it is the one that fans out into the pieces of the work.
     pub fans_out: bool,
+    /// The gates it declares, in declared order.
+    #[serde(default)]
+    pub gates: Vec<String>,
 }
+
+/// The metadata key under which a record of the page's feed that pins its run's definition carries
+/// the stages it put in force (spec 326), as the JSON of an `Option<Vec<DeclaredStage>>`: `null`
+/// where none is on record. No other record has it. The dash writes it and the core restores it.
+pub const META_STAGES: &str = "stages";
 
 /// A run drawn in the workflow it is handed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -122,6 +131,7 @@ pub(super) mod tests {
             name: name.to_string(),
             needs: needs.iter().map(|need| need.to_string()).collect(),
             fans_out,
+            gates: Vec::new(),
         }
     }
 

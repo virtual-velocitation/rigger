@@ -524,6 +524,7 @@ pub fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
         name: name.to_string(),
         needs: needs.iter().map(|need| need.to_string()).collect(),
         fans_out,
+        gates: Vec::new(),
     }
 }
 
