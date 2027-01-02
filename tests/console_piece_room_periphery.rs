@@ -2155,7 +2155,7 @@ fn a_meeting_in_which_nobody_answered_is_listed_while_its_run_stands_and_opens_b
 /// recorded, its meeting reads as left by a dash up all along as by one started since, before a reset and after
 /// it, with the seat that never answered; and one nobody answered in is not listed and opens by its address. Once
 /// the clone is there again its meetings read as they did; and where a reset moved its records meanwhile, the
-/// meeting somebody spoke in is listed still and opens whole, by either dash.
+/// meeting somebody spoke in is listed still and opens whole, by either dash, and so it does as its run goes on.
 #[test]
 fn the_meetings_of_a_clone_that_is_gone_read_as_left_until_it_is_there_again() {
     let (dir, ..) = a_run_under_way();
@@ -2210,6 +2210,19 @@ fn the_meetings_of_a_clone_that_is_gone_read_as_left_until_it_is_there_again() {
         let stands = line.map(|line| json!([line["attempt"], line["stands"]]));
         assert_eq!(stands, Some(json!([0, "open"])), "{case}: in the list");
         assert_eq!(rooms[0]["meeting"], stood[0]["meeting"], "{case}: opened");
+    }
+
+    record(root, ours, [says(&sdet, NOTHING), fails(0)]);
+    let heard = [
+        said("lens:arch", "remark", REMARK),
+        said("lens:sdet", "nothing", NOTHING),
+        ended(),
+    ];
+    for (case, rooms) in [("up all along", answers()), ("started since", fresh())] {
+        let line = &rooms[0]["meetings"][0]["meetings"][0];
+        let stands = [&line["attempt"], &line["stands"]];
+        assert_eq!(stands, [&json!(0), &json!("failed")], "{case}: gone on");
+        assert_eq!(told(root, &rooms[0]), heard, "{case}: gone on, opened");
     }
 }
 
