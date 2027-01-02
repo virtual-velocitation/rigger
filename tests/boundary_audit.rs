@@ -26,6 +26,8 @@
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition,
 //!    `run_branch_at`, the start's refusal while the shared branch still exists and any caller
 //!    still handing it to a reader hold.
+//!    Beside them, NO INNER RING REACHES OUTSIDE ITSELF: the domain's production code names no
+//!    `std::fs`, and the conductor's neither the environment, a process nor the network.
 //! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. Every workspace crate inherits the root manifest's
 //!    lints, and no item opts out of one it denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
@@ -1922,6 +1924,102 @@ fn each_scratch_root_from_env_reference_is_reported_by_file_and_item() {
         |root| conductor_sites_naming(root, "scratch_root_from_env"),
         cases,
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rule 2, beside it: what the inner rings may not reach for
+// ---------------------------------------------------------------------------------------------
+
+/// The `std` modules each inner ring's production code may not name, `(sources, modules)`: each is
+/// an adapter's, reached through an interface the composition root injects. The domain's
+/// `clippy.toml` bans the rest of its list, tests included; these are the modules a test of the
+/// crate names and its production code may not, which a Clippy list cannot tell apart.
+const OUTSIDE_MODULES: &[(&str, &[&str])] = &[
+    ("crates/rigger-domain/src/", &["fs"]),
+    ("crates/rigger-conductor/src/", &["env", "net", "process"]),
+];
+
+/// The production sites under `root` where an inner ring names one of its [`OUTSIDE_MODULES`], as
+/// `file:item`: the module's name under `std::`, or with no qualifier and `::` after it, the shape a
+/// call or a `use std::{..}` member takes. Another crate's or module's own `process` is none.
+fn outside_reaches(root: &Path) -> BTreeSet<String> {
+    let reaches = |modules: &[&str], toks: &[RawTok], at: usize| {
+        let before = |back: usize| at.checked_sub(back).and_then(|i| toks.get(i));
+        let qualified = ref_punct(before(1), ":") && ref_punct(before(2), ":");
+        let heads_a_path = ref_punct(toks.get(at + 1), ":") && ref_punct(toks.get(at + 2), ":");
+        toks[at].kind == RawKind::Ident
+            && modules.contains(&toks[at].text.as_str())
+            && if qualified {
+                qualifier_before(toks, at).as_deref() == Some("std")
+            } else {
+                heads_a_path
+            }
+    };
+    OUTSIDE_MODULES
+        .iter()
+        .flat_map(|(sources, modules)| {
+            sites_under(root, sources, |toks, at| reaches(modules, toks, at))
+        })
+        .collect()
+}
+
+#[test]
+fn no_inner_ring_names_what_an_adapter_holds() {
+    assert_eq!(
+        outside_reaches(&repo_root()),
+        BTreeSet::new(),
+        "an inner ring reaches outside itself at each of these sites: take the value, or an \
+         interface, as a parameter"
+    );
+}
+
+#[test]
+fn each_reach_outside_an_inner_ring_is_reported_by_file_and_item() {
+    const FILE: &str = "crates/rigger-conductor/src/lib.rs";
+    let cases: &[SiteCase] = &[
+        (
+            "a call through the full path",
+            FILE,
+            "fn full() {\n    std::env::var(\"X\");\n}\n",
+            &["crates/rigger-conductor/src/lib.rs:full"],
+        ),
+        (
+            "a use of the module and a call through it",
+            FILE,
+            "use std::net;\n\nfn call() {\n    net::TcpStream::connect(a);\n}\n",
+            &[
+                "crates/rigger-conductor/src/lib.rs:<top level>",
+                "crates/rigger-conductor/src/lib.rs:call",
+            ],
+        ),
+        (
+            "a member of a std group",
+            FILE,
+            "use std::{fmt, process::Command};\n",
+            &["crates/rigger-conductor/src/lib.rs:<top level>"],
+        ),
+        (
+            "another module of the name, a value, the macro, a comment, a string and a test item",
+            FILE,
+            "fn quiet(env: &Env) {\n    crate::process::end();\n    let e = env.get(env!(\"X\"));\n    \
+             // std::env::var\n    let s = \"std::env::var\";\n}\n\
+             #[cfg(test)]\nfn probe() {\n    std::env::var(\"X\");\n}\n",
+            &[],
+        ),
+        (
+            "a file the domain reads, and an environment read its clippy.toml bans",
+            "crates/rigger-domain/src/lib.rs",
+            "fn read() {\n    std::fs::read(p);\n}\nfn var() {\n    std::env::var(\"X\");\n}\n",
+            &["crates/rigger-domain/src/lib.rs:read"],
+        ),
+        (
+            "an adapter crate",
+            "crates/rigger-os/src/lib.rs",
+            "fn os() {\n    std::env::var(\"X\");\n}\n",
+            &[],
+        ),
+    ];
+    assert_site_cases(outside_reaches, cases);
 }
 
 // ---------------------------------------------------------------------------------------------
