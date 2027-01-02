@@ -7,12 +7,15 @@
 //! So for a group of the code, a concept and the system: GIVEN a writer who said what one is for, WHEN it is
 //! asked for by its id, or `.` for the system, THEN it has that account while it is mostly the part that was
 //! written of, whatever its number, and a part no account fits lists those of the parts that were.
+//! And so for the owner's correction of any of these (spec 249): GIVEN what `rigger correct` recorded of it,
+//! WHEN it is asked for, THEN it has his words, with the account that would stand without them beside them.
 
 use crate::common;
 use common::cli::{
-    append_whole_events, emit_answers, handed, init_event_log, landed_as, project_of_agents,
-    project_on_main, read_run_events, rigger_command, run_on_arms, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, squash, two_clones, work_on, writers_ask, NO_SPEC_ITEM,
+    append_whole_events, clone_beside, emit_answers, handed, init_event_log, landed_as,
+    project_of_agents, project_on_main, read_run_events, rigger_command, run_on_arms, run_rigger,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, squash, two_clones, work_on, writers_ask,
+    NO_SPEC_ITEM,
 };
 use common::fixtures::{
     ev_value, git_answer, git_ok_with_identity, git_out, lacked, linked_worktree, piece_account,
@@ -34,14 +37,17 @@ use rigger_conductor::prompt_surface::{
     FILE_ON_RECORD, PARTS_KNOWN, REVIEW_ANSWER, REVIEW_PART, REVIEW_PARTS, REVIEW_PARTS_NONE,
 };
 use rigger_domain::prompt_surface::{
-    fill, ACCOUNT_REFUSED_FILES, ACCOUNT_REFUSED_IN_NONE, ACCOUNT_REFUSED_IN_SEVERAL,
-    ACCOUNT_REFUSED_PART, ACCOUNT_REFUSED_PARTS, ACCOUNT_REFUSED_TWICE, PART_BEFORE,
-    PART_BEFORE_UNREAD, PART_BESIDE, PART_CANNOT_TELL, PART_CHANGES, PART_CHANGES_UNTOLD,
-    PART_CONFIRMED, PART_DISPUTED, PART_EARLIER, PART_FILES, PART_FILES_UNTOLD, PART_GENERATED,
-    PART_GONE, PART_IN, PART_MEMBERS, PART_NAMED, PART_NOT_RECORDED, PART_ONLY, PART_PENDING,
-    PART_REFUSED, PART_REPLACED, PART_REVIEWED, PART_REVIEW_ENDED, PART_REVIEW_TO_COME,
-    PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_SYSTEM, PART_UNORDERED,
-    PART_UNSEEN, PART_WHOLE, PART_WITH, PART_WRITTEN, PART_WRITTEN_FOR, PART_WRITTEN_FOR_UNREAD,
+    fill, ACCOUNT_REFUSED_ACCEPTING, ACCOUNT_REFUSED_FILES, ACCOUNT_REFUSED_IN_NONE,
+    ACCOUNT_REFUSED_IN_SEVERAL, ACCOUNT_REFUSED_OWNERS, ACCOUNT_REFUSED_PART,
+    ACCOUNT_REFUSED_PARTS, ACCOUNT_REFUSED_TWICE, CORRECTION_ACCEPTED, CORRECTION_SUMMARY,
+    PART_ACCEPTED, PART_BEFORE, PART_BEFORE_UNREAD, PART_BENEATH, PART_BESIDE, PART_BY_THE_OWNER,
+    PART_CANNOT_TELL, PART_CHANGES, PART_CHANGES_UNTOLD, PART_CONFIRMED, PART_CORRECTED,
+    PART_CORRECTED_AGAIN, PART_DISPUTED, PART_EARLIER, PART_FILES, PART_FILES_UNTOLD,
+    PART_GENERATED, PART_GONE, PART_IN, PART_MEMBERS, PART_NAMED, PART_NOT_RECORDED, PART_ONLY,
+    PART_PENDING, PART_REFUSED, PART_REPLACED, PART_REVIEWED, PART_REVIEW_ENDED, PART_REVIEW_OWNER,
+    PART_REVIEW_TO_COME, PART_REVIEW_UNDECLARED, PART_SIGHT_UNTOLD, PART_STANDS, PART_SYSTEM,
+    PART_UNORDERED, PART_UNSEEN, PART_UNSEEN_CORRECTION, PART_WHOLE, PART_WITH, PART_WRITTEN,
+    PART_WRITTEN_FOR, PART_WRITTEN_FOR_UNREAD,
 };
 use rigger_domain::run::accounts::META_ACCOUNTS;
 use rigger_domain::run::workflow::RecordedStage;
@@ -2463,23 +2469,29 @@ fn is_refused(run: &Run, parts: Value, (at, why): (usize, &str)) {
 
 /// The same, in the words `refusal`.
 fn refuses(run: &Run, parts: &Value, refusal: &str) {
+    let account = Run::telling_parts("u/implementer#0", parts.clone());
+    refuses_to_record(run, &account, refusal);
+}
+
+/// The writer of the piece `u` of `run` is refused the decision `data`, by the command and by its tool alike,
+/// in the words `refusal`, and nothing is recorded.
+fn refuses_to_record(run: &Run, data: &Value, refusal: &str) {
     let (root, spawn) = (run.root, "u/implementer#0");
     let envs = handed(run.whose(), spawn);
     let recorded = || read_run_events(root).len();
     let before = recorded();
-    let account = Run::telling_parts(spawn, parts.clone());
-    let emit = ["emit", TYPE_DECISION_MADE, &account.to_string()];
+    let emit = ["emit", TYPE_DECISION_MADE, &data.to_string()];
     let (_, err, ok) = run_rigger_envs(root, &emit, &envs);
-    assert!(!ok && err.contains(refusal), "{parts}: {err}");
+    assert!(!ok && err.contains(refusal), "{data}: {err}");
     let scratch = tempfile::tempdir().unwrap();
     let session = rigger_command(root, &["mcp", "--spawn", spawn], &envs, scratch.path());
     let mut session = McpSession::from_command(session);
-    let asked = json!({"type": TYPE_DECISION_MADE, "data": account});
+    let asked = json!({"type": TYPE_DECISION_MADE, "data": data});
     let answer = session.tool_call("rigger_emit", asked);
     session.finish_cleanly();
     let said = answer["error"]["message"].as_str().unwrap_or_default();
-    assert!(said.contains(refusal), "{parts}: {answer}");
-    assert_eq!(recorded(), before, "{parts}");
+    assert!(said.contains(refusal), "{data}: {answer}");
+    assert_eq!(recorded(), before, "{data}");
 }
 
 /// GIVEN a writer, WHEN what it says of the parts of the project is no list of accounts, names a member that
@@ -3366,4 +3378,315 @@ stages:
         let given = task(&format!("lens-{of}"));
         assert!(given.contains(&reviewed), "{of}: {reviewed}\nin\n{given}");
     }
+}
+
+/// The owner says at a terminal in `root`, by `rigger correct`, that `part` is for `words`, or accepts the
+/// account beside what he said where that is `--accept`; and is printed what `show` then says of it. The one
+/// record that is.
+fn owner_says(root: &Path, part: &str, words: &str) -> Event {
+    let before = read_run_events(root).len();
+    let printed = run_rigger_ok(root, &["correct", part, words]);
+    let shown = run_rigger_ok(root, &["graph", "--show", part]);
+    assert_eq!(printed, shown, "{part}: {words}");
+    let mut events = read_run_events(root);
+    assert_eq!(events.len(), before + 1, "{part}: {words}");
+    events.pop().unwrap()
+}
+
+/// What the decision `record` holds.
+fn data(record: &Event) -> Value {
+    record.decode().unwrap()
+}
+
+/// The id of the decision `record`.
+fn id_of(record: &Event) -> String {
+    data(record)["id"].as_str().unwrap().to_string()
+}
+
+/// `text` of the decision `record`: when it was made, and its id.
+fn decided(text: &str, record: &Event) -> String {
+    let (at, id) = (utc(record.recorded_at), id_of(record));
+    fill(text, &[("at", &at), ("id", &id)])
+}
+
+/// How the owner's correction of `words` reads that `record` holds: called `called`, with `more` said of it.
+fn correction(called: &str, words: &str, record: &Event, more: &[String]) -> Vec<String> {
+    let head = fill(PART_WHOLE, &[("account", called), ("words", words)]);
+    let written = decided(PART_BY_THE_OWNER, record);
+    [&[head, written, PART_REVIEW_OWNER.to_string()], more].concat()
+}
+
+/// How the account of `words` reads that `record` holds where it is beside the owner's correction: `sight`
+/// says whether that is the one he corrected, and `since` what became of its part since it landed.
+fn beneath(words: &str, record: &Event, sight: &str, since: &[String]) -> Vec<String> {
+    let more = [approved(), sight.to_string()];
+    let account = account(PART_BENEATH, PART_WHOLE, words, record, &more);
+    [&account, since].concat()
+}
+
+/// GIVEN a file, a group, a concept and the system, with an account on the main line and with none, WHEN the
+/// owner corrects what one is for with `rigger correct`, corrects it again or accepts the account beside his
+/// words, THEN it reads as he said, until the last of these, which brings back no correction he had replaced;
+/// each that ended is listed with how; and what is no correction of his, or of no part, records nothing.
+#[test]
+fn the_owners_correction_stands_until_he_accepts_the_account_beside_it() {
+    a_file_is_corrected_and_followed();
+    a_file_of_no_account_is_given_one_and_what_is_refused_records_nothing();
+    a_group_a_concept_and_the_system_are_corrected();
+}
+
+fn a_file_is_corrected_and_followed() {
+    const MOVED: &str = "data/moved.dat";
+    let (dir, first) = project_with_rates();
+    let root = dir.path();
+    let early = Run::on(root, ["early", "here"], "main", judged());
+    let writer = "u/implementer#0";
+    let words = json!([{"path": RATES, "account": "As early has it."}]);
+    let late = early.tells(writer, words);
+    early.hands_back(writer);
+    early.is_approved(writer);
+
+    let none = [changes([0, 0, 0])];
+    let replaced = || {
+        account(
+            PART_REPLACED,
+            PART_WHOLE,
+            "The rates.",
+            &first,
+            &[approved()],
+        )
+    };
+    let one = owner_says(root, RATES, "What the\nowner says.");
+    let said = |id: &str, words: &str| {
+        let slots = [("part", RATES), ("words", words)];
+        json!({"id": id, "summary": fill(CORRECTION_SUMMARY, &slots)})
+    };
+    let correcting = |words: &str, over: [&str; 2], commit: &str| {
+        let files = json!([{"path": RATES, "account": words, "over": that_of(over)}]);
+        json!({"of": "correction", "files": files, "base": "main", "commit": commit})
+    };
+    let at = git_out(root, &["rev-parse", "main"]);
+    let mut expected = said(&id_of(&one), "What the owner says.");
+    expected["account"] = correcting("What the\nowner says.", ["u", "first"], &at);
+    assert_eq!(data(&one), expected);
+    let stands = correction(PART_STANDS, "What the owner says.", &one, &[]);
+    let pending = account(
+        PART_PENDING,
+        PART_WHOLE,
+        "As early has it.",
+        &late,
+        &[approved()],
+    );
+    let expected = [
+        stands.clone(),
+        beneath("The rates.", &first, PART_CORRECTED, &none),
+        pending,
+    ];
+    assert_eq!(read(root, RATES), expected.concat(), "corrected");
+
+    early.lands_writing("u", &[rates(&[(1, "one"), (2, "two")])]);
+    early.reaches_main();
+    let by_early = |sight: &str, since: &[String]| beneath("As early has it.", &late, sight, since);
+    let expected = [stands, by_early(PART_UNSEEN_CORRECTION, &none), replaced()];
+    assert_eq!(read(root, RATES), expected.concat(), "landed after it");
+
+    let two = owner_says(root, RATES, "As he has it now.");
+    let at = git_out(root, &["rev-parse", "main"]);
+    let mut expected = said(&id_of(&two), "As he has it now.");
+    expected["account"] = correcting("As he has it now.", ["u", "early"], &at);
+    expected["supersedes"] = json!(id_of(&one));
+    assert_eq!(data(&two), expected);
+    let again = [decided(PART_CORRECTED_AGAIN, &two)];
+    let was_one = correction(PART_REPLACED, "What the owner says.", &one, &again);
+    let expected = [
+        correction(PART_STANDS, "As he has it now.", &two, &[]),
+        by_early(PART_CORRECTED, &none),
+        was_one.clone(),
+        replaced(),
+    ];
+    assert_eq!(read(root, RATES), expected.concat(), "corrected again");
+
+    let accepted = owner_says(root, RATES, "--accept");
+    let slots = [("id", &*id_of(&two)), ("part", RATES)];
+    let summary = fill(CORRECTION_ACCEPTED, &slots);
+    let expected = json!({"id": id_of(&accepted), "summary": summary, "supersedes": id_of(&two)});
+    assert_eq!(data(&accepted), expected);
+    let ended = [decided(PART_ACCEPTED, &accepted)];
+    let was_two = correction(PART_REPLACED, "As he has it now.", &two, &ended);
+    let ended = [was_two, was_one, replaced()].concat();
+    let by_early_alone = |since| {
+        let account = account(
+            PART_STANDS,
+            PART_WHOLE,
+            "As early has it.",
+            &late,
+            &[approved()],
+        );
+        counted(account, since)
+    };
+    let expected = [by_early_alone(changes([0, 0, 0])), ended.clone()];
+    assert_eq!(read(root, RATES), expected.concat(), "accepted");
+
+    let last = owner_says(root, RATES, "As he has it last.");
+    assert_eq!(data(&last).get("supersedes"), None, "none stood");
+    let reads = |since: &[String]| {
+        let stands = correction(PART_STANDS, "As he has it last.", &last, &[]);
+        [stands, by_early(PART_CORRECTED, since), ended.clone()].concat()
+    };
+    assert_eq!(read(root, RATES), reads(&none), "corrected after that");
+    reset_runs(root, "here");
+    assert_eq!(read(root, RATES), reads(&none), "after the reset");
+    let beside = clone_beside(root);
+    let other = beside.path().join("ran");
+    assert_eq!(read(&other, RATES), reads(&none), "in another clone");
+
+    commits(root, "main", || {
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        git_ok_with_identity(root, &["mv", RATES, MOVED]);
+    });
+    let one_more = changes([0, 1, 0]);
+    let moved = reads(std::slice::from_ref(&one_more));
+    assert_eq!(read(root, MOVED), moved, "by its new path");
+    let gone = reads(&[one_more.clone(), PART_GONE.to_string()]);
+    assert_eq!(read(root, RATES), gone, "by the path it had");
+    commits(root, "main", || put(root, RATES, "another file\n"));
+    assert_eq!(read(root, RATES), none_recorded(&[]), "another file there");
+
+    let accepted = owner_says(root, MOVED, "--accept");
+    assert_eq!(data(&accepted)["supersedes"], json!(id_of(&last)));
+    let was_last = [decided(PART_ACCEPTED, &accepted)];
+    let was_last = correction(PART_REPLACED, "As he has it last.", &last, &was_last);
+    let expected = [by_early_alone(one_more), was_last, ended.clone()];
+    assert_eq!(read(root, MOVED), expected.concat(), "accepted there");
+}
+
+fn a_file_of_no_account_is_given_one_and_what_is_refused_records_nothing() {
+    const NOTES: &str = "notes.dat";
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    commits(root, "main", || put(root, NOTES, "a note\n"));
+    let run = Run::of(root, "r");
+    let envs = handed(run.whose(), "u/implementer#0");
+    let refused = |part: &str, words: &str, envs: &[(&str, &str)]| {
+        let before = read_run_events(root).len();
+        let (_, err, ok) = run_rigger_envs(root, &["correct", part, words], envs);
+        assert!(!ok, "{part}: {words:?} is refused");
+        let after = read_run_events(root).len();
+        assert_eq!(after, before, "{part}: {words:?}: {err}");
+    };
+    refused(NOTES, "--accept", &[]);
+    for blank in ["", " \n"] {
+        refused(NOTES, blank, &[]);
+    }
+    for none in ["none.dat", ".git", "community/1/0", "concept/1/0", "u"] {
+        refused(none, "What it is for.", &[]);
+    }
+    assert_eq!(read(root, NOTES), none_recorded(&[]));
+
+    let one = owner_says(root, NOTES, "What we noted.");
+    let of_it = json!([{"path": NOTES, "account": "What we noted.", "over": "none"}]);
+    assert_eq!(data(&one)["account"]["files"], of_it);
+    let stands = correction(PART_STANDS, "What we noted.", &one, &[]);
+    assert_eq!(read(root, NOTES), stands);
+
+    refused(NOTES, "As an agent has it.", &envs);
+    refused(NOTES, "--accept", &envs);
+    let mut anothers = data(&one);
+    anothers["id"] = json!("d");
+    let refusal = fill(ACCOUNT_REFUSED_OWNERS, &[("id", "d")]);
+    refuses_to_record(&run, &anothers, &refusal);
+    let accepts = json!({"id": "d", "summary": "s", "supersedes": id_of(&one)});
+    let slots = [("id", "d"), ("correction", &*id_of(&one))];
+    refuses_to_record(&run, &accepts, &fill(ACCOUNT_REFUSED_ACCEPTING, &slots));
+    assert_eq!(read(root, NOTES), stands, "whatever was refused");
+
+    let accepted = owner_says(root, NOTES, "--accept");
+    let ended = [decided(PART_ACCEPTED, &accepted)];
+    let was = correction(PART_REPLACED, "What we noted.", &one, &ended);
+    assert_eq!(read(root, NOTES), none_recorded(&[was]));
+    refused(NOTES, "--accept", &[]);
+}
+
+fn a_group_a_concept_and_the_system_are_corrected() {
+    let dir = project_of_parts();
+    let root = dir.path();
+    let (group, concept) = (
+        group_of(root, "src/rates.rs"),
+        concept_of(root, "docs/rates.md"),
+    );
+    let run = Run::of(root, "r");
+    let told = run.builds_parts(
+        "u",
+        json!([
+            part_is_for("group", "src/rates.rs", "It works out what we charge."),
+            part_is_for("concept", "docs/rates.md", "What a price is."),
+            {"of": "system", "account": "It bills people."},
+        ]),
+    );
+    run.reaches_main();
+    let address = address(["u", "r"], 1);
+    let (_, _, ok) = run_rigger(root, &["correct", &address, "What it is for."]);
+    assert!(!ok, "an account is no part");
+
+    let of_concept = members(&told).remove(1);
+    let of_concept: Vec<&str> = (of_concept.as_array().unwrap().iter())
+        .map(|member| member.as_str().unwrap())
+        .collect();
+    let files = of_concept.iter().map(|member| member.split(':').next());
+    let files = files.collect::<std::collections::BTreeSet<_>>().len();
+    let in_all = git_out(root, &["ls-files"]).lines().count();
+    let parts = [
+        (&*group, "It works out what we charge.", Some(10), 2),
+        (&concept, "What a price is.", Some(of_concept.len()), files),
+        (".", "It bills people.", None, in_all),
+    ];
+    let fit = |members: Option<usize>| members.map(|all| fits([all, all, 0]));
+    let beside = |words: &str, members, files| {
+        let since = fit(members).into_iter().chain([files_changed(files)]);
+        beneath(words, &told, PART_CORRECTED, &since.collect::<Vec<_>>())
+    };
+    let mut corrected = Vec::new();
+    for (at, (part, words, all, files)) in parts.into_iter().enumerate() {
+        let one = owner_says(root, part, "As the owner has it.");
+        let entry = &data(&one)["account"]["parts"][0];
+        let wrote = &data(&told)["account"]["parts"][at];
+        assert_eq!(entry["of"], wrote["of"], "{part}");
+        assert_eq!(entry["members"], wrote["members"], "{part}");
+        assert_eq!(entry["over"], that_of(["u", "r"]), "{part}");
+        let share: Vec<String> = fit(all).into_iter().collect();
+        let stands = correction(PART_STANDS, "As the owner has it.", &one, &share);
+        let expected = [stands, beside(words, all, [0, files])].concat();
+        assert_eq!(read(root, part), expected, "{part}");
+
+        let accepted = owner_says(root, part, "--accept");
+        let ended = [decided(PART_ACCEPTED, &accepted)];
+        let was = correction(PART_REPLACED, "As the owner has it.", &one, &ended);
+        let members = all.map(|all| [all, all, 0]);
+        let alone = of_part(words, &told, &[approved()], members, [0, files]);
+        assert_eq!(read(root, part), [alone, was.clone()].concat(), "{part}");
+
+        let again = owner_says(root, part, "As he has it now.");
+        let stands = correction(PART_STANDS, "As he has it now.", &again, &share);
+        corrected.push((stands, was));
+    }
+
+    let adder = calling_each_other(&[("src/adder.rs", &["add", "sum", "total"])]);
+    let about = "# What we add\n\nThe sums are in `src/adder.rs`.\n";
+    let about = [("docs/adder.md".to_string(), about.to_string())];
+    holds(root, &[adder, about.to_vec()].concat(), &[]);
+    let now = [
+        group_of(root, "src/rates.rs"),
+        concept_of(root, "docs/rates.md"),
+        ".".to_string(),
+    ];
+    assert_ne!(now[0], group, "premise: the group has another number");
+    assert_ne!(now[1], concept, "premise: the concept has another number");
+    let changed = [[0, 2], [0, files], [2, in_all + 2]];
+    for (at, (stands, was)) in corrected.into_iter().enumerate() {
+        let (_, words, all, _) = parts[at];
+        let expected = [stands, beside(words, all, changed[at]), was].concat();
+        assert_eq!(read(root, &now[at]), expected, "{}", now[at]);
+    }
+    let adder = group_of(root, "src/adder.rs");
+    assert_eq!(read(root, &adder), none_recorded(&[]));
 }

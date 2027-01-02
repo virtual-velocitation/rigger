@@ -896,13 +896,15 @@ mod tests {
     use crate::code_view::{DefRef, FactsView, FileRef, MentionRef};
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::prompt_surface::{
-        PART_CALLED, PART_CANNOT_TELL, PART_NOT_RECORDED, PART_REVIEW_ENDED, PART_REVIEW_TO_COME,
-        PART_UNSEEN, PART_WHOLE, PART_WITH, PART_WRITTEN,
+        PART_ACCEPTED, PART_BENEATH, PART_CALLED, PART_CANNOT_TELL, PART_CORRECTED_AGAIN,
+        PART_EARLIER_CORRECTION, PART_NOT_RECORDED, PART_REVIEW_ENDED, PART_REVIEW_OWNER,
+        PART_REVIEW_TO_COME, PART_UNSEEN, PART_UNSEEN_CORRECTION, PART_WHOLE, PART_WITH,
+        PART_WRITTEN,
     };
     use crate::run::accounts::Says;
     use crate::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
     use crate::test_support::{
-        facts_view, planted_file, view_of_parts, CountedRead, LineSeen, ReadCountingStore,
+        ev_value, facts_view, planted_file, view_of_parts, CountedRead, LineSeen, ReadCountingStore,
     };
     use serde_json::{json, Value};
 
@@ -2582,5 +2584,177 @@ mod tests {
             assert_eq!(told.is_some(), reads.len() > 1);
             assert_eq!(counted.reads(), reads);
         }
+    }
+
+    /// The owner's correction `id` of the part that is `of` and had `members`, its words its id, recorded with
+    /// `main` at the commit `at`, where one is.
+    fn corrects(id: &str, of: &str, members: &[&str], at: &str) -> Event {
+        let mut account = json!({"of": "correction", "parts": [entry(of, id, members)]});
+        if !at.is_empty() {
+            account["base"] = json!("main");
+            account["commit"] = json!(at);
+        }
+        let data = json!({"id": id, "summary": "s", "account": account});
+        ev_value(TYPE_DECISION_MADE, data)
+    }
+
+    /// THE OWNER'S CORRECTION OF A PART is that part's by the rule an account's members go by, under the names the
+    /// main line gave their files since the commit it was recorded at; where git cannot tell, by those recorded;
+    /// and one that fits no part is listed with the earlier accounts, by the id of its record. The system has
+    /// its own, whatever it holds.
+    #[test]
+    fn a_correction_of_a_part_is_of_what_is_mostly_that() {
+        let had = ["src/a", "src/a::f", "src/b", "src/b::g", "src/b::h"];
+        let moved = ["src/c", "src/c::f", "src/b", "src/b::g", "src/b::h"];
+        let renamed = || LineSeen {
+            touched: vec![("m2", vec![("src/a", "src/c")])],
+            ..line()
+        };
+        let stands = |fitted: Option<[usize; 3]>| {
+            let owners = [account(PART_STANDS, "one"), PART_REVIEW_OWNER.to_string()];
+            owners.into_iter().chain(fitted.map(fits)).collect()
+        };
+        let listed = |of: &str, here: usize| {
+            let part = with(of, had[0]);
+            let listed = before(PART_EARLIER_CORRECTION, &part, [here, had.len()], "one");
+            vec![PART_NOT_RECORDED.to_string(), listed]
+        };
+        // (the case, the commit it was recorded at, what the main line did since, the members there are now,
+        // what is told of the group or the concept that has them)
+        type Told<'t> = &'t dyn Fn(&str) -> Vec<String>;
+        let cases: [(&str, &str, LineSeen, &[&str], Told); 7] = [
+            ("as it was", "m1", line(), &had, &|_| {
+                stands(Some([5, 5, 0]))
+            }),
+            (
+                "grown",
+                "m1",
+                line(),
+                &[&had[..], &["src/d"]].concat(),
+                &|_| stands(Some([5, 5, 1])),
+            ),
+            ("a file of it renamed", "m1", renamed(), &moved, &|_| {
+                stands(Some([5, 5, 0]))
+            }),
+            (
+                "renamed by the commit it was recorded at",
+                "m2",
+                renamed(),
+                &moved,
+                &|of| listed(of, 3),
+            ),
+            (
+                "where git does not know that commit",
+                "gone",
+                renamed(),
+                &moved,
+                &|of| listed(of, 3),
+            ),
+            ("recorded at none", "", renamed(), &had, &|_| {
+                stands(Some([5, 5, 0]))
+            }),
+            (
+                "grown to another",
+                "m1",
+                line(),
+                &[&had[..], &["src/d", "src/d::i"]].concat(),
+                &|of| listed(of, 5),
+            ),
+        ];
+        for (case, at, line, now, told) in cases {
+            for (of, graph, id) in [
+                (
+                    "group",
+                    view_of_parts(&[now], &[], &[], &[]),
+                    "community/1/0",
+                ),
+                (
+                    "concept",
+                    view_of_parts(&[], &[now], &[], &[]),
+                    "concept/1/0",
+                ),
+            ] {
+                let events = vec![corrects("one", of, &had, at)];
+                let read = read(events, &line, Some(&graph), id);
+                assert_eq!(read, Some(told(of)), "{case}: {of}");
+            }
+        }
+        let system = vec![corrects("one", "system", &[], "m1")];
+        assert_eq!(read(system, &line(), None, "."), Some(stands(None)));
+    }
+
+    /// The account beside the correction of a part says how it fits that part, as one that stands does; a later
+    /// correction and an acceptance end the one before as they do a file's; and a writer is given the account
+    /// and not the correction.
+    #[test]
+    fn the_account_beside_the_correction_of_a_part_reads_as_one_that_stands() {
+        let members = ["src/a", "src/a::f"];
+        let graph = view_of_parts(&[&members], &[], &[], &[]);
+        let run = [
+            vec![began("r", "m0")],
+            tells_of("group", "r/u", &members, Some("a")),
+        ]
+        .concat();
+        let corrected = |id: &str| corrects(id, "group", &members, "m1");
+        let accepts = |ended: &str| {
+            let data = json!({"id": "a", "summary": "s", "supersedes": ended});
+            ev_value(TYPE_DECISION_MADE, data)
+        };
+        let events = [run.clone(), vec![corrected("one"), corrected("two")]].concat();
+        let told = |events| read(events, &line(), Some(&graph), "community/1/0").unwrap();
+        let is_so = |lines: Vec<String>, ids: [&str; 2]| -> Vec<String> {
+            // How each ended says when, which the last tests of a file's hold.
+            let (again, _) = PART_CORRECTED_AGAIN.split_once('{').unwrap();
+            let (accepted, _) = PART_ACCEPTED.split_once('{').unwrap();
+            let ends = |line: &String| line.starts_with(again) || line.starts_with(accepted);
+            let (how, rest): (Vec<_>, Vec<_>) = lines.into_iter().partition(ends);
+            let by = ids.iter().filter(|id| !id.is_empty());
+            assert!(
+                by.clone().count() == how.len()
+                    && how.iter().zip(by).all(|(how, by)| how.ends_with(by)),
+                "{how:?}"
+            );
+            rest
+        };
+        let beside = [
+            account(PART_BENEATH, "r/u"),
+            PART_UNSEEN_CORRECTION.to_string(),
+            fits([2, 2, 0]),
+            changed([0, 1]),
+        ];
+        let owners = |called: &str, id: &str| [account(called, id), PART_REVIEW_OWNER.to_string()];
+        let expected = [
+            &owners(PART_STANDS, "two")[..],
+            &[fits([2, 2, 0])],
+            &beside,
+            &owners(PART_REPLACED, "one"),
+        ]
+        .concat();
+        assert_eq!(is_so(told(events.clone()), ["two", ""]), expected);
+
+        let ended = [events.clone(), vec![accepts("two")]].concat();
+        let expected = [
+            &[
+                account(PART_STANDS, "r/u"),
+                fits([2, 2, 0]),
+                changed([0, 1]),
+            ][..],
+            &owners(PART_REPLACED, "two"),
+            &owners(PART_REPLACED, "one"),
+        ]
+        .concat();
+        assert_eq!(is_so(told(ended), ["a", "two"]), expected);
+
+        let (log, line) = (log(events), line());
+        let accounts = PartAccounts::read(&log, STREAM, &line).unwrap().unwrap();
+        let writer = Writer {
+            run: "s".to_string(),
+            renamed: Some(Vec::new()),
+        };
+        let parts = Parts::of(&graph);
+        let part = parts.part("community/1/0").unwrap();
+        let (existed, _) = accounts.exists(Some(&parts), part, &writer);
+        let of_r: Existed = serde_json::from_value(over("r/u")).unwrap();
+        assert_eq!(existed.existed(), of_r);
     }
 }

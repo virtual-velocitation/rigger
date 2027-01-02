@@ -1119,6 +1119,10 @@ mod tests {
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::eventstore::META_REPLAY_KEY;
     use crate::ledger::{META_COMPENSATED, STATUS_INTEGRATE_LANDED};
+    use crate::prompt_surface::{
+        PART_ACCEPTED, PART_BENEATH, PART_BENEATH_UNTOLD, PART_BY_THE_OWNER, PART_CORRECTED,
+        PART_CORRECTED_AGAIN, PART_REVIEW_OWNER, PART_UNSEEN_CORRECTION,
+    };
     use crate::run::{RunStarted, STREAM};
     use crate::spawn::META_SPAWN;
     use crate::test_support::{
@@ -2432,5 +2436,294 @@ mod tests {
         let told = Accounts::read(&counted, STREAM, &line, &[FILE]).unwrap();
         assert!(told.is_none());
         assert_eq!(counted.reads(), [typed(0, &[TYPE_DECISION_MADE], 0)]);
+    }
+
+    /// The owner's correction `id` of the file `path`, its words its id, recorded with `main` at the commit
+    /// `at`, where one is.
+    fn corrects(id: &str, path: &str, at: &str) -> Event {
+        let files = json!([{"path": path, "account": id, "over": "none"}]);
+        let mut account = json!({"of": "correction", "files": files});
+        if !at.is_empty() {
+            account["base"] = json!("main");
+            account["commit"] = json!(at);
+        }
+        ev_value(
+            TYPE_DECISION_MADE,
+            json!({"id": id, "summary": "s", "account": account}),
+        )
+    }
+
+    /// `event`, whose `supersedes` names `ended`.
+    fn ending(event: Event, ended: &str) -> Event {
+        let mut data: Value = event.decode().unwrap();
+        data["supersedes"] = json!(ended);
+        Event {
+            data: data.to_string().into_bytes(),
+            ..event
+        }
+    }
+
+    /// The decision `id`, which carries no account and names `ended`.
+    fn accepts(id: &str, ended: &str) -> Event {
+        let data = json!({"id": id, "summary": "s"});
+        ending(ev_value(TYPE_DECISION_MADE, data), ended)
+    }
+
+    /// What is told of the file `path` over `events`, and what is where the correction `stands` of it and each
+    /// of `ended`, the last recorded first, ended as its text says by the decision beside it.
+    fn told_and(
+        events: Vec<Event>,
+        line: &LineSeen,
+        path: &str,
+        (stands, ended): (Option<&str>, &[(&str, &str, &str)]),
+    ) -> [Option<Vec<String>>; 2] {
+        let data = |event: &Event| event.decode::<Value>().unwrap();
+        let place = |id: &str| events.iter().position(|event| data(event)["id"] == id);
+        let decided = |text: &str, id: &str| {
+            let at = utc(at(place(id).unwrap() as u64));
+            fill(text, &[("at", &at), ("id", id)])
+        };
+        let of = |called: &str, id: &str| {
+            let head = fill(PART_WHOLE, &[("account", called), ("words", id)]);
+            let written = decided(PART_BY_THE_OWNER, id);
+            vec![head, written, PART_REVIEW_OWNER.to_string()]
+        };
+        let none = || vec![PART_NOT_RECORDED.to_string()];
+        let mut lines = stands.map_or_else(none, |id| of(PART_STANDS, id));
+        for (id, how, by) in ended {
+            lines.extend(of(PART_REPLACED, id));
+            lines.push(decided(how, by));
+        }
+        let is_told = stands.is_some() || !ended.is_empty();
+        let told = Accounts::show(&log(events.clone()), STREAM, line, path).unwrap();
+        [told.map(|told| told.lines()), is_told.then_some(lines)]
+    }
+
+    /// WHICH CORRECTION STANDS: the last in the log, whether or not it names the one before it, until a
+    /// decision of the owner's names it; no one he replaced comes back, and each that ended did so by the first
+    /// record after it that named it or corrected the file again.
+    #[test]
+    fn the_last_correction_in_the_log_stands_until_the_owner_ends_it() {
+        let c = |id: &str| corrects(id, FILE, "");
+        let again = |id: &str, ended: &str| ending(c(id), ended);
+        let by_an_agent = |event: Event| event.with_meta(META_SPAWN, "u/lens#0");
+        let (corrected, accepted) = (PART_CORRECTED_AGAIN, PART_ACCEPTED);
+        type Told<'t> = (Option<&'t str>, &'t [(&'t str, &'t str, &'t str)]);
+        let cases: [(&str, Vec<Event>, Told); 11] = [
+            ("one", vec![c("1")], (Some("1"), &[])),
+            (
+                "one over the other",
+                vec![c("1"), again("2", "1")],
+                (Some("2"), &[("1", corrected, "2")]),
+            ),
+            (
+                "neither over the other",
+                vec![c("1"), c("2")],
+                (Some("2"), &[("1", corrected, "2")]),
+            ),
+            (
+                "accepted",
+                vec![c("1"), accepts("a", "1")],
+                (None, &[("1", accepted, "a")]),
+            ),
+            (
+                "the last accepted",
+                vec![c("1"), again("2", "1"), accepts("a", "2")],
+                (None, &[("2", accepted, "a"), ("1", corrected, "2")]),
+            ),
+            (
+                "the last accepted, neither over the other",
+                vec![c("1"), c("2"), accepts("a", "2")],
+                (None, &[("2", accepted, "a"), ("1", corrected, "2")]),
+            ),
+            (
+                "the first accepted once there was another",
+                vec![c("1"), c("2"), accepts("a", "1")],
+                (Some("2"), &[("1", corrected, "2")]),
+            ),
+            (
+                "corrected again once accepted",
+                vec![c("1"), accepts("a", "1"), c("2")],
+                (Some("2"), &[("1", accepted, "a")]),
+            ),
+            (
+                "accepted twice",
+                vec![c("1"), accepts("a", "1"), accepts("b", "1")],
+                (None, &[("1", accepted, "a")]),
+            ),
+            (
+                "named by an agent",
+                vec![c("1"), by_an_agent(accepts("a", "1"))],
+                (Some("1"), &[]),
+            ),
+            (
+                "an agent's",
+                vec![c("1"), by_an_agent(again("2", "1"))],
+                (Some("1"), &[]),
+            ),
+        ];
+        for (case, events, expected) in cases {
+            let [told, expected] = told_and(events, &LineSeen::default(), FILE, expected);
+            assert_eq!(told, expected, "{case}");
+        }
+    }
+
+    /// A CORRECTION FOLLOWS ITS FILE along the main line from the commit it was recorded at: it is of the path it
+    /// was recorded by and of each name that line gave the file since, until another file has that; and where
+    /// git cannot tell, of the path as recorded.
+    #[test]
+    fn a_correction_is_of_the_file_it_was_recorded_of() {
+        let (to_g, back) = (("f", "g"), ("g", "f"));
+        let line = |touched: &[(&'static str, &[(&'static str, &'static str)])]| LineSeen {
+            history: vec!["m0", "m1", "m2", "m3"],
+            touched: (touched.iter())
+                .map(|(by, files)| (*by, files.to_vec()))
+                .collect(),
+            ..LineSeen::default()
+        };
+        // (the case, the path corrected, the commit that was at, what the main line changed, those of `f`, `g`
+        // and `h` it is of)
+        type Changed<'c> = &'c [(&'static str, &'static [(&'static str, &'static str)])];
+        let cases: [(&str, &str, &str, Changed, &[&str]); 12] = [
+            ("as it was", "f", "m0", &[], &["f"]),
+            ("changed", "f", "m0", &[("m1", &[("", "f")])], &["f"]),
+            ("renamed", "f", "m0", &[("m1", &[("f", "g")])], &["f", "g"]),
+            (
+                "renamed twice",
+                "f",
+                "m0",
+                &[("m1", &[("f", "g")]), ("m2", &[("g", "h")])],
+                &["f", "g", "h"],
+            ),
+            (
+                "renamed and back",
+                "f",
+                "m0",
+                &[("m1", &[("f", "g")]), ("m2", &[("g", "f")])],
+                &["f", "g"],
+            ),
+            (
+                "another file written in its place",
+                "f",
+                "m0",
+                &[("m1", &[("f", "g")]), ("m2", &[("", "f")])],
+                &["g"],
+            ),
+            (
+                "another moved to its place as it left",
+                "f",
+                "m0",
+                &[("m1", &[("f", "g"), ("h", "f")])],
+                &["g"],
+            ),
+            (
+                "another moved to its place once it was deleted",
+                "f",
+                "m0",
+                &[("m1", &[("", "f")]), ("m2", &[("g", "f")])],
+                &[],
+            ),
+            (
+                "renamed by the commit it was recorded at",
+                "f",
+                "m1",
+                &[("m1", &[("f", "g")])],
+                &["f"],
+            ),
+            (
+                "of a file not there yet, where another had been renamed away",
+                "f",
+                "m1",
+                &[("m1", &[("f", "g")]), ("m2", &[("", "f")])],
+                &["f"],
+            ),
+            (
+                "recorded at a commit git does not know",
+                "f",
+                "gone",
+                &[("m1", &[("f", "g")])],
+                &["f"],
+            ),
+            (
+                "recorded at none",
+                "f",
+                "",
+                &[("m1", &[("f", "g")])],
+                &["f"],
+            ),
+        ];
+        for (case, path, at, touched, of) in cases {
+            for asked in ["f", "g", "h"] {
+                let stands = of.contains(&asked).then_some("1");
+                let events = vec![corrects("1", path, at)];
+                let [told, expected] = told_and(events, &line(touched), asked, (stands, &[]));
+                assert_eq!(told, expected, "{case}: {asked}");
+            }
+        }
+        let line = line(&[("m2", &[to_g]), ("m3", &[back])]);
+        let events = vec![corrects("1", "f", "m1"), corrects("2", "g", "m2")];
+        let expected = (Some("2"), &[("1", PART_CORRECTED_AGAIN, "2")][..]);
+        let [told, expected] = told_and(events, &line, "f", expected);
+        assert_eq!(told, expected, "of one file by two names");
+    }
+
+    /// The account beside a correction says that it is the one the owner corrected, or that it was written
+    /// without sight of his words, whichever of these may be the latest; and a writer is given it and not the
+    /// correction.
+    #[test]
+    fn the_account_beside_a_correction_says_what_it_is_to_it() {
+        let events = [starts(&["r", "s"]), tells("r/u", "a"), tells("s/w", "c")].concat();
+        let over = |named: &str| {
+            let mut one = corrects("1", FILE, "m0");
+            let mut data: Value = one.decode().unwrap();
+            data["account"]["files"][0]["over"] = over(named);
+            one.data = data.to_string().into_bytes();
+            one
+        };
+        let line = |history: &[&'static str]| LineSeen {
+            brought: vec![("a", "m1"), ("c", "m2")],
+            history: history.to_vec(),
+            ..LineSeen::default()
+        };
+        let in_order = ["m0", "a", "c", "m1", "m2"];
+        // (the account corrected, git, those beside it with what each is to the correction)
+        let (corrected, unseen) = (PART_CORRECTED, PART_UNSEEN_CORRECTION);
+        let cases = [
+            ("s/w", &in_order[..], vec![("s/w", corrected)]),
+            ("r/u", &in_order, vec![("s/w", unseen)]),
+            ("r/u", &["m0"], vec![("s/w", unseen), ("r/u", corrected)]),
+        ];
+        for (named, history, beside) in cases {
+            let log = log([events.clone(), vec![over(named)]].concat());
+            let told = Accounts::show(&log, STREAM, &line(history), FILE).unwrap();
+            let lines = told.unwrap().lines();
+            let called = match beside.len() {
+                1 => PART_BENEATH,
+                _ => PART_UNORDERED,
+            };
+            let head = |named: &str| fill(PART_WHOLE, &[("account", called), ("words", named)]);
+            let expected: Vec<String> = (beside.iter())
+                .flat_map(|(named, is)| [head(named), is.to_string()])
+                .collect();
+            let opens = head("");
+            let of_it = |line: &&String| {
+                line.starts_with(&opens) || [corrected, unseen].contains(&&***line)
+            };
+            let of_it: Vec<&String> = lines.iter().filter(of_it).collect();
+            assert_eq!(of_it, expected.iter().collect::<Vec<_>>(), "{named}");
+            let is_untold = lines.iter().any(|line| line == PART_BENEATH_UNTOLD);
+            assert_eq!(is_untold, beside.len() > 1, "{named}: {lines:?}");
+
+            let another = Writer {
+                run: "another".to_string(),
+                renamed: Some(Vec::new()),
+            };
+            let exists = existing(&log, STREAM, &line(history), &another, &[FILE]).unwrap();
+            let existed = match &beside[..] {
+                [(named, _)] => serde_json::from_value(super::tests::over(named)).unwrap(),
+                _ => Existed::Untold,
+            };
+            assert_eq!(exists[0].existed(), existed, "{named}");
+        }
     }
 }

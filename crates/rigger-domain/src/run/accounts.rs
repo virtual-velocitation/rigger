@@ -1099,6 +1099,9 @@ mod tests {
     use crate::ledger::{
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
     };
+    use crate::prompt_surface::{
+        ACCOUNT_REFUSED_ACCEPTING, ACCOUNT_REFUSED_CORRECTION, ACCOUNT_REFUSED_OWNERS,
+    };
     use crate::run::workflow::RecordedStage;
     use crate::run::{RunStarted, META_DEFINITION, TYPE_RUN_HELD};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
@@ -1237,7 +1240,10 @@ mod tests {
                 "of something else",
                 (
                     of(json!("stage")),
-                    shape("`of`: unknown variant `stage`, expected `piece` or `run`"),
+                    shape(
+                        "`of`: unknown variant `stage`, expected one of `piece`, `run`, \
+                         `correction`",
+                    ),
                     false,
                 ),
             ),
@@ -1290,6 +1296,166 @@ mod tests {
         for (case, (event, guarded, account)) in cases {
             assert_eq!(refuse_emit(&event, None), guarded, "{case}");
             assert_eq!(is_an_account(&event), account, "{case}");
+        }
+    }
+
+    /// The decision `d` of `summary` carrying `account`, made at a terminal.
+    fn at_a_terminal(summary: &str, account: Value) -> Event {
+        let data = json!({"id": "d", "summary": summary, "account": account});
+        ev_value(TYPE_DECISION_MADE, data)
+    }
+
+    /// A CORRECTION is of one file or one part, says what that is for, and is the owner's alone; anything else
+    /// that is `of` one is refused, saying that it is none or that he alone records one. It is no account of a
+    /// piece or a run, and answers nothing for either.
+    #[test]
+    fn a_correction_is_the_owners_and_of_one_part() {
+        let correction = |key: &str, entries: Value| json!({"of": "correction", key: entries});
+        let of_file = |entry: Value| correction("files", json!([entry]));
+        let of_part = |entry: Value| correction("parts", json!([entry]));
+        let file = || json!({"path": "a", "account": "x"});
+        let system = || json!({"of": "system", "account": "x"});
+        let group = || json!({"of": "group", "member": "a", "account": "x", "members": ["a"]});
+        let by = |key: &str, who: &str| at_a_terminal("s", of_file(file())).with_meta(key, who);
+        let shape = || {
+            Err(fill(
+                ACCOUNT_REFUSED_CORRECTION,
+                &[("id", "d"), ("why", "")],
+            ))
+        };
+        let owners = || Err(fill(ACCOUNT_REFUSED_OWNERS, &[("id", "d")]));
+        let mut whole = of_file(file());
+        whole["base"] = json!("main");
+        whole["commit"] = json!("m1");
+        let without = |key: &str| {
+            let mut entry = group();
+            entry.as_object_mut().unwrap().remove(key);
+            at_a_terminal("s", of_part(entry))
+        };
+        let made = |account: Value| at_a_terminal("s", account);
+        // (the case, the record, what the emit guard says, a shape's refusal as far as what it lacks)
+        let cases = [
+            ("of a file", made(whole), Ok(())),
+            ("of one by hand", made(of_file(file())), Ok(())),
+            ("of a group", made(of_part(group())), Ok(())),
+            ("of the system", made(of_part(system())), Ok(())),
+            (
+                "of a file and no part",
+                made(json!({"of": "correction", "files": [file()], "parts": []})),
+                Ok(()),
+            ),
+            ("by a writer", by(META_SPAWN, "u/implementer#0"), owners()),
+            (
+                "by a planner",
+                by(META_SPAWN, "plan/implementer#0"),
+                owners(),
+            ),
+            (
+                "by who names itself alone",
+                by(crate::contextgraph::META_ACTOR, "lens"),
+                owners(),
+            ),
+            ("of nothing", made(json!({"of": "correction"})), shape()),
+            ("of no file", made(correction("files", json!([]))), shape()),
+            ("of no list", made(correction("files", file())), shape()),
+            (
+                "of two files",
+                made(correction(
+                    "files",
+                    json!([file(), {"path": "b", "account": "x"}]),
+                )),
+                shape(),
+            ),
+            (
+                "of a file and a part",
+                made(json!({"of": "correction", "files": [file()], "parts": [system()]})),
+                shape(),
+            ),
+            (
+                "of no path",
+                made(of_file(json!({"path": "/a", "account": "x"}))),
+                shape(),
+            ),
+            (
+                "that confirms",
+                made(of_file(json!({"path": "a", "holds": true}))),
+                shape(),
+            ),
+            (
+                "that says a part of it",
+                made(of_file(json!({"path": "a", "only": "x"}))),
+                shape(),
+            ),
+            (
+                "of blank words",
+                made(of_file(json!({"path": "a", "account": " \n"}))),
+                shape(),
+            ),
+            (
+                "of blank words on the system",
+                made(of_part(json!({"of": "system", "account": ""}))),
+                shape(),
+            ),
+            ("of a group by no member", without("member"), shape()),
+            ("of a group of no members", without("members"), shape()),
+            (
+                "listed as nothing",
+                at_a_terminal(" ", of_file(file())),
+                shape(),
+            ),
+        ];
+        for (case, event, guarded) in cases {
+            let said = refuse_emit(&event, None);
+            match &guarded {
+                Err(refusal) if guarded == shape() => {
+                    let why = said.unwrap_err();
+                    let why = why.strip_prefix(&**refusal).expect(case);
+                    assert!(!why.is_empty(), "{case}: it says why");
+                }
+                guarded => assert_eq!(said, *guarded, "{case}"),
+            }
+            assert!(!is_an_account(&event), "{case}");
+            assert_eq!(answers_of(&event), [], "{case}");
+            assert_eq!(parts_of(&event), [], "{case}");
+        }
+    }
+
+    /// An agent's decision that names a correction of the owner's in `supersedes` is refused, and no other is:
+    /// not his own, nor an agent's that names another decision, one the read does not hold or none.
+    #[test]
+    fn a_correction_is_ended_by_the_owner_alone() {
+        let entry = json!({"path": "a", "account": "x"});
+        let made = |id: &str, account: Value| {
+            let data = json!({"id": id, "summary": "s", "account": account});
+            ev_value(TYPE_DECISION_MADE, data)
+        };
+        let correction = json!({"of": "correction", "files": [entry]});
+        let run = [
+            made("his", correction.clone()),
+            made("an-agents", correction).with_meta(META_SPAWN, "u/lens#0"),
+            made("a-decision", Value::Null),
+        ];
+        let naming = |supersedes: &str| {
+            let data = json!({"id": "d", "summary": "s", "supersedes": supersedes});
+            ev_value(TYPE_DECISION_MADE, data)
+        };
+        let by_an_agent = |event: Event| event.with_meta(META_SPAWN, "u/implementer#0");
+        let slots = [("id", "d"), ("correction", "his")];
+        let refusal = || Err(fill(ACCOUNT_REFUSED_ACCEPTING, &slots));
+        let cases = [
+            ("an agent", by_an_agent(naming("his")), refusal()),
+            ("the owner", naming("his"), Ok(())),
+            (
+                "another decision",
+                by_an_agent(naming("a-decision")),
+                Ok(()),
+            ),
+            ("one of no owner", by_an_agent(naming("an-agents")), Ok(())),
+            ("one not on record", by_an_agent(naming("gone")), Ok(())),
+            ("none", by_an_agent(naming("")), Ok(())),
+        ];
+        for (case, event, guarded) in cases {
+            assert_eq!(refuse_emit(&event, Some(&run)), guarded, "{case}");
         }
     }
 
