@@ -659,7 +659,7 @@ impl Snapshot {
         let bytes = bytes.into();
         let container = Container::parse(&bytes, MAGIC, VERSION)?;
         let pool = String::from_utf8(container.section(STRINGS)?.to_vec())
-            .map_err(|_| "the string pool is not UTF-8".to_string())?;
+            .map_err(|e| format!("the string pool is not UTF-8: {e}"))?;
         let mut tables = BTreeMap::new();
         let rows = [
             FILES,
@@ -2044,6 +2044,15 @@ pub(crate) mod tests {
         let outside = |kind: u16| Err(format!("section {kind} row 0: a string outside the pool"));
         let cases: Vec<(&str, u16, Damage, Result<(), String>)> = vec![
             ("as encoded", ROW_NODES, Box::new(|_| ()), Ok(())),
+            (
+                "a pool that is not text",
+                STRINGS,
+                Box::new(|s| s[0] = 0xff),
+                Err(format!(
+                    "the string pool is not UTF-8: {}",
+                    String::from_utf8(vec![0xff]).unwrap_err()
+                )),
+            ),
             (
                 "a node id repeated",
                 ROW_NODES,
