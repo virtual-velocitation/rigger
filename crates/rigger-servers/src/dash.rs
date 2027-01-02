@@ -6311,7 +6311,7 @@ fn env_duration_ms(key: &str, default_ms: u64) -> Duration {
 /// current, so its native reconnect sends a meaningful `Last-Event-ID` request header
 /// (`handle_conn` reads it back) instead of replaying from whatever `since=` the URL was
 /// constructed with at page-load, which a browser's automatic retry never re-evaluates.
-/// `progress`/`launch`/`liveness`/`matters`/`heartbeat` carry no `id:` - `progress` and `launch` live in a
+/// `progress`/`launch`/`liveness`/`matters`/`heartbeat`/`period`/`read` carry no `id:` - `progress` and `launch` live in a
 /// SEPARATE position space from `since=`'s (its own `progress_since` cursor already resumes
 /// it), and stamping them here would corrupt `Last-Event-ID`'s meaning for the event feed.
 fn write_sse(
@@ -6362,13 +6362,15 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// any spawn is live), `matters` (the matters of the run as `matters_provider` answers them, spec 322,
 /// from the run's records, its progress and what its pieces wait on as this poll read them: as the page
 /// connects, though there are none, and whenever the answer differs from the one last sent, asked once
-/// in that same period and never for a stream that names an `instance`), and `heartbeat` (every
-/// [`DASH_STREAM_HEARTBEAT_MS_ENV`] unconditionally). One comment line comes with the headers, since a browser says that the
-/// stream opened only at the first byte of its body. A `provider` failure degrades to a silent retry on the next poll - the
-/// same best-effort discipline every other `/api/*` route keeps, never a torn-down
-/// connection with no explanation (the client's own health strip reads staleness from the
-/// frame cadence, not from a socket close) - and so does a failure of `matters_provider`, asked again a
-/// period later. BEFORE any of that: the retained-window guard
+/// in that same period and never for a stream that names an `instance`), `heartbeat` (every
+/// [`DASH_STREAM_HEARTBEAT_MS_ENV`] unconditionally), `period` (that period, `heartbeat_ms`, once and ahead of
+/// the first read, by which the page tells that frames have ceased, also where that read never ends) and
+/// `read` (spec 325: how the loop's read of the run went, `failed` being why or null, for the first one
+/// whichever way it went and for each after it that went otherwise, ahead of the records it found). One
+/// comment line comes with the headers, since a browser says that the
+/// stream opened only at the first byte of its body. A `provider` failure is told so and tried again on the next
+/// poll, never a torn-down connection; a failure of `matters_provider` is tried again a period later, in
+/// silence. BEFORE any of that: the retained-window guard
 /// documented on its own `if` below, which may answer `410` and return without ever
 /// writing the `200`/`text/event-stream` header at all.
 fn serve_console_stream<F, U>(
@@ -6432,6 +6434,11 @@ fn serve_console_stream<F, U>(
     let liveness_every = env_duration_ms(DASH_STREAM_LIVENESS_MS_ENV, 5_000);
     let heartbeat_every = env_duration_ms(DASH_STREAM_HEARTBEAT_MS_ENV, 15_000);
 
+    let period = serde_json::json!({ "heartbeat_ms": heartbeat_every.as_millis() as u64 });
+    if write_sse(&mut stream, "period", None, &period).is_err() {
+        return;
+    }
+
     let mut last_event = since;
     // Fixed at connect time from the client's own cursor (the snapshot's `progress_head`),
     // exactly like `last_event` above starts from `since` - never derived from whatever the
@@ -6444,9 +6451,20 @@ fn serve_console_stream<F, U>(
     let mut matters_asked = last_liveness;
     let mut matters_sent: Option<Vec<Matter>> = None;
     let mut last_heartbeat = Instant::now();
+    // Why the run could not be read, as last told, `Some(None)` where it was read and `None` until told.
+    let mut read_told: Option<Option<String>> = None;
 
     loop {
-        if let Ok((events, progress_events, liveness_ages, questions, root)) = provider(instance) {
+        let read = provider(instance);
+        let failed = read.as_ref().err().cloned();
+        if read_told.as_ref() != Some(&failed) {
+            let v = serde_json::json!({ "failed": failed });
+            if write_sse(&mut stream, "read", None, &v).is_err() {
+                return;
+            }
+            read_told = Some(failed);
+        }
+        if let Ok((events, progress_events, liveness_ages, questions, root)) = read {
             let root = root.as_deref().unwrap_or_default();
             let mut new_events: Vec<&Event> = (events.iter().chain(&questions.asked_before))
                 .filter(|e| is_console_event(e) && e.position > last_event)
