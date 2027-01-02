@@ -255,8 +255,15 @@ pub const PARTS_KNOWN: &str =
     "\n\nWhat is on record of the system, and of the groups and concepts the \
      files this work starts from are in:\n{parts}";
 
-/// FRAMING: what is on record of the file `{path}`, in [`FILES_KNOWN`] and [`FILES_SILENT`]: its account, the
-/// owner's correction of it or that none stands, in `{told}`, one line each, as `rigger graph --show` gives it.
+/// FRAMING: what an agent given the decisions that govern its files is given of the owner's corrections (spec 249)
+/// of those files, of the system and of the groups and concepts those files are in, one [`FILE_ON_RECORD`] each in
+/// `{corrections}`; left out where none exists for its run.
+pub const CORRECTIONS_KNOWN: &str =
+    "\n\nWhat the owner says these files and the parts of the project they \
+     are in are for. His words are a ruling: plan by them and judge by them.\n{corrections}";
+
+/// FRAMING: what is on record of the file `{path}`, in [`FILES_KNOWN`], [`FILES_SILENT`] and
+/// [`CORRECTIONS_KNOWN`]: its account, the owner's correction of it or that none stands, in `{told}`, one line each, as `rigger graph --show` gives it.
 pub const FILE_ON_RECORD: &str = "- {path}\n{told}";
 
 /// FRAMING: what the check-in and its reviewers are given of the run whose closing account it is (spec
@@ -1089,6 +1096,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             PARTS_ASK,
             PARTS_KNOWN,
         ],
+        "conductor::RunCtx::corrections_known" => [CORRECTIONS_KNOWN, FILE_ON_RECORD],
         "conductor::author_handover" => [AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE],
         "conductor::resume_missed" => [
             MISSED_HANDOVER,

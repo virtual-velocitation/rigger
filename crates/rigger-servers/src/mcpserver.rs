@@ -143,7 +143,8 @@ pub struct Server<'a> {
     /// Whether the clone at a path on a host is gone, wired via [`with_gone`](Server::with_gone).
     gone: fn(&str, &str) -> bool,
     /// What of every run's work is on the main line, by which `rigger_emit` and the `show` of
-    /// `rigger_graph` tell which account of a file stands and that show what reached the file since, and
+    /// `rigger_graph` tell which account of a file stands and that show what reached the file since and
+    /// `rigger_peers` which of the owner's corrections stand, and
     /// the caller's tree, whose files such a show
     /// answers of though the graph holds no node of one: both wired via
     /// [`with_main_line`](Server::with_main_line). With none wired git shows nothing and the tree holds
@@ -604,7 +605,7 @@ impl<'a> Server<'a> {
     /// blast-radius (§5.3) or to labels. When the caller passes a `files` array (the agent's
     /// blast-radius, labels, or both), only the records that meet one of them come back
     /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]); absent
-    /// or empty, every one does, an obligation or a
+    /// or empty, every one does, what the owner says a part of the project is for among them, an obligation or a
     /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
     /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
@@ -621,7 +622,7 @@ impl<'a> Server<'a> {
             .unwrap_or_default();
         let refused = |why| ToolError::new(INVALID_PARAMS, format!("rigger_peers: {why}"));
         let asked = About::asked(&files).map_err(refused)?;
-        let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone)
+        let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone, self.line)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
         Ok(peers_json(&peers, &asked, self.spawn.as_deref()))
     }

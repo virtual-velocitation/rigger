@@ -14,6 +14,7 @@ use rigger::eventstore::{connected_at_once, redact_conn};
 use rigger::matters::Matter;
 use rigger::message_store::HeldMessages;
 use rigger::messages::{notice, Conversation, HostPush, Sought};
+use rigger::worktree::InRepo;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
@@ -378,7 +379,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // That project's memory (spec 304), read only when the console shows it or it is made into a file.
     let memory_provider = {
         let (events_db, identity, clone) = (events_db.clone(), identity.clone(), clone_stamp(&loc));
-        move || dash_read_memory(&events_db, &identity, &clone).map_err(|e| e.to_string())
+        let root = loc.repo_root();
+        move || dash_read_memory(&events_db, &identity, &root, &clone).map_err(|e| e.to_string())
     };
 
     // The meetings held on that project's specs (spec 236) and on the pieces of its runs (spec 239), read only
@@ -1050,15 +1052,16 @@ fn dash_read_messages(
 
 /// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`
 /// names, so each record is marked as `rigger peers` marks it there: over the log at `events_db` under
-/// `identity`. An absent log is an empty memory, and no file is created ([`with_project_store`]).
+/// `identity`, and the main line of the repository at `root`. An absent log is an empty memory, and no file is created ([`with_project_store`]).
 fn dash_read_memory(
     events_db: &str,
     identity: &str,
+    root: &str,
     clone: &Stamp,
 ) -> Result<Sidecar, Box<dyn std::error::Error>> {
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore| {
-        Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone)
+        Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone, &InRepo(root))
     };
     let memory = with_project_store(events_db, identity, &sel, Some(clone.clone()), read)?;
     Ok(memory.unwrap_or_default())

@@ -24,12 +24,12 @@
 //! left that ([`Writer::then`]). While it stands it is what exists for a writer, unless an
 //! account written over it landed in the writer's own run ([`Accounts::exists`]), and what a writer says is
 //! refused where it does not name that ([`refuse_unseen`]), which says too whether the id it names was ever a
-//! correction of that ([`was_corrected_by`]). What a run wrote over his words is told for its closing account
-//! ([`revised`]).
+//! correction of that ([`was_corrected_by`]). What ended each of his corrections is told for a list
+//! of them all ([`endings`]), and what a run wrote over his words for its closing account ([`revised`]).
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter;
 use std::slice;
 use std::time::SystemTime;
@@ -270,6 +270,18 @@ impl OnRecord {
         self.now.as_deref().filter(|_| is_along)
     }
 
+    /// Whether `other` was recorded with the main line at the same commit, as two that raced each other were. He names
+    /// the one that stands as he corrects a part again, so of two made apart, neither naming the other, the record
+    /// does not show that the later is of the same.
+    fn is_made_with(&self, other: &OnRecord) -> bool {
+        self.correction.made_at == other.correction.made_at
+    }
+
+    /// Whether `other` is of the same file by the record alone: by one path, made with it.
+    fn is_recorded_with(&self, other: &OnRecord) -> bool {
+        self.is_made_with(other) && self.correction.of.files() == other.correction.of.files()
+    }
+
     /// Whether `writer` means by its file that has had `names` the one this is of: by one of those it may be known
     /// by ([`Writer::known_by`]); or, where neither was there as the writer's run left the main line, by the path
     /// both have now.
@@ -338,6 +350,13 @@ fn which_stands<'r>(
         }
     }
     (stands, ended)
+}
+
+/// The id of `one`, and what ended it, where it is among `ended`.
+fn ended_by(one: &OnRecord, ended: Vec<(Correction, Ending)>) -> (String, Option<Ending>) {
+    let id = &one.correction.id;
+    let its = ended.into_iter().find(|(ended, _)| ended.id == *id);
+    (id.clone(), its.map(|(_, ending)| ending))
 }
 
 /// The names the file at `path` of a main line has had there by what `steps` of that line changed since, one
@@ -428,6 +447,48 @@ fn followed(line: &dyn MainLine, decisions: &[Event]) -> Vec<OnRecord> {
         true
     });
     corrections
+}
+
+/// WHAT ENDED EACH OF THE OWNER'S CORRECTIONS ON RECORD, by the id of its record, none of one that stands, by what
+/// `stream` of `store` holds and by the rule every reader of a part asks ([`which_stands`]). `line` is asked only
+/// where an account was recorded over one of them, so that it may be on the main line. Where it is not, two of files
+/// are of one where they have one path and were made together ([`OnRecord::is_made_with`]).
+pub fn endings(
+    store: &dyn EventStore,
+    stream: &str,
+    line: &dyn MainLine,
+) -> Result<HashMap<String, Option<Ending>>, Error> {
+    let decisions = read_decisions(store, stream)?;
+    let is_over_a_file = |event| !over_his(answers_of(event), Vec::new()).is_empty();
+    let mut endings = match decisions.iter().any(is_over_a_file) {
+        true => {
+            let files = followed(line, &decisions);
+            let files = Accounts::read_with(store, stream, line, &decisions, files, &[])?;
+            files.map_or_else(HashMap::new, |files| files.endings())
+        }
+        false => {
+            let mut files = corrections(&decisions);
+            files.retain(|one| matches!(one.correction.of, Corrected::File(_)));
+            let ending = |one: &OnRecord| {
+                let own = files.iter().filter(|other| other.is_recorded_with(one));
+                ended_by(one, which_stands(&own.collect::<Vec<_>>(), |_| None).1)
+            };
+            files.iter().map(ending).collect()
+        }
+    };
+
+    let is_over_a_part = |event: &&Event| !over_his(Vec::new(), parts_of(event)).is_empty();
+    let over_parts = decisions.iter().filter(is_over_a_part);
+    let over_parts: HashSet<&str> =
+        (over_parts.filter_map(|event| said_run(event).flatten())).collect();
+    endings.extend(parts::endings(
+        store,
+        stream,
+        line,
+        &decisions,
+        &over_parts,
+    )?);
+    Ok(endings)
 }
 
 /// Which account of a file stands, or what exists of it for a writer.
@@ -766,11 +827,15 @@ pub fn revised(
                 let is_corrected_again = of_it.iter().any(is_again);
                 (path, is_corrected_again)
             }
-            (Corrected::Part(part), his) => {
-                let is_again =
-                    |one: &OnRecord| is_since(one) && parts::are_of_one(&one.correction.of, his);
+            (Corrected::Part(part), Corrected::Part(his)) => {
+                let is_of_it = |one: &OnRecord| match &one.correction.of {
+                    Corrected::Part(of) => parts::are_of_one(of, his),
+                    Corrected::File(_) => false,
+                };
+                let is_again = |one: &OnRecord| is_since(one) && is_of_it(one);
                 (part.named(), all.iter().any(is_again))
             }
+            (Corrected::Part(_), Corrected::File(_)) => return None,
         };
         (his.named.is_none() && !is_corrected_again).then(|| Revised {
             unit,
@@ -1291,6 +1356,20 @@ impl<'l> Accounts<'l> {
         paths: &[&str],
     ) -> Result<Option<Self>, Error> {
         let decisions = read_decisions(store, stream)?;
+        let corrections = Self::corrections_of(line, &decisions, writer, paths);
+        Self::read_with(store, stream, line, &decisions, corrections, paths)
+    }
+
+    /// What the runs say of the files `paths` and of those `corrections` are of, with these, by `decisions`, those
+    /// of the whole log, as [`Self::read`] has it.
+    fn read_with(
+        store: &dyn EventStore,
+        stream: &str,
+        line: &'l dyn MainLine,
+        decisions: &[Event],
+        corrections: Vec<OnRecord>,
+        paths: &[&str],
+    ) -> Result<Option<Self>, Error> {
         // Each path some run answers about, and the correction that is over, if any.
         let answered: BTreeSet<(&str, String, Option<String>)> = (decisions.iter())
             .filter_map(|event| Some((said_run(event).flatten()?, answers_of(event))))
@@ -1300,7 +1379,6 @@ impl<'l> Accounts<'l> {
                 })
             })
             .collect();
-        let corrections = Self::corrections_of(line, &decisions, writer, paths);
         if answered.is_empty() {
             return Ok(Self::with_corrections(None, line, corrections));
         }
@@ -1326,7 +1404,7 @@ impl<'l> Accounts<'l> {
                 asked.iter().any(|name| name.path == *path) || corrections.iter().any(is_over)
             })
         };
-        let accounts = Self::of_runs(store, stream, line, &decisions, answers)?;
+        let accounts = Self::of_runs(store, stream, line, decisions, answers)?;
         let accounts = accounts.map(|accounts| Accounts { names, ..accounts });
         Ok(Self::with_corrections(accounts, line, corrections))
     }
@@ -1488,10 +1566,28 @@ impl<'l> Accounts<'l> {
         })
     }
 
-    /// What the last hand-back of each piece of every run answers about the file `one` is a correction of.
+    /// What ended each of the corrections of files, by the id of its record, as a read of its file by the name that
+    /// has now tells it ([`Self::which_of_a_file`]), or, where it is gone, by the record
+    /// ([`OnRecord::is_recorded_with`]).
+    fn endings(&self) -> HashMap<String, Option<Ending>> {
+        let ending = |one: &OnRecord| {
+            let is_its = |other: &OnRecord| match &one.now {
+                Some(now) => other.names.contains(now),
+                None => other.is_recorded_with(one),
+            };
+            ended_by(one, self.which_of_a_file(is_its).1)
+        };
+        self.corrections.iter().map(ending).collect()
+    }
+
+    /// What the last hand-back of each piece of every run answers about the file `one` is a correction of; of one
+    /// that is gone, what was recorded over the correction, which has ended by that whatever has its path now.
     fn said_of(&self, one: &OnRecord) -> Vec<Said<'_>> {
-        let now = one.now.as_deref();
-        now.map_or_else(Vec::new, |name| self.said(name))
+        let over_it = |run| Run::said(run, self.line, &[], &[&one.correction.id]);
+        match &one.now {
+            Some(name) => self.said(name),
+            None => self.runs.iter().flat_map(over_it).collect(),
+        }
     }
 
     /// Who told the first of `accounts` that is known to be on the main line, if any is.
@@ -1860,7 +1956,17 @@ impl Correction {
 }
 
 impl Ending {
-    fn line(&self) -> String {
+    /// The id of the decision by which the owner ended it, where he did.
+    pub fn by_the_owner(&self) -> Option<&str> {
+        match self {
+            Ending::Again { id, .. } | Ending::Accepted { id, .. } => Some(id),
+            Ending::Replaced(_) => None,
+        }
+    }
+
+    /// How it ended, as a reader is told it beneath the correction and as the label of that in a list of the peers
+    /// gives it.
+    pub fn line(&self) -> String {
         match self {
             Ending::Again { id, at } => decided(PART_CORRECTED_AGAIN, *at, id),
             Ending::Accepted { id, at } => decided(PART_ACCEPTED, *at, id),
@@ -2030,7 +2136,7 @@ mod tests {
     use crate::run::{RunStarted, STREAM};
     use crate::spawn::META_SPAWN;
     use crate::test_support::{
-        at, ev_value, stamped, CountedRead, HandBuiltLog, LineSeen, ReadCountingStore,
+        at, ev_value, stamped, AskedLine, CountedRead, HandBuiltLog, LineSeen, ReadCountingStore,
     };
     use serde_json::{json, Value};
 
@@ -3473,6 +3579,29 @@ mod tests {
         }
     }
 
+    /// How `ending` ended a correction, and by which decision or whose account.
+    fn how(ending: &Ending) -> String {
+        match ending {
+            Ending::Again { id, .. } => format!("again {id}"),
+            Ending::Accepted { id, .. } => format!("accepted {id}"),
+            Ending::Replaced(told) => format!("by {}", named(&told.whose)),
+        }
+    }
+
+    /// Each correction on `log` by its id, in the order of those, and how it ended, empty where it stands.
+    pub(super) fn ended_each(log: &HandBuiltLog, line: &AskedLine) -> Vec<(String, String)> {
+        let ended = endings(log, STREAM, line).unwrap().into_iter();
+        let ended = ended.map(|(id, ending)| (id, ending.as_ref().map(how).unwrap_or_default()));
+        let mut ended: Vec<_> = ended.collect();
+        ended.sort();
+        ended
+    }
+
+    pub(super) fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        let pairs = pairs.iter();
+        pairs.map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
     /// The decision `id`, which carries no account and names `ended`.
     fn accepts(id: &str, ended: &str) -> Event {
         let data = json!({"id": id, "summary": "s"});
@@ -4276,21 +4405,10 @@ mod tests {
             };
             assert_eq!(named(&account.account.told.whose), whose, "{case}");
             assert_eq!(account.sight, sight, "{case}");
-            let how = |(one, ending): &(Correction, Ending)| {
-                let how = match ending {
-                    Ending::Again { id, .. } => format!("again {id}"),
-                    Ending::Accepted { id, .. } => format!("accepted {id}"),
-                    Ending::Replaced(told) => format!("by {}", named(&told.whose)),
-                };
-                (one.id.clone(), how)
-            };
-            let ended = ended.iter();
-            let ended: Vec<_> = ended
-                .map(|(id, how)| (id.to_string(), how.to_string()))
-                .collect();
+            let how = |(one, ending): &(Correction, Ending)| (one.id.clone(), how(ending));
             assert_eq!(
                 read.ended.iter().map(how).collect::<Vec<_>>(),
-                ended,
+                owned(ended),
                 "{case}"
             );
         }
@@ -4521,6 +4639,191 @@ mod tests {
         let told = revised(&counted, STREAM, &LineSeen::default(), &run).unwrap();
         assert!(told.is_empty(), "{told:?}");
         assert_eq!(counted.reads(), []);
+    }
+
+    /// WHAT ENDED EACH CORRECTION ON RECORD is what ended it in the read of its file, by the name that has now: none
+    /// of one that stands, though another file has its path and the owner corrected that; and one that an account
+    /// over it replaced has ended though another file took its path since. Git is asked only where an account was
+    /// written over one of them, wherever that came to.
+    #[test]
+    fn what_ended_each_correction_is_told_and_git_asked_only_of_an_account_over_one() {
+        let c = |id: &str| vec![corrects(id, FILE, "m0")];
+        let again = |id: &str, ended: &str| vec![ending(corrects(id, FILE, "m0"), ended)];
+        let wrote = |path: &str, key: &str, tip: Option<&str>| {
+            let says = if key == "holds" {
+                json!(true)
+            } else {
+                json!("w")
+            };
+            let over = json!({"correction": "1"});
+            let files = json!([{"path": path, key: says, "over": over}]);
+            telling("r/u", ("files", files), tip)
+        };
+        let with = |brought: &[(&'static str, &'static str)]| LineSeen {
+            brought: brought.to_vec(),
+            history: vec!["m0", "b", "m1", "m2", "m3"],
+            ..LineSeen::default()
+        };
+        let (off, on) = (|| with(&[]), || with(&[("b", "m1")]));
+        let changed = |steps: &[(&'static str, (&'static str, &'static str))]| LineSeen {
+            touched: steps.iter().map(|(by, file)| (*by, vec![*file])).collect(),
+            ..with(&[("b", "m3")])
+        };
+        let another_there = || changed(&[("m1", ("", FILE)), ("m2", ("another", FILE))]);
+        let later = |id: &str| vec![corrects(id, FILE, "m2")];
+        // (the case, what was recorded, git, each correction with what ended it, whether git was asked)
+        type Case<'t> = (
+            &'t str,
+            Vec<Event>,
+            LineSeen,
+            &'t [(&'t str, &'t str)],
+            bool,
+        );
+        let cases: Vec<Case> = vec![
+            ("none", tells("r/u", "b"), on(), &[], false),
+            ("one", c("1"), on(), &[("1", "")], false),
+            (
+                "corrected again",
+                [c("1"), again("2", "1")].concat(),
+                on(),
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "neither over the other",
+                [c("1"), c("2")].concat(),
+                on(),
+                &[("1", "again 2"), ("2", "")],
+                false,
+            ),
+            (
+                "another file at its path, which neither is over the other for",
+                [c("1"), later("2")].concat(),
+                on(),
+                &[("1", ""), ("2", "")],
+                false,
+            ),
+            (
+                "another file at its path, that corrected again",
+                [
+                    c("1"),
+                    later("2"),
+                    vec![ending(corrects("3", FILE, "m3"), "2")],
+                ]
+                .concat(),
+                on(),
+                &[("1", ""), ("2", "again 3"), ("3", "")],
+                false,
+            ),
+            (
+                "accepted",
+                [c("1"), vec![accepts("a", "1")]].concat(),
+                on(),
+                &[("1", "accepted a")],
+                false,
+            ),
+            (
+                "confirmed on the main line",
+                [c("1"), wrote(FILE, "holds", Some("b"))].concat(),
+                on(),
+                &[("1", "")],
+                false,
+            ),
+            (
+                "an account over it that did not land",
+                [c("1"), wrote(FILE, "account", None)].concat(),
+                off(),
+                &[("1", "")],
+                true,
+            ),
+            (
+                "one that landed in its run alone",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                off(),
+                &[("1", "")],
+                true,
+            ),
+            (
+                "one on the main line",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                on(),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one on the main line that says the file is generated",
+                [c("1"), wrote(FILE, "generated", Some("b"))].concat(),
+                on(),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one on the main line, corrected since",
+                [c("1"), wrote(FILE, "account", Some("b")), c("2")].concat(),
+                on(),
+                &[("1", "by r/u"), ("2", "")],
+                true,
+            ),
+            (
+                "one by the name the main line gave the file since",
+                [c("1"), wrote("new", "account", Some("b"))].concat(),
+                changed(&[("m1", (FILE, "new"))]),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one on the main line, before another file took its path",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                LineSeen {
+                    touched: another_there().touched,
+                    ..on()
+                },
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one on the main line, after another file took its path",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                another_there(),
+                &[("1", "by r/u")],
+                true,
+            ),
+            (
+                "one that landed in its run alone, of a file whose path another took",
+                [c("1"), wrote(FILE, "account", Some("b"))].concat(),
+                LineSeen {
+                    touched: another_there().touched,
+                    ..off()
+                },
+                &[("1", "")],
+                true,
+            ),
+            (
+                "one of another, of a file corrected twice whose path another took",
+                [c("2"), c("3"), wrote("new", "account", None)].concat(),
+                another_there(),
+                &[("2", "again 3"), ("3", "")],
+                true,
+            ),
+            (
+                "one of another, of two files that had its path in turn and are gone",
+                [c("2"), later("3"), wrote("new", "account", None)].concat(),
+                changed(&[
+                    ("m1", ("", FILE)),
+                    ("m2", ("another", FILE)),
+                    ("m3", ("", FILE)),
+                ]),
+                &[("2", ""), ("3", "")],
+                true,
+            ),
+        ];
+        for (case, records, line, expected, is_asked) in cases {
+            let line = AskedLine::of(&line);
+            let log = log([starts(&["r"]), records].concat());
+            let (told, expected) = (ended_each(&log, &line), owned(expected));
+            assert_eq!(told, expected, "{case}");
+            assert_eq!(line.is_asked(), is_asked, "{case}");
+        }
     }
 
     /// WHO SAYS THAT A CORRECTION HOLDS, and who that a part of it does not, is told of it where that is on the

@@ -637,7 +637,7 @@ fn read_of<T>(
 }
 
 /// The correction `event` is, if any.
-pub(super) fn correction_of(event: &Event) -> Option<Correction> {
+pub(crate) fn correction_of(event: &Event) -> Option<Correction> {
     match read(event) {
         Ok(Some(Account::Correction(correction))) => Some(correction),
         _ => None,
