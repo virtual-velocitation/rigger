@@ -1,17 +1,24 @@
 //! Periphery tests for spec 326: what a person reads in the console's Plan tab. The served page's own
 //! script is run under node, over the stand-in browser of `console_page`, for the boxes and the arrows
 //! it draws of an answer of the core, the words that stand there at each moment of a run, and that
-//! both follow the slider. What the core answers the page here is its own reading
-//! (`rigger::console::plan`) of the records each case names.
+//! both follow the slider. What the core answers the page there is its own reading
+//! (`rigger::console::plan`) of the records each case names; one test has the records from the built dash
+//! and the answer from the core it serves.
 //!
 //! NOT OWNED HERE: which pieces, needs, columns and rows a run has (`rigger-console`'s `plan.rs` tests).
 
 use crate::common;
-use crate::console_page::drive_page;
+use crate::console_next_periphery::WORKFLOW;
+use crate::console_page::{drive_page, over_the_served_core};
 
-use common::fixtures::{ev, run_started};
+use common::cli::{
+    dash_over, json_at, rigger_file, seed_on_the_run, start_run, temp_store_project,
+};
+use common::fixtures::{ev, ev_value, of_unit, run_started};
 use rigger::console::plan::plan;
 use rigger::console::theater::DeclaredStage;
+use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED};
 use serde_json::{json, Value};
 
 /// A workflow that plans in a stage of its own, builds the pieces and closes with a check-in.
@@ -36,7 +43,8 @@ fn started(records: &[(&str, &str)], declared: Vec<DeclaredStage>) -> Value {
 /// `drive` with `said`, the words over the graph, and `drawn`, the graph: the size it takes, each box as
 /// its text, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
 /// hidden. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
-/// drawn before every box, so under it; and `planIs`, by which the core answers the Plan with what it is
+/// drawn before every box, so under it; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments
+/// of a run; and `planIs`, by which the core answers the Plan with what it is
 /// given answers, and the rest of the page with no run.
 fn over_the_plan(drive: &str) -> String {
     format!(
@@ -70,6 +78,8 @@ fn over_the_plan(drive: &str) -> String {
           }}; }};
         const size = function(columns, rows){{
           return [2 * EDGE + (columns - 1) * COLUMN + WIDE, 2 * EDGE + (rows - 1) * ROW + HIGH]; }};
+        const NOT_STARTED = "The run had not started at the moment the slider shows.";
+        const NO_PLAN = "No plan is recorded yet.", MAKING = "The plan is still being made.";
         const planIs = function(answer){{ CORE.view = function(given){{
           return given.name === "plan" ? answer(given) : {{ run: "none" }}; }}; }};
         {drive}"##
@@ -99,8 +109,7 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
     let drive = over_the_plan(&format!(
         r#"
         const STAGES = {stages}, GOOD = [true, {{ stages: STAGES }}];
-        const MAKING = "The plan is still being made.", HOLDS_NONE = "The plan on record holds no piece.";
-        const NO_PLAN = "No plan is recorded yet.";
+        const HOLDS_NONE = "The plan on record holds no piece.";
         const UNPLANNED = "The run's plan was not recorded. The pieces that started are drawn, with no needs, since none is known.";
         const UNREAD = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
         const PIECES = {{ size: size(3, 2),
@@ -121,8 +130,7 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
             [UNREAD + "<u>x</u>: unknown key"], {{ size: size(1, 2), boxes: [["checkin", 0, 0], ["u", 0, 1]], arrows: [] }}],
           ["nor a plan", [false, "why"], [], {empty}, [UNREAD + "why", NO_PLAN], null],
           ["no run", GOOD, STAGES, {{ run: "none" }}, ["No run recorded; start one with rigger run <spec>."], null],
-          ["a run that had not started", GOOD, STAGES, {{ run: "not-started" }},
-            ["The run had not started at the moment the slider shows."], null],
+          ["a run that had not started", GOOD, STAGES, {{ run: "not-started" }}, [NOT_STARTED], null],
           ["a run that cannot be read", GOOD, STAGES, {{ error: "<b>why</b>" }}, ["The plan is not drawn: <b>why</b>"], null],
           ["a planned run again", GOOD, STAGES, {whole}, [], PIECES],
         ];
@@ -170,8 +178,7 @@ fn the_plan_follows_the_position_the_slider_shows() {
         r#"
         const AT = {{ 1: {{ run: "not-started" }}, 3: {none}, 5: {first}, 6: {second} }};
         planIs(function(given){{ return AT[given.position]; }});
-        const BEFORE = [["The run had not started at the moment the slider shows."], null];
-        const UNPLANNED = [["No plan is recorded yet."], null];
+        const BEFORE = [[NOT_STARTED], null], UNPLANNED = [[NO_PLAN], null];
         const of = function(boxes, arrow){{ return [[], {{ size: size(2, 1), boxes: boxes, arrows: [arrow] }}]; }};
         const FIRST = of([["a", 0, 0], ["b", 1, 0]], ["a", "b"]), SECOND = of([["b", 1, 0], ["c", 0, 0]], ["c", "b"]);
         const shown = function(){{ return [said(), drawn()]; }};
@@ -198,6 +205,72 @@ fn the_plan_follows_the_position_the_slider_shows() {
     ));
     let claim = "the Plan follows the slider";
     drive_page("#/plan?at=1", "UTC", true, &drive, claim);
+}
+
+/// THE PLAN OF A RUN ON THE RECORD (spec 326), given a run that planned, had its plan judged and planned
+/// again, WHEN its console is open on the Plan, THEN the built dash's page draws, by the core it serves,
+/// the pieces of the plan that stands, without the units that plan and the closing stage; AND once a
+/// record comes that replaces the plan, those of the new one, without the piece it drops; AND stepped
+/// back, the plan that stood then, still being made before its last planning unit landed, or why there is
+/// none.
+#[test]
+fn the_built_dash_draws_the_plan_that_stood_at_each_moment_of_a_run() {
+    let project = temp_store_project();
+    let root = project.path();
+    std::fs::write(rigger_file(root, "workflow.yml"), WORKFLOW).unwrap();
+    let before = json!({"id": "d-0", "summary": "before the run"});
+    seed_on_the_run(root, ev_value(TYPE_DECISION_MADE, before));
+    start_run(root, "r1", "specs/x.md");
+    let first = json!({
+        "units": ["plan", "plan-critique", "a", "b", "c", "checkin"],
+        "planning": ["plan", "plan-critique"],
+        "needs": {"plan-critique": ["plan"], "a": ["plan-critique"], "b": ["plan-critique"],
+            "c": ["a", "b"], "checkin": ["a", "b", "c"]},
+    });
+    let second = json!({
+        "units": ["plan", "plan-critique", "b", "c", "d", "checkin"],
+        "planning": ["plan", "plan-critique"],
+        "needs": {"c": ["b"], "d": ["b", "c"], "checkin": ["b", "c", "d"]},
+    });
+    for event in [
+        ev_value(TYPE_DAG_RECORDED, first),
+        of_unit(TYPE_UNIT_INTEGRATED, "plan"),
+        of_unit(TYPE_UNIT_INTEGRATED, "plan-critique"),
+        ev_value(TYPE_DAG_RECORDED, second),
+    ] {
+        seed_on_the_run(root, event);
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = over_the_plan(&format!(
+        r#"
+        askedWorkflow.forEach(function(answer){{ answer(true, {workflow}); }}); await settle();
+        const FIRST = {{ size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["a", "c"], ["b", "c"]] }};
+        const SECOND = {{ size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "c"], ["b", "d"], ["c", "d"]] }};
+        const stands = function(words, graph, when){{ same([said(), drawn()], [words, graph], when); }};
+        stands([], FIRST, "live");
+        source.on.event({{ data: JSON.stringify(replanned) }});
+        stands([], SECOND, "planned again");
+        const planned = SNAPSHOT.events.findIndex(function(e){{ return e.type === "DagRecorded"; }});
+        // (the record the slider is at, counted from the first plan's, the words, the graph)
+        for (const [from, words, graph] of [[2, [], FIRST], [1, [MAKING], FIRST], [0, [MAKING], FIRST], [-1, [NO_PLAN], null]]) {{
+          slide(SNAPSHOT.events[planned + from].position); stands(words, graph, "stepped back to " + from); }}
+        same(SNAPSHOT.events[0].type, "RunStarted", "the first record sent");
+        slide(SNAPSHOT.events[0].position - 1); stands([NOT_STARTED], null, "before the run");
+        key("End"); stands([], SECOND, "live again");
+        "#,
+        workflow = json_at(&served, "/api/console/workflow"),
+    ));
+    let drive = format!(
+        r#"Object.assign(SNAPSHOT, {snapshot});
+        const replanned = SNAPSHOT.events.pop(); SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;
+        {}"#,
+        over_the_served_core(state.path(), &drive),
+        snapshot = json_at(&served, "/api/console/snapshot"),
+    );
+    let claim = "the built dash draws the plan that stood";
+    drive_page("#/plan", "UTC", true, &drive, claim);
 }
 
 /// THE GRAPH IS SCROLLED BY THE KEYBOARD: it can be reached with it, and the two keys that scroll it

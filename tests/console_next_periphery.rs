@@ -43,7 +43,7 @@ use std::time::{Duration, UNIX_EPOCH};
 const SPEC: &str = "specs/views.md";
 
 /// A plan and its critique, a piece for each proposal, a closing stage, and a gate at the run's end.
-const WORKFLOW: &str = r#"defaults:
+pub(crate) const WORKFLOW: &str = r#"defaults:
   grounder: nop
   max_retries: 3
 gates:
