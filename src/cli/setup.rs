@@ -6136,8 +6136,8 @@ mod tests {
     }
 
     /// The reader over the live tree: of the conductor crate's tracked files it excludes exactly
-    /// the test-only modules `#[cfg(all(test, ..))] mod blast_radius_eval;` and `conductor.rs`'s
-    /// `#[cfg(test)] mod tests;` declare, and cuts its `lib.rs` where the attribute run of
+    /// the test-only module `conductor.rs`'s `#[cfg(test)] mod tests;` declares, and cuts its
+    /// `lib.rs` where the attribute run of
     /// `mod test_support {` begins, after the multi-line `cfg` whose run continues through
     /// `#[allow]` and `#[path]` to `mod host_fixtures;`.
     #[test]
@@ -6149,13 +6149,7 @@ mod tests {
         let production = production_files(&repo(), &tracked);
         let read: Vec<&String> = production.iter().map(|(file, _)| file).collect();
         let excluded: Vec<&String> = tracked.iter().filter(|file| !read.contains(file)).collect();
-        assert_eq!(
-            excluded,
-            [
-                "crates/rigger-conductor/src/blast_radius_eval.rs",
-                "crates/rigger-conductor/src/conductor/tests.rs"
-            ]
-        );
+        assert_eq!(excluded, ["crates/rigger-conductor/src/conductor/tests.rs"]);
         let lib_path = "crates/rigger-conductor/src/lib.rs";
         let lib = read_text(&repo().join(lib_path));
         let cut = "#[cfg(all(test, any(feature = \"store\", not(feature = \"core\"))))]\nmod test_support {\n";
