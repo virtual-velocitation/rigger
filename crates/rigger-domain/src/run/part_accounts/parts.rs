@@ -985,8 +985,8 @@ impl<'l> PartAccounts<'l> {
     /// What the correction `one`, which says `told`, is to `part` of `graph`, its members by the names the main
     /// line gave their files since it was recorded, or, where git cannot tell, by those recorded; and, where
     /// `writer` reads, by the one each had where its run left that line ([`Writer::then`]), and by those the steps to
-    /// its tree gave each of these. A file that was not there yet is no member to it, but of a concept, whose
-    /// documents cite a path whichever file has it, or none.
+    /// its tree gave each of these. A file that was not there yet is no member to it, unless its tree has one by that
+    /// name that was not there either, or of a concept, whose documents cite a path whichever file has it.
     fn fit_of_correction(
         &self,
         graph: Option<&Parts>,
@@ -1006,33 +1006,23 @@ impl<'l> PartAccounts<'l> {
             made_at.and_then(|(base, commit)| Some((base, after(&self.since, base, commit)?)));
         let steps = since.iter().flat_map(|(_, since)| since.iter());
         let steps: Vec<Step> = steps.map(|step| renamed_by(step).collect()).collect();
-        let on_main = |id| -> Vec<Cow<str>> {
-            let mut names = names_by(id, &steps);
-            let Some((writer, (base, _))) = writer.zip(since) else {
-                return names;
-            };
-            let now = names.last().map_or(id, |name| &**name);
-            let Some(file) = file_in(now) else {
-                return names;
-            };
-            match writer.then(self.accounts.line, base, file) {
-                Some(then) => {
-                    let then = names_by(now, &[vec![(file, &*then)]]).pop();
-                    let then = then.map(|then| Cow::Owned(then.into_owned()));
-                    names.extend(then);
-                    names
-                }
-                None if told.of == PartKind::Concept => names,
-                None => Vec::new(),
-            }
-        };
         let in_tree = in_tree(writer.map_or(&[][..], Writer::steps));
         Self::fitted(graph, cluster, told, |id| {
+            let mut names = names_by(id, &steps);
+            let now = names.last().map_or(id, |name| &**name).to_string();
+            if let Some(((writer, (base, _)), file)) = writer.zip(since).zip(file_in(&now)) {
+                match writer.then(self.accounts.line, base, file) {
+                    Some(then) => names.push(Cow::Owned(format!("{then}{}", &now[file.len()..]))),
+                    None if told.of == PartKind::Concept => {}
+                    None if writer.on_main(&writer.names(file)).is_none() => return names,
+                    None => return Vec::new(),
+                }
+            }
             let in_tree = |name: &Cow<str>| -> Vec<Cow<str>> {
                 let names = names_by(name, &in_tree).into_iter();
                 names.map(|name| Cow::Owned(name.into_owned())).collect()
             };
-            on_main(id).iter().flat_map(in_tree).collect()
+            names.iter().flat_map(in_tree).collect()
         })
     }
 

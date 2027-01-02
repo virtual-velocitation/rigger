@@ -20,7 +20,8 @@
 //! of these until an account written over it, directly or through another, as is recorded with each
 //! ([`Said::is_over`]), is on the main line, he accepts the account beside it or he corrects that again ([`which_stands`]), and a file keeps
 //! it under the names the main line gives that ([`names_since`]), and by a path that line renamed it away from
-//! while no other file is there ([`is_anothers`]). While it stands it is what exists for a writer, unless an
+//! while no other file is there ([`is_anothers`]); for a writer, by what that line called it where the writer's run
+//! left that ([`Writer::then`]). While it stands it is what exists for a writer, unless an
 //! account written over it landed in the writer's own run ([`Accounts::exists`]), and what a writer says is
 //! refused where it does not name that ([`refuse_unseen`]).
 
@@ -254,7 +255,7 @@ struct OnRecord {
     now: Option<String>,
     /// The names the reader may mean it by: those it has had ([`names_since`]), with each path asked by that is
     /// the file's still ([`is_anothers`]), each for a writer as its run left that line ([`Writer::then`]); none of
-    /// a part.
+    /// a part, and to a writer none of a file that came onto that line since.
     names: Vec<String>,
 }
 
@@ -264,6 +265,18 @@ impl OnRecord {
     fn now_on(&self, base: &str) -> Option<&str> {
         let is_along = self.along.as_deref() == Some(base);
         self.now.as_deref().filter(|_| is_along)
+    }
+
+    /// Whether `writer` means by its file that has had `names` the one this is of: by one of those it may be known
+    /// by ([`Writer::known_by`]); or, where neither was there as the writer's run left the main line, by the path
+    /// both have now.
+    fn is_of(&self, writer: &Writer, names: &[&str]) -> bool {
+        if self.names.is_empty() {
+            let is_new = writer.on_main(names).is_none();
+            return is_new && self.now.as_deref() == names.first().copied();
+        }
+        let known = writer.known_by(names);
+        self.names.iter().any(|name| known.contains(&&**name))
     }
 }
 
@@ -518,10 +531,10 @@ impl Writer {
         }
     }
 
-    /// WHAT THE FILE THE MAIN LINE `base` HAS AT `now` WAS CALLED WHERE THIS WRITER'S RUN LEFT THAT LINE, by what each
-    /// commit of it since renamed; none where it was not there yet and another file had that name. By `now` too
-    /// where git cannot tell, and where the writer's tree holds both that file and the other by what that line calls
-    /// them now, as one that took those commits on does.
+    /// WHAT THE FILE THE MAIN LINE `base` HAS AT `now` WAS CALLED WHERE THIS WRITER'S RUN LEFT THAT LINE, every
+    /// rename that line made since undone; none where it was not there yet and another file had that name. It is
+    /// `now` where git cannot tell, and where the writer's tree holds both files by the names that line has for
+    /// them now and no step to it gave it either, as it does once it took those commits of the line on.
     fn then(&self, line: &dyn MainLine, base: &str, now: &str) -> Option<String> {
         let since = self.since.get_or_init(|| {
             let (base, began) = self.began.as_ref()?;
@@ -532,15 +545,15 @@ impl Writer {
         let steps = since.map_or(&[][..], |since| &since.touched);
         let mut undone = steps.iter().rev();
         let was = undone.try_fold(now, |name, step| before(renamed_by(step), name));
-        let other = match was {
-            Some(was) => Some(was.to_string()),
-            // The one that had the name.
-            None => names_since(now, steps).pop(),
-        };
-        let other = other.filter(|other| other != now);
-        let has_both = other.is_some_and(|other| line.is_here(now) && line.is_here(&other));
-        let was = if has_both { Some(now) } else { was };
-        was.map(str::to_string)
+        let was = was.map(str::to_string);
+        // The name of the other file: the one this had its name from, or the one that had this name.
+        let other = was.clone().or_else(|| names_since(now, steps).pop());
+        let has = |name: &str| line.is_here(name) && self.on_main(&self.names(name)) == Some(name);
+        let took_both = other.is_some_and(|other| other != now && has(now) && has(&other));
+        match took_both {
+            true => Some(now.to_string()),
+            false => was,
+        }
     }
 
     /// The writer of the piece `unit` of that run as its tree was once the piece had landed in it, where it
@@ -1163,6 +1176,7 @@ impl<'l> Accounts<'l> {
                 }
             }
         }
+        corrections.retain(|one| !one.names.is_empty());
         for one in &mut corrections {
             if let Some((writer, base)) = writer.zip(one.along.as_deref()) {
                 let names = one.names.iter();
@@ -1170,7 +1184,11 @@ impl<'l> Accounts<'l> {
                 one.names = names.collect();
             }
         }
-        corrections.retain(|one| one.names.iter().any(|name| paths.contains(&&**name)));
+        let is_asked = |name: &String| paths.contains(&&**name);
+        corrections.retain(|one| match one.names.is_empty() {
+            true => one.now.iter().any(is_asked),
+            false => one.names.iter().any(is_asked),
+        });
         corrections
     }
 
@@ -1263,7 +1281,7 @@ impl<'l> Accounts<'l> {
     /// WHAT THE FILE `path`, one of those read, IS FOR: what the owner's correction that stands says, and beside
     /// it the account that would stand without it, which is what it is for where none does.
     pub fn of(&self, path: &str) -> FileAccount {
-        let (stands, ended) = self.which_of_a_file(&[path]);
+        let (stands, ended) = self.which_of_a_file(|one| one.names.iter().any(|name| name == path));
         let correction = stands.map(|one| {
             let said = self.said_of(one);
             StandingCorrection::of(&one.correction, &said, None)
@@ -1272,11 +1290,13 @@ impl<'l> Accounts<'l> {
             .corrected_by(correction, ended)
     }
 
-    /// Which of the corrections of the file that has or had one of `names` stands ([`which_stands`]), and those
-    /// that ended, each replaced by an account of the file by the name it has now.
-    fn which_of_a_file(&self, names: &[&str]) -> (Option<&OnRecord>, Vec<(Correction, Ending)>) {
-        let its = |one: &&OnRecord| one.names.iter().any(|name| names.contains(&&**name));
-        let own: Vec<&OnRecord> = self.corrections.iter().filter(its).collect();
+    /// Which of the corrections of one file, those that are `its`, stands ([`which_stands`]), and those that ended,
+    /// each replaced by an account of the file by the name it has now.
+    fn which_of_a_file(
+        &self,
+        its: impl Fn(&OnRecord) -> bool,
+    ) -> (Option<&OnRecord>, Vec<(Correction, Ending)>) {
+        let own: Vec<&OnRecord> = self.corrections.iter().filter(|one| its(one)).collect();
         which_stands(&own, |one| {
             let said = self.said_of(one);
             self.first(said.iter().filter(|over| over.is_over(&one.correction)))
@@ -1339,7 +1359,7 @@ impl<'l> Accounts<'l> {
     /// What exists for `writer` ([`existing`]) of the file that has had `names` in its tree
     /// ([`Writer::names`]), each one of those read.
     fn for_writer(&self, writer: &Writer, names: &[&str]) -> Standing {
-        let (stands, ended) = self.which_of_a_file(&writer.known_by(names));
+        let (stands, ended) = self.which_of_a_file(|one| one.is_of(writer, names));
         let correction = stands.map(|one| &one.correction);
         let on_main = || {
             let told = self.told_of(&self.said(self.on_main(writer, names)?));
@@ -1351,13 +1371,16 @@ impl<'l> Accounts<'l> {
     }
 
     /// The name on the main line of the file that has had `names` in the tree of `writer`: the one it has there now,
-    /// where the owner corrected it, as an account over that may be of it by that name; else the one it had where
-    /// the run left that line.
+    /// where the owner corrected it as that line had it, since an account over that may be of it by that name; else
+    /// the one it had where the run left that line.
     fn on_main<'s>(&'s self, writer: &Writer, names: &[&'s str]) -> Option<&'s str> {
-        let then = writer.on_main(names)?;
-        let is_its = |one: &&OnRecord| one.names.iter().any(|name| name == then);
+        let then = writer.on_main(names);
+        let is_its = |one: &&OnRecord| match then {
+            Some(then) => one.names.iter().any(|name| name == then),
+            None => one.is_of(writer, names),
+        };
         let its = self.corrections.iter().rfind(is_its);
-        its.and_then(|one| one.now.as_deref()).or(Some(then))
+        its.and_then(|one| one.now.as_deref()).or(then)
     }
 
     /// What exists for `writer` of the file or the part of which the runs say `said` to it: the account of

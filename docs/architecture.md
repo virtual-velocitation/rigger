@@ -572,9 +572,10 @@ that part on the log, unless a later decision of the owner's ended it by name or
 the main line. So one he replaced never comes back, and no commit, no end or reset of a run and no landing of an
 account written without sight of it ends one. A file's is followed forward along the main line
 from the commit it was recorded at (`names_since`), and a group's or a concept's is of the part it shares four
-fifths of its members with, by the rule above, for a writer whose run began before that commit by the names their
-files had then (`Writer::undone`); where git cannot tell, it is of the path, or the members, as
-recorded. A path the main line renamed its file away from stands for that file by the name it has now
+fifths of its members with, by the rule above; where git cannot tell, it is of the path, or the members, as
+recorded. To a writer each file is the one its run left the main line with: the name that line has for a file now is
+taken back to the one it had at that commit (`MainLine::met`, `Writer::then`), so a writer whose tree has the file by
+its old name is given the correction of that file, and not that of another the line has by that name since. A path the main line renamed its file away from stands for that file by the name it has now
 (`called_now`), unless another file has come there that has not landed (`is_anothers`): the checkout asked from,
 a linked worktree or the main one, holds files at both paths, or it holds none at the old one and he has corrected
 that other file. What a read by the path gives, the name a correction by it is recorded under and the correction
