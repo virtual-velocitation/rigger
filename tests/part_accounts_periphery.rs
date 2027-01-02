@@ -1999,7 +1999,7 @@ fn a_file_two_pieces_of_its_run_renamed_has_the_account_the_first_of_them_wrote(
 
 /// What files hold each of whose functions calls every other of them all, which makes them one group: each
 /// file of `files` with the names of its functions.
-fn calling_each_other(files: &[(&str, &[&str])]) -> Vec<(String, String)> {
+pub(crate) fn calling_each_other(files: &[(&str, &[&str])]) -> Vec<(String, String)> {
     let all: Vec<&str> = files
         .iter()
         .flat_map(|(_, names)| *names)
@@ -2029,8 +2029,8 @@ pub(crate) fn holds(root: &Path, files: &[(String, String)], gone: &[&str]) {
 
 /// The functions of the group the tests here write an account of: those of `src/rates.rs`, and those of
 /// `src/table.rs`.
-const OF_RATES: [&str; 4] = ["rate", "net", "gross", "tax"];
-const OF_TABLE: [&str; 4] = ["table", "row", "cell", "head"];
+pub(crate) const OF_RATES: [&str; 4] = ["rate", "net", "gross", "tax"];
+pub(crate) const OF_TABLE: [&str; 4] = ["table", "row", "cell", "head"];
 
 /// The ids of the members of that group: both files, and each function of either.
 fn members_of_rates() -> Vec<String> {
