@@ -10,8 +10,7 @@ use super::RunRead;
 use crate::blocker;
 use crate::eventstore::Event;
 use crate::ledger::{
-    RunState, Status, STATUS_ANSWERED, TYPE_SPEC_DEFECT, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED,
-    TYPE_UNIT_STATUS,
+    RunState, Status, STATUS_ANSWERED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STATUS,
 };
 use crate::progress;
 use crate::questions::Waiting;
@@ -34,7 +33,7 @@ pub struct Next {
 }
 
 /// Whether a run that holds `states` is done or stopped on a defect of its spec, so nothing comes next.
-pub(super) fn is_over(states: &[State]) -> bool {
+fn is_over(states: &[State]) -> bool {
     states.contains(&State::Done) || states.contains(&State::SpecDefect)
 }
 
@@ -188,15 +187,10 @@ pub(super) fn of(read: &RunRead, units: &[(Place, Piece)]) -> Result<Next, serde
     })
 }
 
-/// What holds of the run `read` as a whole. It is stopped on a spec defect until an agent is asked for
-/// again, as one is once its workflow was amended: the run's own flag stands for good.
+/// What holds of the run `read` as a whole.
 fn states_of(read: &RunRead) -> Vec<State> {
     let RunRead { events, run, .. } = read;
-    let since_the_defect = events
-        .rsplit(|event| event.type_ == TYPE_SPEC_DEFECT)
-        .next();
-    let goes_on = !spawn::recorded_lenient(since_the_defect.unwrap_or_default()).is_empty();
-    let stopped = run.spec_defect && !goes_on;
+    let stopped = progress::is_stopped_on_a_spec_defect(events, run);
     if run.done() && !stopped {
         return vec![State::Done];
     }
@@ -236,7 +230,9 @@ impl<'a> Walk<'a> {
     /// The walk over `units`, those of the run `read`.
     fn of(read: &'a RunRead<'a>, units: &[(Place, Piece)]) -> Result<Self, serde_json::Error> {
         let RunRead { events, run, .. } = read;
-        let mut at_work = progress::requests_at_work(events, run)?;
+        // No launch record reaches the page or a brief's own entries, so an agent launched again after a
+        // silence stop has no entry here.
+        let mut at_work = progress::requests_at_work(events, &[], run)?;
         let asked_at = |agent: &WaveItem| {
             let asks = |event: &Event| {
                 event.type_ == TYPE_SPAWN_REQUESTED

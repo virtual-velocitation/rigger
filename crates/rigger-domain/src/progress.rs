@@ -24,7 +24,8 @@
 //!
 //! Beside the view of the run's agents stand the reads of the RUN's own records that say who is at
 //! work in it: its open requests ([`open_requests`], spec 324), which a launch record can open again,
-//! its requests at work ([`requests_at_work`], spec 322), and the units paused until an agent is asked
+//! its requests at work ([`requests_at_work`], spec 322), whether it is stopped on a spec defect
+//! ([`is_stopped_on_a_spec_defect`]), and the units paused until an agent is asked
 //! for again ([`paused`]).
 
 use std::collections::{BTreeMap, HashMap};
@@ -33,7 +34,9 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::eventstore::{self, Direction, Error, Event, EventStore, Revision};
-use crate::ledger::{self, RunState, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+use crate::ledger::{
+    self, RunState, TYPE_SPEC_DEFECT, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+};
 use crate::run::META_RUN_ID;
 use crate::spawn::{self, SpawnEvent, SpawnRequest, SpawnResult, WaveItem, TYPE_SPAWN_REQUESTED};
 
@@ -796,19 +799,32 @@ fn is_launched_again(id: &str, result: &Event, progress_events: &[Event]) -> boo
         .any(|(opened, launch)| latest.contains(launch) && second(opened) > second(result))
 }
 
-/// THE REQUESTS AT WORK in the run whose records are `run_events`, which fold to `run`, by spawn id:
-/// each request with no result ([`spawn::step_result`]), but one a later request replaced, one from
-/// before its unit last failed, landed or escalated, and one of a unit the latest plan does not name.
-/// A request whose driver died before its answer may never have a result, so without these it would be
-/// at work for good.
+/// THE REQUESTS AT WORK in the run whose records are `run_events`, which fold to `run`, and whose launch
+/// records are among `progress_events`, by spawn id: each open request ([`open_requests`]), but one a
+/// later request replaced, one from before its unit last failed, landed or escalated, and one of a unit
+/// the latest plan does not name. A request whose driver died before its answer may never have a result,
+/// so without these it would be at work for good. None in a run stopped on a spec defect
+/// ([`is_stopped_on_a_spec_defect`]).
 pub fn requests_at_work(
     run_events: &[Event],
+    progress_events: &[Event],
     run: &RunState,
 ) -> Result<Vec<WaveItem>, serde_json::Error> {
+    if is_stopped_on_a_spec_defect(run_events, run) {
+        return Ok(Vec::new());
+    }
     let is_planned = |unit: &str| run.owed.is_empty() || run.owed.contains(unit);
-    let mut at_work = spawn::step_result(run_events)?.wave;
+    let mut at_work = open_requests(run_events, progress_events)?;
     at_work.retain(|agent| is_planned(&agent.unit) && !is_over(run_events, agent));
     Ok(at_work)
+}
+
+/// Whether the run whose records are `run_events`, which fold to `run`, is stopped on a spec defect: until
+/// an agent is asked for again, as one is once its workflow was amended, since the run's own flag stands
+/// for good.
+pub fn is_stopped_on_a_spec_defect(run_events: &[Event], run: &RunState) -> bool {
+    let mut since = run_events.rsplit(|event| event.type_ == TYPE_SPEC_DEFECT);
+    run.spec_defect && spawn::recorded_lenient(since.next().unwrap_or_default()).is_empty()
 }
 
 /// What tells the requests of one agent apart from every other's: its unit and role, and its attempt.

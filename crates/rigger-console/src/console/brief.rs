@@ -1,5 +1,6 @@
-//! A run's brief (spec 323): where the run stands and what came of it, told from its records alone, with
-//! no clock. It reads the run through the fold the Theater and [`super::next`] read it through, so a piece
+//! A run's brief (spec 323): where the run stands and what came of it, told from its records alone, but
+//! for its launch records, which say that an agent launched again is at work (spec 324), and with no
+//! clock. It reads the run through the fold the Theater and [`super::next`] read it through, so a piece
 //! stands here as it does there. What came of it is told from records no archive takes from the log, but
 //! for two things its plan says: whether it ended, where it told no closing account, and, where its
 //! workflow is not on record either, which of its units plan and are no piece.
@@ -55,8 +56,7 @@ pub struct Brief {
     pub planning: Vec<Piece>,
     /// Its pieces, in that order.
     pub pieces: Vec<Piece>,
-    /// How many requests are at work ([`progress::requests_at_work`]), none of a run that is done or
-    /// stopped.
+    /// How many requests are at work ([`progress::requests_at_work`]), none of a run that is done.
     pub at_work: usize,
     pub next: Next,
     /// How many of its records that tell of a unit, a hold or an agent do not decode, and are left out.
@@ -157,10 +157,11 @@ pub struct Taken {
 }
 
 /// The brief of the run whose records are `run`, every one of them in log order from its first start, in
-/// the stages `declared`, `None` where its workflow is not on record. `configured_max_retries` is as
-/// [`super::fold`] takes it.
+/// the stages `declared`, `None` where its workflow is not on record. Its launch records, where the
+/// caller has them, are among `progress_events`. `configured_max_retries` is as [`super::fold`] takes it.
 pub fn brief(
     run: &[Event],
+    progress_events: &[Event],
     configured_max_retries: u32,
     declared: Option<Vec<DeclaredStage>>,
 ) -> Result<Brief, serde_json::Error> {
@@ -172,9 +173,9 @@ pub fn brief(
     let workflow_recorded = declared.is_some();
     let units = next::units_of(&read, declared.unwrap_or_default());
     let next = next::of(&read, &units)?;
-    let at_work = match next::is_over(&next.states) {
+    let at_work = match next.states.contains(&State::Done) {
         true => 0,
-        false => progress::requests_at_work(&read.events, &read.run)?.len(),
+        false => progress::requests_at_work(&read.events, progress_events, &read.run)?.len(),
     };
     let tally = next::tally(&read.run, &units);
     let units_at = |of: Place| {

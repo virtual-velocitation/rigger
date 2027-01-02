@@ -1,9 +1,9 @@
 //! Spawn fixtures.
 
 use rigger::eventstore::Event;
-use rigger::progress::{RunStamped, SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED};
 use rigger::run::{RunHeld, RunReleased};
 use rigger::spawn::{spawn_id, SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_RESULT};
+use rigger_domain::progress::{RunStamped, SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED};
 
 /// A minimal request for the crate's unit tests: the deterministic id derived from `unit` +
 /// `role` + `attempt` (so it cannot drift from the labels), every optional field empty.

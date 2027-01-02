@@ -632,6 +632,7 @@ pub(super) fn matters_of(
         waiting,
         now,
         touched: &rigger::liveness::marker_touches(events, &marker_root, &run, &wave),
+        progress,
         beats: &rigger::liveness::beat_times(progress),
         release,
         way_on: &relaunch::way_on(&loc.dir, &ledger::project(events)?),

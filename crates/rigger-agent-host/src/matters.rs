@@ -71,6 +71,9 @@ pub struct Reading<'a> {
     pub now: SystemTime,
     /// When the marker of each spawn was last touched, by spawn id ([`liveness::marker_touches`]).
     pub touched: &'a BTreeMap<String, SystemTime>,
+    /// The run's progress, whose launch records say which agent was launched again after a silence stop
+    /// ([`progress::requests_at_work`]).
+    pub progress: &'a [Event],
     /// When each supervisor beat of the run landed, in log order ([`liveness::beat_times`]).
     pub beats: &'a [SystemTime],
     /// The run's hand-over where it is finished, with what git shows of its work on its base.
@@ -276,8 +279,8 @@ impl Reading<'_> {
         if state.done() || state.hold.as_ref().is_some_and(holds) {
             return Ok(None);
         }
-        let at_work = progress::requests_at_work(self.events, state)?.into_iter();
-        let at_work: Vec<String> = at_work.map(|agent| agent.id).collect();
+        let at_work = progress::requests_at_work(self.events, self.progress, state)?;
+        let at_work: Vec<String> = at_work.into_iter().map(|agent| agent.id).collect();
         // With no driver there the last beat is a sign too: a run was driven until then.
         let last_beat = self.beats.last().filter(|_| driver.is_none());
         let touched = at_work.iter().filter_map(|agent| self.touched.get(agent));

@@ -1791,7 +1791,8 @@ impl FeedView {
 }
 
 /// The `/api/console/run/brief` body (spec 323): where an open run stands, in the workflow it last
-/// recorded, and what came of it ([`brief`]), beside whether it is its clone's latest run and what stands of the archive.
+/// recorded, and what came of it ([`brief`]), beside whether it is its clone's latest run and what stands
+/// of the archive.
 #[derive(Debug, Serialize)]
 pub struct BriefView {
     pub latest: bool,
@@ -1807,14 +1808,19 @@ pub struct BriefView {
 }
 
 impl BriefView {
-    /// The brief of `run`, `configured_max_retries` being as [`serve_on`] takes it.
-    pub fn of(run: &OpenedRun, configured_max_retries: u32) -> Result<Self, String> {
+    /// The brief of `run`, `progress` being its progress where it is the current run of the dash's own clone
+    /// ([`own_progress`]) and none otherwise, and `configured_max_retries` as [`serve_on`] takes it.
+    pub fn of(
+        run: &OpenedRun,
+        progress: &[Event],
+        configured_max_retries: u32,
+    ) -> Result<Self, String> {
         let stages = stages_of(&run.events).as_ref().map(declared);
         let mut events = Cow::Borrowed(&run.events);
         if let Some(proposed) = plan_proposed(&run.events) {
             events.to_mut().insert(1, proposed);
         }
-        let brief = brief(&events, configured_max_retries, stages);
+        let brief = brief(&events, progress, configured_max_retries, stages);
         let mut brief = brief.map_err(|e| e.to_string())?;
         let plan = account(run).plan;
         if plan != Plan::Recorded {
@@ -4170,7 +4176,8 @@ fn filled(page: &str, project: &str, copy: &str) -> String {
 /// ([`saved_copy`]) as of `project` at `saved`.
 /// An earlier run whose archive could not be read is not saved: `Err` is why it could not. The latest
 /// run lacks nothing for want of the archive ([`OpenedRun::may_hold_more`]), and why that could not be
-/// read names where the project is on disk, so the file holds that it was.
+/// read names where the project is on disk, so the file holds that it was. No launch record is read for
+/// its brief.
 fn saved_run(
     mut run: OpenedRun,
     id: &str,
@@ -4189,7 +4196,7 @@ fn saved_run(
         RUN_ACCOUNT_ROUTE: AccountView::of(&run),
         RUN_STORY_ROUTE: RunStoryView::of(&run),
         RUN_FEED_ROUTE: FeedView::whole(&run),
-        RUN_BRIEF_ROUTE: BriefView::of(&run, configured_max_retries)?,
+        RUN_BRIEF_ROUTE: BriefView::of(&run, &[], configured_max_retries)?,
     });
     Ok(saved_copy(Some(id), project, saved, answers))
 }
@@ -5121,6 +5128,22 @@ fn of_run(
     }
 }
 
+/// The progress of `run`, whose id is `id`, where it is the current run of the dash's own clone, which
+/// `current` reads the inputs of; none of any other run, whose launches are not on this clone's record or
+/// are over. Only a run that is its clone's latest may be that one, so no other asks for them.
+fn own_progress(
+    run: &OpenedRun,
+    id: &str,
+    current: impl FnOnce() -> Result<DashInputs, String>,
+) -> Result<Vec<Event>, String> {
+    if !run.latest {
+        return Ok(Vec::new());
+    }
+    let (events, progress, ..) = current()?;
+    let is_current = run::current_run_id(&events).as_deref() == Some(id);
+    Ok(if is_current { progress } else { Vec::new() })
+}
+
 /// Percent-decode a URL query value (`%XX` -> the byte; every other byte verbatim). The client
 /// `encodeURIComponent`s a seed id before putting it on `/api/graph?seed=`, because graph node ids
 /// carry `#` (a rationale's `<file>#L<line>`), `::` (a `<file>::<name>` entity), and `/` (a path);
@@ -5289,7 +5312,8 @@ fn report_error(
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
 /// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
-/// answers alone - including a poll of the state and every console stream poll - what the log of questions says of the run, and the
+/// answers alone - a poll of the state, every console stream poll and a request for the brief of a run
+/// that is its clone's latest ([`own_progress`]) among them - what the log of questions says of the run, and the
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, `to_land_provider` says for `/api/state` how a done
 /// run's work is landed, or that it has, and `graph_provider` opens the projection and reads
@@ -5596,7 +5620,8 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
-/// `/api/console/run` and the paths under it from `run_provider` alone,
+/// `/api/console/run` and the paths under it from `run_provider` alone, but for the brief of a run that is
+/// its clone's latest, which reads `provider` for its launch records ([`own_progress`]),
 /// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
 /// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` and
 /// `/api/console/part/records` from `memory_provider` alone, `/api/console/memory/record` from
@@ -5867,8 +5892,11 @@ where
                     FeedView::of(run, after, &text.unwrap_or_default())
                 })
             } else if method == "GET" && path == RUN_BRIEF_ROUTE {
-                of_run(&target, run_provider, |_, run| {
-                    Response::listed(BriefView::of(&run, configured_max_retries))
+                of_run(&target, run_provider, |id, run| {
+                    let progress = own_progress(&run, id, || provider(None));
+                    Response::listed(progress.and_then(|progress| {
+                        BriefView::of(&run, &progress, configured_max_retries)
+                    }))
                 })
             } else if method == "GET" && path == "/api/console/run/feed/words" {
                 let at = query_param(&target, "at").and_then(|v| v.parse().ok());
