@@ -105,7 +105,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, SystemTime};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::contextgraph::query::referenced_id;
@@ -120,8 +120,8 @@ use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use crate::spawn::{
-    attempt_of, review_step_of, spawn_role, turn_of, unit_of, ReviewKind, SpawnEvent, SpawnRequest,
-    SpawnResult, ROLE_ADJUDICATOR, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+    attempt_of, review_step_of, spawn_role, tokens_of, turn_of, unit_of, ReviewKind, SpawnEvent,
+    SpawnRequest, SpawnResult, ROLE_ADJUDICATOR, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 
 // The following consts and the two partition functions below moved here from
@@ -413,6 +413,19 @@ pub struct Metrics {
     /// Reported here as its own count, so neither a stalled spawn, a cross-run collision, nor a
     /// suspect zero-or-negative reading can masquerade as a real duration measurement.
     pub unpaired_spawns: u64,
+    /// What the spawns' results report of the tokens they spent.
+    pub tokens: RunTokens,
+}
+
+/// The token figures of the latest result of each spawn of each run (spec 324).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RunTokens {
+    /// The sum of the figures ([`tokens_of`]) those results give.
+    pub sum: u64,
+    /// How many of them give one.
+    pub reported: u64,
+    /// How many of them there are.
+    pub results: u64,
 }
 
 impl Metrics {
@@ -1078,8 +1091,13 @@ pub fn project(events: &[Event]) -> Metrics {
     let mut spawn_result_at: BTreeMap<OfRun, SystemTime> = BTreeMap::new();
     for (run, results) in spawn_results {
         for (id, e) in crate::spawn::latest_results_lenient(results) {
-            let words = || SpawnResult::from_event(e).is_ok_and(|said| said.words().is_ok());
-            if turn_of(&id).is_some() && words() {
+            let said = SpawnResult::from_event(e).ok();
+            metrics.tokens.results += 1;
+            if let Some(figure) = said.as_ref().and_then(tokens_of) {
+                metrics.tokens.reported += 1;
+                metrics.tokens.sum = metrics.tokens.sum.saturating_add(figure);
+            }
+            if turn_of(&id).is_some() && said.is_some_and(|said| said.words().is_ok()) {
                 metrics.meetings.turns += 1;
             }
             spawn_result_at.insert((run.clone(), id), e.recorded_at);
@@ -2611,7 +2629,11 @@ mod tests {
         assert_eq!(project(&events).tokens, of_one_run);
 
         let two_runs: Vec<Event> = (events.iter().map(|e| of("run-a", "/work/a", e.clone())))
-            .chain([of("run-b", "/work/b", reported_result("a/implementer#0", [1, 0, 0, 0]))])
+            .chain([of(
+                "run-b",
+                "/work/b",
+                reported_result("a/implementer#0", [1, 0, 0, 0]),
+            )])
             .collect();
         let of_both = RunTokens {
             sum: 1111,

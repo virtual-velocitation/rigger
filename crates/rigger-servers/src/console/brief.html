@@ -537,7 +537,7 @@ view("brief", function (page) {
   }
 
   var NOT_TOLD =
-    "Where its pieces stood, how many agents it asked for and how long it took are not told here.";
+    "Where its pieces stood, how many agents it asked for, the tokens they spent and how long it took are not told here.";
 
   function headlineBlock(answer, isReady) {
     var name = answer.name ? said(answer.name) : "This run";
@@ -579,7 +579,8 @@ view("brief", function (page) {
     if (!mayLack) {
       figures.push(
         ["elapsed", [said(ageText(answer.elapsed_s)), " elapsed"]],
-        ["spawns", ["agents asked for: ", page.fact(answer.spawns)]]
+        ["spawns", ["agents asked for: ", page.fact(answer.spawns)]],
+        tokensFigure(answer.tokens)
       );
     }
     if (!mayLack && answer.tally) {
@@ -594,6 +595,15 @@ view("brief", function (page) {
       })
     );
     return block("figures", [line]);
+  }
+
+  // What the run's agents spent in tokens, as far as their results report it.
+  function tokensFigure(tokens) {
+    if (!tokens.reported) return ["tokens-unrecorded", ["no tokens were recorded"]];
+    var sum = [page.fact(tokens.sum), " tokens"];
+    if (tokens.reported === tokens.results) return ["tokens", sum];
+    var from = [", from ", page.fact(tokens.reported), " of the ", page.fact(tokens.results), " agents that ended"];
+    return ["tokens-at-least", ["at least "].concat(sum, from)];
   }
 
   // What `draw` makes of each of `list`, with the words `between` two of them.

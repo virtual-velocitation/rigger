@@ -45,6 +45,8 @@ pub struct Brief {
     pub elapsed_s: u64,
     /// How many agents it asked for.
     pub spawns: u64,
+    /// What its agents' results report of the tokens they spent.
+    pub tokens: metrics::RunTokens,
     /// How many of its pieces landed, none while its plan is being made or names no piece, nor where its
     /// plan cannot be read ([`Brief::without_its_plan`]).
     pub tally: Option<Tally>,
@@ -190,6 +192,7 @@ pub fn brief(
         false => Vec::new(),
     };
     let (at, elapsed) = lasted(run);
+    let metrics = metrics::project(&read.events);
 
     let (mut landed, failed) = came(&read.events)?;
     landed.retain(|landed| {
@@ -207,7 +210,8 @@ pub fn brief(
         name: ledger::spec_stem(&read.run.spec_path),
         at: unix_seconds(at),
         elapsed_s: elapsed.as_secs(),
-        spawns: metrics::project(&read.events).spawns_requested(),
+        spawns: metrics.spawns_requested(),
+        tokens: metrics.tokens,
         tally,
         workflow_recorded,
         planning,

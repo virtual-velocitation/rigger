@@ -1072,6 +1072,20 @@ impl SpawnEventBody for SpawnResult {
     const EVENT_TYPE: &'static str = TYPE_SPAWN_RESULT;
 }
 
+/// The [`SpawnResult::meta`] key the headless host records a session's token counts under.
+pub const META_USAGE: &str = "usage";
+
+/// The four counts [`META_USAGE`] holds.
+pub const USAGE_COUNTS: [&str; 4] = ["input", "output", "cache_creation", "cache_read"];
+
+/// A spawn's token figure (spec 324): the sum of the four counts its result's usage holds, one left
+/// out or not a number read as zero; none where the result holds no usage.
+pub fn tokens_of(result: &SpawnResult) -> Option<u64> {
+    let usage = result.meta.get(META_USAGE)?.as_object()?;
+    let count = |key: &&str| usage.get(*key).and_then(Value::as_u64).unwrap_or(0);
+    Some(USAGE_COUNTS.iter().map(count).fold(0, u64::saturating_add))
+}
+
 /// The environment variable that names the run's base: the run branch's tip when the run
 /// started ([`crate::run::current_run_base_tip`]). The conductor's one build environment sets
 /// it, so every gate and every spawn of a run that recorded a base carries it.

@@ -322,7 +322,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                run itself is, and asked for of the clone's current run
                                                while the Briefing shows its lists: its spec's name, the moment of its
                                                newest record, how long it took less its holds, how
-                                               many agents it asked for, its pieces landed of
+                                               many agents it asked for, the tokens their
+                                                results report, its pieces landed of
                                                planned, where each piece stands, or each step of a
                                                plan still being made, how many agents are at work,
                                                what is next, in the workflow it last recorded,
@@ -766,8 +767,11 @@ no run is recorded or why the run could not be read. In order it holds:
 - a headline: the name of the spec the run started from and the moment of its newest record, in the
   reader's own zone, and, where the Release block below holds a hand-over, that the run is ready to hand
   over;
-- a line of figures: the run's short id, how long it took less its holds, how many agents it asked for
-  and how many of its pieces landed of those it planned;
+- a line of figures: the run's short id, how long it took less its holds, how many agents it asked for,
+  the tokens they spent and how many of its pieces landed of those it planned. The tokens are the sum of
+  what the latest result of each agent reports. Where some of those results report none, the line says
+  the sum is at least that, and from how many of the agents that ended; where none does, that no tokens
+  were recorded;
 - a summary: each piece with its state and its attempt, or, while the plan is being made, each step that
   makes it, and how many agents are at work by the record. Under it stand the closing account, with who
   checked or refused it, or that none was told, written or can be told of, and each piece's account in its
@@ -789,8 +793,8 @@ itself and again as any record arrives, that of the clone's current run as an ag
 closes too. Where it cannot be read it says why in its place, and a part some
 of whose records could not be read says how many, while the rest of the page goes on. It says when the
 run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
-could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
-many pieces landed of those planned nor how long it took; the records the rest is told from are never
+could not be read it says so and tells neither where a piece stood, how many agents were asked for, the
+tokens they spent, how many pieces landed of those planned nor how long it took; the records the rest is told from are never
 moved there. A saved copy of the project's understanding holds no brief, and a saved copy of a run no
 Release block.
 
