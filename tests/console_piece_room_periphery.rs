@@ -8,7 +8,7 @@
 //! messages to the piece, why a meeting failed, what an open room shows of what is recorded meanwhile and of an
 //! earlier moment, what moves a run up the list, what an address opens, what is told once another record stands in
 //! the place of the one read, and the meetings of a run its clone has begun another after, whatever a reset moved to
-//! the archive and whether that can be read.
+//! the archive and whether that can be read, and of a clone that is gone or there again.
 
 use crate::common;
 use crate::console_page::{
@@ -2149,6 +2149,68 @@ fn a_meeting_in_which_nobody_answered_is_listed_while_its_run_stands_and_opens_b
     assert_eq!(fresh(), since, "a dash started since");
     assert_eq!(after_a_reset(root, answers), since, "after a reset");
     assert_eq!(fresh(), since, "and a dash started after it");
+}
+
+/// THE RUN OF A CLONE THAT IS GONE, which no start followed: once the clone's directory is removed, with nothing
+/// recorded, its meeting reads as left by a dash up all along as by one started since, before a reset and after
+/// it, with the seat that never answered; and one nobody answered in is not listed and opens by its address. Once
+/// the clone is there again its meetings read as they did; and where a reset moved its records meanwhile, the
+/// meeting somebody spoke in is listed still and opens whole, by either dash.
+#[test]
+fn the_meetings_of_a_clone_that_is_gone_read_as_left_until_it_is_there_again() {
+    let (dir, ..) = a_run_under_way();
+    let root = dir.path();
+    let another = tempfile::tempdir().unwrap();
+    let theirs = another.path().join("theirs");
+    let goes = || std::fs::remove_dir(&theirs).unwrap();
+    let is_back = || std::fs::create_dir(&theirs).unwrap();
+    is_back();
+    let (clone, name) = clone_at(&theirs);
+    let ours = ["r-theirs", &*clone, &this_host(), &*name];
+    let [arch, sdet, _] = REVIEWERS.map(|seat| turn(seat, 0, 1));
+    let unheard = turn("lens:arch", 1, 1);
+    record(root, ours, [starts("r-theirs", ANOTHER)]);
+    record(root, ours, [asks(&arch), asks(&sdet), says(&arch, REMARK)]);
+    record(root, ours, [asks(&unheard)]);
+    // A reset moves nothing recorded since the newest start.
+    record(root, OF_B, [starts("run-b", SPEC)]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let urls = [0, 1].map(|attempt| asked_for("r-theirs", attempt));
+    let answers = || urls.each_ref().map(|url| json_at(&served, url)).to_vec();
+    let fresh = || {
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        urls.each_ref().map(|url| json_at(&served, url)).to_vec()
+    };
+    let stood = answers();
+    let both = json!(["r-theirs", ["solo", 0, "open"], ["solo", 1, "open"]]);
+    assert_eq!(listed(&stood[0]), [both]);
+
+    goes();
+    let left = answers();
+    for room in &left {
+        assert_eq!(listed(room), [json!(["r-theirs", ["solo", 0, "left"]])]);
+        assert_eq!(room["meeting"]["stands"], "left");
+    }
+    let heard = said("lens:arch", "remark", REMARK);
+    assert_eq!(told(root, &left[0]), [never_answered("lens:sdet"), heard]);
+    assert_eq!(told(root, &left[1]), [never_answered("lens:arch")]);
+    assert_eq!(fresh(), left, "a dash started since");
+    is_back();
+    assert_eq!(answers(), stood, "there again");
+    goes();
+    assert_eq!(after_a_reset(root, answers), left, "after a reset");
+    assert_eq!(fresh(), left, "and a dash started after it");
+
+    is_back();
+    for (case, rooms) in [("up all along", answers()), ("started since", fresh())] {
+        let lines = &rooms[0]["meetings"][0]["meetings"];
+        let line = lines.as_array().into_iter().flatten().next();
+        let stands = line.map(|line| json!([line["attempt"], line["stands"]]));
+        assert_eq!(stands, Some(json!([0, "open"])), "{case}: in the list");
+        assert_eq!(rooms[0]["meeting"], stood[0]["meeting"], "{case}: opened");
+    }
 }
 
 /// A record on which three runs of one clone followed each other, the first two with a meeting on `solo` in which
