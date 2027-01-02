@@ -116,11 +116,11 @@ fn chain_of(read: &RunRead, mut needs: BTreeMap<String, Vec<String>>) -> Option<
 #[cfg(test)]
 mod tests {
     use super::super::next::tests::{
-        escalated, failed, landed, plan as planned, plan_without_a, started, workflow,
+        escalated, landed, plan as planned, plan_without_a, started, workflow,
     };
     use super::*;
     use crate::ledger::TYPE_DAG_RECORDED;
-    use crate::test_support::{ended_unmerged, ev, ev_value, run_started};
+    use crate::test_support::{ended_unmerged, ev, ev_value, failed, run_started};
     use serde_json::json;
 
     /// The piece `id`, which needs `needs`, at `column` and `row`.

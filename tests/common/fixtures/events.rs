@@ -257,6 +257,15 @@ pub fn unit_status(unit: &str, status: &str) -> Event {
     )
 }
 
+/// The failure that ends the attempt of `unit` numbered `attempt` from 0, the second its last.
+pub fn failed(unit: &str, attempt: u32) -> Event {
+    let failed = serde_json::json!({
+        "id": unit, "attempts": attempt + 1, "attempt": attempt, "cause": "reject",
+        "max_retries": 2,
+    });
+    ev_value(rigger_domain::ledger::TYPE_UNIT_FAILED, failed)
+}
+
 /// The mark of a drive done with `unit` at `attempt` though its work did not merge, which names that
 /// attempt in its replay key alone, as the conductor's does.
 pub fn ended_unmerged(unit: &str, attempt: u32) -> Event {
