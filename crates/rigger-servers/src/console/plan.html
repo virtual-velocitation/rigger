@@ -96,7 +96,8 @@ view("plan", function (page) {
     return words;
   }
 
-  // The arrows stand first, so under the boxes. Those from each piece of `chain` to its next are marked.
+  // The arrows stand first, so under the boxes. Those from each piece of `chain` to its next are marked, and
+  // stand over the plain ones, which run along them where a need skips a column of the same row.
   function drawPieces(pieces, chain) {
     graph.hidden = pieces.length === 0;
     var at = new Map(); // the upper left corner of each piece's box
@@ -110,17 +111,20 @@ view("plan", function (page) {
     });
     drawing.setAttribute("width", wide);
     drawing.setAttribute("height", high);
-    var arrows = pieces.flatMap(function (piece) {
-      return piece.needs.map(function (need) {
-        var place = chain.indexOf(piece.id);
-        return arrow(at.get(need), at.get(piece.id), place > 0 && chain[place - 1] === need);
+    var plain = [];
+    var marked = [];
+    pieces.forEach(function (piece) {
+      var place = chain.indexOf(piece.id);
+      piece.needs.forEach(function (need) {
+        var isMarked = place > 0 && chain[place - 1] === need;
+        (isMarked ? marked : plain).push(arrow(at.get(need), at.get(piece.id), isMarked));
       });
     });
     var boxes = pieces.map(function (piece) {
       return box(piece, at.get(piece.id));
     });
     var place = document.getElementById("planPieces");
-    place.replaceChildren.apply(place, arrows.concat(boxes));
+    place.replaceChildren.apply(place, plain.concat(marked, boxes));
   }
 
   // An element of the drawing, in the namespace the drawing itself has.
