@@ -195,15 +195,18 @@ fn heard_at(met: &Met, attempt: u32) -> (Vec<(String, String)>, u64) {
 
 /// EACH ATTEMPT IS A MEETING OF ITS OWN, in runs of the built `rigger`: one sent back and the next, and the two
 /// lanes of a group, each told by its own turns alone, by how it ended and by when it began. One attempt rerun
-/// after an outage, a seat's session lost twice running, is one meeting.
+/// after an outage, a seat's session lost twice running, is one meeting. Each reads, in the list and where it is
+/// shown, as the number `rigger status` printed while it was being built, which both lanes share, and the first
+/// read so too before the next meeting began.
 #[test]
 fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
     let once = Play {
         max_retries: 1,
+        asks_status: true,
         ..Play::default()
     };
-    // (the case, the run, how each attempt's meeting stands with its cause)
-    type Stands<'a> = (&'a str, Value);
+    // (the case, the run, how each attempt's meeting stands with its cause, and the number it reads as)
+    type Stands<'a> = (&'a str, Value, u32);
     let rows: [(&str, Play, &[Stands]); 3] = [
         (
             "sent back, then settled",
@@ -213,7 +216,7 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
                 verdict: REJECT_FEATURE,
                 ..once
             },
-            &[("sent_back", Value::Null), ("settled", Value::Null)],
+            &[("sent_back", Value::Null, 1), ("settled", Value::Null, 2)],
         ),
         (
             "an attempt rerun after an outage",
@@ -221,7 +224,7 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
                 dies: &[("lens:sdet", &[0, 0])],
                 ..once
             },
-            &[("settled", Value::Null)],
+            &[("settled", Value::Null, 1)],
         ),
         (
             "two lanes, the first left red through every ask",
@@ -231,7 +234,7 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
                 is_raced: true,
                 ..once
             },
-            &[("failed", Value::Null), ("settled", Value::Null)],
+            &[("failed", Value::Null, 1), ("settled", Value::Null, 1)],
         ),
     ];
     for (case, play, stands) in rows {
@@ -244,15 +247,22 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
         let attempts = (0u32..).zip(stands);
         let lines = attempts
             .clone()
-            .map(|(n, (stands, _))| json!(["solo", n, stands]));
+            .map(|(n, (stands, ..))| json!(["solo", n, stands]));
         let entry: Value = [json!(run)].into_iter().chain(lines).collect();
         assert_eq!(listed(&room), [entry], "{case}: {}", met.output);
-        for (n, (stands, cause)) in attempts {
+        let numbers: Vec<u32> = stands.iter().map(|(.., number)| *number).collect();
+        let mut shown = Vec::new();
+        for (n, (stands, cause, number)) in attempts {
+            let building = format!("solo: building (attempt {number})");
+            let printed = met.status_at(n);
+            assert!(printed.contains(&building), "{case}: {n}: {printed}");
             let of_it = json_at(&served, &asked_for(&run, n));
+            shown.push(of_it.clone());
             let meeting = &of_it["meeting"];
             let (heard, began) = heard_at(&met, n);
             let row = &room["meetings"][0]["meetings"][n as usize];
             assert_eq!(row["began"], began, "{case}: when {n} began");
+            assert_eq!(row["reads_as"], *number, "{case}: the number of {n}");
             let named = ["run", "piece", "attempt", "stands", "cause"];
             let named = named.map(|key| meeting[key].clone());
             let expected = json!([run, "solo", n, stands, cause]);
@@ -264,6 +274,26 @@ fn each_attempt_of_a_piece_is_one_meeting_however_often_it_is_rerun() {
             let turns = turns.map(|turn| (word(&turn["by"]), word(&turn["words"])));
             assert_eq!(turns.collect::<Vec<_>>(), heard, "{case}: the turns of {n}");
         }
+        let end = shown[0]["meeting"]["entries"].as_array().unwrap().last();
+        let end = end.unwrap()["at"].as_u64().unwrap();
+        let then = json_at(&served, &format!("{}&at={end}", asked_for(&run, 0)));
+        let first = &then["meetings"][0]["meetings"][0];
+        assert_eq!(first["reads_as"], numbers[0], "{case}: as the first ended");
+
+        let drive = over_the_room(&format!(
+            r##"
+            const numbered = function(said){{ return Number(/attempt (\d+)\b/.exec(said)[1]); }};
+            const lines = function(){{ return list("roomList")[0].kids.find(function(e){{ return e.tagName === "UL"; }}).kids; }};
+            for (const [n, room] of {shown}.entries()) {{
+              location.hash = "#/room/piece/{run}/solo/" + n; await settle();
+              askedRoom[askedRoom.length - 1](true, room); await settle();
+              same(lines().map(function(li){{ return numbered(li.textContent); }}), {numbers:?}, "in the list");
+              same(numbered(saidBy(["roomOf"])[0]), {numbers:?}[n], "and where it is shown");
+            }}
+            "##,
+            shown = json!(shown),
+        ));
+        drive_page("#/room", "UTC", true, &drive, case);
     }
 }
 
@@ -770,7 +800,7 @@ fn a_runs_record_replaced_while_nobody_asks_is_told_as_a_fresh_dash_tells_it() {
 #[test]
 fn each_way_a_meeting_stands_reads_otherwise() {
     let ways = ["open", "settled", "approved", "sent_back", "failed"];
-    let line = |(attempt, stands)| json!({"run": "r-1", "piece": "solo", "attempt": attempt, "stands": stands, "began": attempt});
+    let line = |(attempt, stands)| json!({"run": "r-1", "piece": "solo", "attempt": attempt, "stands": stands, "began": attempt, "reads_as": 1});
     let lines: Vec<Value> = (0..).zip(ways).map(line).collect();
     let run = json!({"run": "r-1", "spec": "", "started": 1, "clone": null, "last": 1, "meetings": lines});
     let shown = |(attempt, stands)| {

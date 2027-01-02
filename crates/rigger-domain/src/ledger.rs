@@ -1785,6 +1785,7 @@ mod tests {
                 left,
                 "{case}"
             );
+            assert_eq!(u.reads_as(), left.1 + 1, "{case}: what it reads as");
             assert!(!run.is_terminal("u"), "{case}");
         }
     }

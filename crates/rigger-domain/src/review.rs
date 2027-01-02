@@ -6750,6 +6750,81 @@ mod tests {
         }
     }
 
+    /// THE NUMBER AN ATTEMPT'S MEETING READS AS (spec 239) is one more than the attempts counted against the
+    /// piece as its first record was made, whatever was counted since: not the lane's own, nor one that an
+    /// attempt which was not counted moved, nor one of another piece.
+    #[test]
+    fn a_pieces_meeting_reads_as_the_attempt_its_piece_was_at_as_it_began() {
+        let id = |attempt| spawn_turn_id("u", "lens:a", attempt, 1);
+        let asks = |attempt| starting(&id(attempt), "", &[]);
+        let says = |attempt| saying(&id(attempt), REMARK);
+        let failed = |piece: &str, attempts: u32, attempt: u32| {
+            let data = json!({"id": piece, "attempts": attempts, "attempt": attempt});
+            ev_value(ledger::TYPE_UNIT_FAILED, data)
+        };
+        let answered = |attempt| status(ledger::STATUS_ANSWERED, attempt);
+        // (the case, what follows the run's start, each meeting's attempt and the number it reads as)
+        type Row<'a> = (&'a str, Vec<Event>, &'a [(u32, u32)]);
+        let rows: [Row; 7] = [
+            ("the first", vec![asks(0)], &[(0, 1)]),
+            (
+                "failed since, and no other begun",
+                vec![asks(0), says(0), failed("u", 1, 0)],
+                &[(0, 1)],
+            ),
+            (
+                "each failed before the next began",
+                vec![
+                    asks(0),
+                    failed("u", 1, 0),
+                    asks(1),
+                    failed("u", 2, 1),
+                    asks(2),
+                ],
+                &[(0, 1), (1, 2), (2, 3)],
+            ),
+            (
+                "two lanes, and the attempt after their group failed",
+                vec![asks(1), asks(0), failed("u", 1, 1), says(0), asks(2)],
+                &[(1, 1), (0, 1), (2, 2)],
+            ),
+            (
+                "the attempt an answer gave it, which is not counted, and the next",
+                vec![
+                    asks(0),
+                    failed("u", 1, 0),
+                    asks(1),
+                    answered(2),
+                    asks(2),
+                    failed("u", 1, 2),
+                    asks(3),
+                ],
+                &[(0, 1), (1, 2), (2, 2), (3, 2)],
+            ),
+            (
+                "a result that stands ahead of its request and of a failure",
+                vec![says(0), failed("u", 1, 1), asks(0)],
+                &[(0, 1)],
+            ),
+            (
+                "another piece's failure",
+                vec![failed("v", 2, 1), asks(0)],
+                &[(0, 1)],
+            ),
+        ];
+        for (case, events, numbers) in rows {
+            let log = HandBuiltLog::new(crate::run::STREAM, a_run("r-1", A, events));
+            let mut meetings = PieceMeetings::default();
+            let run = &meetings.read(&log, |_, _| false).unwrap()[0];
+            let read = run.meetings.iter();
+            let read = read.map(|one| (one.on.clone(), one.reads_as));
+            let expected = numbers
+                .iter()
+                .map(|(n, number)| (on_u("r-1", *n), Some(*number)));
+            assert_eq!(read.collect::<Vec<_>>(), Vec::from_iter(expected), "{case}");
+        }
+    }
+
     /// WHICH RUNS ARE SHOWN, AND UNDER WHAT NAME (spec 239): the newest run of each clone that is there in
     /// which a turn of a piece was asked for, by its spec, its start and its clone, with a meeting for each
     /// attempt of each piece in the order they began, whatever another run calls its pieces. Not the run a

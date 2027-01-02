@@ -20,6 +20,7 @@ use super::repo::{
 use rigger::conductor::{is_settle_record, unit_of_gate_key, META_WORKTREE_SHA};
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::{Event, META_REPLAY_KEY};
+use rigger::gate::STORE_FENCE_ENV;
 use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use serde_json::{json, Value};
@@ -97,6 +98,9 @@ pub struct Play<'a> {
     /// about, one that names none telling nothing. Every other turn that leaves a file tells it with an answer
     /// about each file of its tree, and one that leaves none tells nothing.
     pub tells: &'a [(usize, &'a [&'a str])],
+    /// Whether what `rigger status` prints is kept as the first gate runs on what each builder of `solo`
+    /// built ([`Met::status_at`]).
+    pub asks_status: bool,
     /// Whether the piece is raced by a group of two lanes.
     pub is_raced: bool,
     /// Whether a gate that first runs at the door is red on what the piece's first attempt built.
@@ -133,6 +137,7 @@ pub fn set_up(play: Play) -> Met {
         outage,
         leaves,
         tells,
+        asks_status,
         is_raced,
         is_red_at_the_door,
         dies,
@@ -181,12 +186,23 @@ pub fn set_up(play: Play) -> Met {
             emit_answers("base", &files),
         );
     }
+    // The last line of `feature.rs` ends in the attempt's number. A later run of its gates keeps nothing. The
+    // status is of this throwaway project's own record, as an operator beside the run reads it, so it is asked
+    // without the fence a gate has, as every `rigger` of a test is ([`super::rigger_courier`]).
+    let ok = match asks_status {
+        true => json!(format!(
+            r#"kept='{}'-$(sed -n '$s/.*#//p' feature.rs); [ -e "$kept" ] || (cd "$(git rev-parse --git-common-dir)/.." && env -u {STORE_FENCE_ENV} '{}' status) > "$kept""#,
+            bin.join("status").display(),
+            super::rigger_bin().display(),
+        )),
+        false => json!("true"),
+    };
     let workflow = format!(
         r#"defaults:
   grounder: nop
   max_retries: {max_retries}
 gates:
-  ok: {{ run: "true", kind: core }}
+  ok: {{ run: {ok}, kind: core }}
   mended: {{ run: "if [ -e change.rs ] && [ -e '{hold}' ]; then echo $$ > '{held}'; while [ -e '{hold}' ]; do sleep 0.05; done; fi; if grep -qs BROKEN change.rs; then echo '{IS_BROKEN}'; exit 1; fi", kind: core }}
 {door}stages:
 {founds}  solo:
@@ -335,6 +351,13 @@ impl Met {
                 .all(|id| said.iter().any(|of| of["id"] == **id))
         };
         assert!(wait_until_for(2400, spoken), "{turns:?} are on record");
+    }
+
+    /// What `rigger status` printed while the attempt numbered `attempt` was being built, its first gate at
+    /// work, where that is kept ([`Play::asks_status`]).
+    pub fn status_at(&self, attempt: u32) -> String {
+        let kept = self.seats.path().join(format!("bin/status-{attempt}"));
+        std::fs::read_to_string(kept).expect("a gate asked for the status")
     }
 
     pub fn launches(&self) -> PathBuf {
