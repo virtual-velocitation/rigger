@@ -38,10 +38,7 @@ core = [
 
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }
-# The adapters the conductor still calls directly (workspace split, ring 3). Each edge points
-# outward and is marked in deny.toml as owed for removal: it goes as the conductor takes interfaces.
 rigger-persistence = { path = "../rigger-persistence", default-features = false }
-rigger-worktree = { path = "../rigger-worktree", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The canary corpus items are YAML-frontmatter files.
@@ -65,6 +62,8 @@ rigger-config = { path = "../rigger-config", default-features = false }
 # The tests run a gate's own command, and read the files of a spawn.
 rigger-os = { path = "../rigger-os", default-features = false }
 rigger-gates = { path = "../rigger-gates", default-features = false }
+# The tests run units in real trees.
+rigger-worktree = { path = "../rigger-worktree", default-features = false }
 # The tests replay a run through the log-answering driver.
 rigger-agent-host = { path = "../rigger-agent-host", default-features = false }
 

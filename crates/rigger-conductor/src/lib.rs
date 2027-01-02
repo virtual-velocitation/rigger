@@ -57,8 +57,6 @@ use rigger_persistence::run_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use rigger_persistence::spawn_store;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use rigger_worktree::worktree;
-#[cfg(any(feature = "store", not(feature = "core")))]
 mod contextgraph {
     pub use rigger_domain::contextgraph::*;
     /// The one emit guard the tests bind a run's `Deps::check_emit` to, as the composition root
@@ -96,6 +94,14 @@ mod spawn {
     #[cfg(test)]
     pub(crate) use crate::test_support::test_request;
     pub use rigger_domain::spawn::*;
+}
+
+#[cfg(any(feature = "store", not(feature = "core")))]
+mod worktree {
+    pub use rigger_domain::worktree::*;
+    /// The trees git keeps, which the tests run over.
+    #[cfg(test)]
+    pub use rigger_worktree::worktree::*;
 }
 
 /// The fixtures an inline `#[cfg(test)]` module shares with the root crate's tests, compiled
