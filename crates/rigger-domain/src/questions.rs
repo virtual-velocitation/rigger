@@ -1887,6 +1887,13 @@ pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&
     stamped_by(event).or(by).or_else(|| riggers_own(event))
 }
 
+/// Whether whoever drives a run made `event` at a terminal, its operator or an orchestrator: its stamps
+/// name no agent and it is not rigger's own. The name its body gives says nothing of it.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn is_the_operators(event: &Event) -> bool {
+    recorded_by(event, None).is_none()
+}
+
 /// Whose the decision `event` is: the owner's where it is an answer of his ([`read_answer`]), whoever passed it
 /// on, else who recorded it ([`recorded_by`]), else the orchestrator whose terminal it was made at, `None` where
 /// nothing says.

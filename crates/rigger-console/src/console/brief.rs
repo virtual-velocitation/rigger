@@ -29,7 +29,6 @@ use crate::progress;
 use crate::questions;
 use crate::reply::first_sentence;
 use crate::run::accounts::{self, Checked, PieceAccount, RunAccount};
-use crate::run::stamp::riggers_own;
 use crate::run::{graph_node_id, landing, TYPE_RUN_STARTED};
 use crate::spawn::{
     self, has_verdict_line, Adjudication, SpawnEvent, SpawnRequest, SpawnResult, META_SPAWN,
@@ -408,8 +407,8 @@ fn decisions(run: &[Event], planning: &BTreeSet<String>) -> Part<Taken> {
 }
 
 /// Which of the two made the decision `event`, by its stamps and never by the name its body gives: the
-/// planner where its spawn plans ([`accounts::is_the_planners`]), the operator where no agent is stamped on
-/// it and it is not rigger's own, and `None` where anyone else did.
+/// planner where its spawn plans ([`accounts::is_the_planners`]), the operator where it is his
+/// ([`questions::is_the_operators`]), and `None` where anyone else did.
 fn maker_of(
     event: &Event,
     stages: Option<&BTreeMap<String, Stage>>,
@@ -419,8 +418,7 @@ fn maker_of(
     if event.meta.get(META_SPAWN).is_some_and(plans) {
         return Some(Maker::Planner);
     }
-    let is_the_operators = questions::stamped_by(event).is_none() && riggers_own(event).is_none();
-    is_the_operators.then_some(Maker::Operator)
+    questions::is_the_operators(event).then_some(Maker::Operator)
 }
 
 /// The records of `run` a fold of it can read, under the first of its starts that decodes, and those that
