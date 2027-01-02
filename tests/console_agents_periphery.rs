@@ -1,12 +1,13 @@
 //! Periphery tests for the Agents view's list (spec 324): every agent of the current run, by piece. The
 //! built binary's dash is asked for the agents beside `rigger status --json` over one store, as a run
-//! starts, is held twice and ends; and the served page's own script is run under node, over the stand-in
-//! browser of `console_page`, for what a person reads of each agent, which one is selected, what stands
-//! in the list's place with none started or a read that failed, and when the page asks again.
+//! starts, is held twice and ends, and for the state of each agent of a run that used ids of an earlier
+//! one; and the served page's own script is run under node, over the stand-in browser of `console_page`,
+//! for what a person reads of each agent, which one is selected, what stands in the list's place with none
+//! started or a read that failed, and when the page asks again.
 
 use crate::common;
 use crate::console_page::{copy_in, dash_over, drive_page, file_in, json_at};
-use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_STOPPED, STARTING};
+use rigger::progress::{SpawnLaunched, ENDED_COMPLETED, ENDED_FAULT, ENDED_STOPPED, STARTING};
 
 use common::cli::{
     another_project_records, append_run_events, backdate_store_file_by, beside_the_agents,
@@ -232,6 +233,80 @@ fn the_built_dash_lists_an_agent_launched_again_while_that_launch_is_open() {
     record_launch(root, "r1", &closes(1, ENDED_COMPLETED));
     assert_eq!(listed(), (vec![], vec![]), "once that launch closed");
     assert_eq!(counted(), nothing_moves(), "once that launch closed");
+}
+
+/// GIVEN a run whose agents ended each in its own way, after an earlier run that used two of their ids, WHEN
+/// the built dash is asked for the agents, THEN an error over a liveness fault is silent or failed by how the
+/// agent's launch closed in this run, whatever a later launch of that id did in the earlier one; AND once
+/// the run stops on a spec defect, the agent that was at work has no result, and the newest is the last asked
+/// for.
+#[test]
+fn the_built_dash_tells_each_state_by_the_launches_of_the_current_run() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let (stopped, faulted) = ("a/adversary#0", SPAWN);
+    let (fault_alone, open) = ("b/implementer#0", "b/adversary#0");
+    let requested = |id: &str| {
+        let unit = id.split('/').next().unwrap();
+        let request = json!({"id": id, "unit": unit, "stage": unit, "prompt": "go"});
+        seed_run_events(root, &[(TYPE_SPAWN_REQUESTED, &request.to_string())]);
+    };
+    let answered = |result: SpawnResult| {
+        let result = serde_json::to_string(&result).unwrap();
+        seed_run_events(root, &[(TYPE_SPAWN_RESULT, &result)]);
+    };
+    let closes = |run: &str, id: &str, launch, ended| {
+        record_launch(
+            root,
+            run,
+            &SpawnLaunched::closed(id, launch, "s", ended, ""),
+        );
+    };
+    init_event_log(root);
+    start_run(root, "r1", "specs/x.md");
+    for (id, ended) in [(stopped, ENDED_FAULT), (faulted, ENDED_STOPPED)] {
+        requested(id);
+        closes("r1", id, 5, ended);
+    }
+    start_run(root, "r2", "specs/x.md");
+    for id in ["plan/planner#0", fault_alone, open, stopped, faulted] {
+        requested(id);
+    }
+    answered(SpawnResult::ok("plan/planner#0", "planned"));
+    for id in [fault_alone, stopped, faulted] {
+        seed_run_events(root, &[(TYPE_SPAWN_RESULT, &liveness_fault_body(id))]);
+    }
+    for (id, ended) in [(stopped, ENDED_STOPPED), (faulted, ENDED_FAULT)] {
+        answered(SpawnResult::failed(id, "the host's error"));
+        closes("r2", id, 0, ended);
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let listed = || {
+        let answer = json_at(&served, AGENTS);
+        let units: Vec<Value> = (answer["pieces"].as_array().unwrap().iter())
+            .map(|piece| piece["unit"].clone())
+            .collect();
+        (
+            json!(units),
+            answer["newest"].clone(),
+            json!(states_in(&answer)),
+        )
+    };
+    let want = |newest: &str, of_open: &str| {
+        let states = json!([
+            [faulted, "implementer", "failed"],
+            [stopped, "adversary", "silent"],
+            [open, "adversary", of_open],
+            [fault_alone, "implementer", "silent"],
+            ["plan/planner#0", "planner", "done"],
+        ]);
+        (json!(["a", "b", "plan"]), json!(newest), states)
+    };
+    assert_eq!(listed(), want(open, "working"), "while one is at work");
+    seed_run_events(root, &[("SpecDefect", r#"{"reason":"r"}"#)]);
+    assert_eq!(listed(), want(faulted, "no-result"), "once the run stopped");
 }
 
 /// GIVEN a log that is no database, WHEN the built dash is asked for the agents, THEN it answers a
