@@ -443,7 +443,15 @@ fn an_agent_at_work_is_given_the_owners_answer_once_as_his() {
         };
         let by = Stamp::of_clone("/work/b", "host-b", Some("engine".to_string()));
         let saying = Saying::passing_on(line, answers.map(str::to_string));
-        let (id, event) = sent(&saying, &by, None, None, &Named::new(), &[].into());
+        let (id, event) = sent(
+            &uuid::Uuid::new_v4().to_string(),
+            &saying,
+            &by,
+            None,
+            None,
+            &Named::new(),
+            &[].into(),
+        );
         (id, by.mark(event))
     };
     let emitted = |id: &str, data: Value| {
@@ -1520,7 +1528,15 @@ fn an_agent_at_work_is_given_each_message_about_a_file_its_piece_names() {
                 let [_, clone, host, who] = THEIRS;
                 let driver = Stamp::of_clone(clone, host, Some(who.to_string()));
                 let named = Named::new();
-                let (id, event) = sent(&saying, &driver, None, None, &named, &[].into());
+                let (id, event) = sent(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &saying,
+                    &driver,
+                    None,
+                    None,
+                    &named,
+                    &[].into(),
+                );
                 append(root, driver.mark(event));
                 (id, saying.text)
             }

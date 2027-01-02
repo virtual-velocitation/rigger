@@ -1295,7 +1295,7 @@ impl Store {
         }
     }
 
-    /// The write of `events` to `stream` under `expected`, at the time `recorded` says, each with the
+    /// The write of `events`, made at `now`, to `stream` under `expected`, at the time `recorded` says, each with the
     /// data it was handed with, a start's as a frame ([`super::frame::framed`]): the one write this adapter
     /// makes, through [`Store::append_raw`] or several at once ([`Streams::append_each`]).
     fn write(
@@ -1304,6 +1304,7 @@ impl Store {
         expected: ExpectedRevision,
         events: &[Event],
         recorded: RecordedAt,
+        now: SystemTime,
     ) -> Result<impl Future<Output = Result<WriteResult, Error>> + Send + 'static, Error> {
         let data = events
             .iter()
@@ -1317,7 +1318,10 @@ impl Store {
                 };
                 let env = Envelope {
                     meta: e.meta.clone(),
-                    valid_from_nanos: to_nanos(e.valid_from),
+                    valid_from_nanos: to_nanos(match recorded {
+                        RecordedAt::AsItWas => e.valid_from,
+                        RecordedAt::Now => e.became_true(now),
+                    }),
                     recorded_at_nanos: (recorded == RecordedAt::AsItWas)
                         .then(|| to_nanos(e.recorded_at)),
                     zstd,
@@ -1360,7 +1364,8 @@ impl Store {
         if events.is_empty() {
             return Ok(Appended::default());
         }
-        let written = self.write(stream, expected, events, recorded)?;
+        let now = SystemTime::now();
+        let written = self.write(stream, expected, events, recorded, now)?;
         let w = self.rt.block_on(written)?;
         // This backend recognises nothing as already recorded, so it APPENDS THROUGH: every handed event is written
         // and reported written, which is the fail-safe direction (it can only ever
@@ -1390,19 +1395,18 @@ impl Store {
         // read-back would return the stream's FIRST n events and report another
         // append's placements as this one's. A first revision below zero is
         // therefore refused rather than read.
-        match placement_of_ack(
+        let appended = match placement_of_ack(
             stream,
             events.len(),
             w.position.commit,
             w.next_expected_version,
         )? {
-            AckPlacement::Issued(position) => Ok(Appended::all(vec![position])),
-            AckPlacement::ReadBackFrom(first) => Ok(Appended::all(self.read_back_positions(
-                stream,
-                first,
-                events.len(),
-            )?)),
-        }
+            AckPlacement::Issued(position) => Appended::all(vec![position]),
+            AckPlacement::ReadBackFrom(first) => {
+                Appended::all(self.read_back_positions(stream, first, events.len())?)
+            }
+        };
+        Ok(appended.made_at(now))
     }
 }
 
@@ -1448,9 +1452,10 @@ impl Streams for Store {
         &self,
         appends: Vec<(String, ExpectedRevision, Vec<Event>)>,
     ) -> Result<(), Error> {
+        let now = SystemTime::now();
         let sent = (appends.iter())
             .map(|(stream, expected, events)| {
-                let written = self.write(stream, *expected, events, RecordedAt::Now)?;
+                let written = self.write(stream, *expected, events, RecordedAt::Now, now)?;
                 Ok(self.rt.spawn(written))
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -1688,6 +1693,9 @@ impl EventStore for Store {
 
     fn whose(&self) -> Option<&Stamp> {
         None
+    }
+    fn new_id(&self) -> String {
+        super::ids::new_id()
     }
 
     /// The group's links ([`Store::group_links`]) up to the newest that names its event

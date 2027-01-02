@@ -14049,7 +14049,10 @@ mod tests {
                     .execute_batch(NO_STORE_SQL)
                     .unwrap(),
                 Setup::Own => {
-                    let events = ["Live", "Archived"].map(|t| Event::new(t, b"{}".to_vec()));
+                    let events = ["Live", "Archived"].map(|t| Event {
+                        id: t.to_string(),
+                        ..Event::new(t, b"{}".to_vec())
+                    });
                     for file in [&db, &archive] {
                         open_sqlite_store(file.to_str().unwrap())
                             .unwrap()

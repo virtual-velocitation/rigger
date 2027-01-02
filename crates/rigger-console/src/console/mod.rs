@@ -467,9 +467,8 @@ pub fn unix_seconds(t: std::time::SystemTime) -> u64 {
 /// Wall-clock hour ticks: one per HOUR BOUNDARY the run's events cross, pinned to the
 /// position of the first event at/after that boundary. Walks `events` in POSITION
 /// order regardless of input order (pure, no dependence on caller discipline). An
-/// event whose `recorded_at` converts to `0` (the sentinel [`Event::mint_time`]'s own
-/// core-lane epoch fallback returns when a caller never set a real time - see its own
-/// doc) contributes no boundary crossing, so a wasm-decoded stream carrying no wire
+/// event whose `recorded_at` converts to `0` (an event no store has
+/// recorded and whose caller set no time) contributes no boundary crossing, so a wasm-decoded stream carrying no wire
 /// timestamp degrades to no ticks rather than a wall of spurious ones piled at the
 /// epoch. The very first REAL timestamp seen only seeds the baseline hour - it never
 /// ticks itself, since it crosses nothing yet.
@@ -1449,8 +1448,8 @@ mod tests {
         );
     }
 
-    /// An event with the sentinel `recorded_at = UNIX_EPOCH` (`Event::mint_time`'s own
-    /// core-lane fallback when a caller never set a real time - see its doc) contributes no
+    /// An event with the sentinel `recorded_at = UNIX_EPOCH` (no store has
+    /// recorded it and its caller set no time) contributes no
     /// boundary crossing: a wasm-decoded stream with no wire timestamp degrades to no ticks,
     /// never a wall of spurious ones all piled at the epoch.
     #[test]

@@ -5,6 +5,11 @@ use rigger::eventstore::{
     GroupHead, Position, Revision, Subscription, TypeSelection, META_GROUP,
 };
 
+/// The time a test of a rule that is given one reads as now.
+pub fn now() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000)
+}
+
 /// An arbitrary but fixed instant `secs` after `SystemTime::UNIX_EPOCH`, for building events with
 /// a CONTROLLED `recorded_at` or `valid_from` (fields a store stamps on ingest; a pure fold's test
 /// sets them directly, never touching a real store).
@@ -52,12 +57,6 @@ pub fn prose(n: u64) -> String {
 pub fn dated(mut event: Event, secs: u64) -> Event {
     event.recorded_at = at(secs);
     event.with_valid_from(at(secs))
-}
-
-/// `event` dated `ago` seconds before now by its `valid_from`, as a store keeps a hand's
-/// backdated append.
-pub fn dated_ago(event: Event, ago: u64) -> Event {
-    event.with_valid_from(std::time::SystemTime::now() - std::time::Duration::from_secs(ago))
 }
 
 /// The `DecisionMade` payload of decision `d-{i:02}`, choosing `{i:02}`: one of the numbered
@@ -511,6 +510,9 @@ macro_rules! delegate_event_store_reads {
         fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
             self.inner.whose()
         }
+        fn new_id(&self) -> String {
+            self.inner.new_id()
+        }
         fn read_all(
             &self,
             from: rigger::eventstore::Position,
@@ -689,6 +691,9 @@ impl EventStore for SilentStore {
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         None
     }
+    fn new_id(&self) -> String {
+        "an-id".to_string()
+    }
 }
 
 /// The interface methods a double REFUSES, each panicking with `$why` and what the caller tried -
@@ -836,6 +841,9 @@ impl EventStore for GroupLookupOnly {
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         None
     }
+    fn new_id(&self) -> String {
+        "an-id".to_string()
+    }
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
         self.asked
             .lock()
@@ -879,6 +887,9 @@ impl EventStore for ReadsFailWhenArmed<'_> {
     );
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         self.inner.whose()
+    }
+    fn new_id(&self) -> String {
+        self.inner.new_id()
     }
     crate::delegate_event_store_reads!(append);
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
@@ -978,6 +989,9 @@ impl EventStore for HandBuiltLog {
     );
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         None
+    }
+    fn new_id(&self) -> String {
+        "an-id".to_string()
     }
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
         let newest = self.read_group(stream, group, 0)?.pop();
@@ -1486,6 +1500,9 @@ impl EventStore for ReadCountingStore<'_> {
     crate::delegate_event_store_reads!(append);
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         self.inner.whose()
+    }
+    fn new_id(&self) -> String {
+        self.inner.new_id()
     }
     fn read_stream(
         &self,

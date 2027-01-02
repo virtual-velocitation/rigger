@@ -738,7 +738,7 @@ mod tests {
     use crate::ingest::DERIVED_INDEX_TYPES;
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
-        a_harm, a_question, answering, asking_about, claiming, ev, ev_at, group_looked_in,
+        a_harm, a_question, answering, asking_about, claiming, ev, ev_at, group_looked_in, now,
         on_piece, plain_records, positions_of, raising, run_started, stamped, starts_group,
         types_of, CountedRead, HandBuiltLog, OneShotFixture, ReadCountingStore, ReadsFailWhenArmed,
         SilentStore, ONE_SHOT_PERCEPTION_TYPES,
@@ -1647,7 +1647,7 @@ mod tests {
             let store = ReadCountingStore::new(&log);
             let progress_store = ReadCountingStore::new(&SilentStore);
 
-            let probe = read_owed_probe(&store, STREAM, &progress_store, SystemTime::now());
+            let probe = read_owed_probe(&store, STREAM, &progress_store, now());
             let run = probe.unwrap().map(|(_, run)| run);
             assert_eq!(run, owed.then(|| "r1".to_string()), "{name}");
             assert_eq!(

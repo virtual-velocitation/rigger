@@ -38,8 +38,6 @@ pub type CloneIsGone = fn(&str, &str) -> bool;
 
 /// What a run's start takes from outside the record.
 pub struct Starting {
-    /// The id of the run where one is begun: unique to it.
-    pub run: String,
     /// When the start is made.
     pub at: SystemTime,
     pub clone_is_gone: CloneIsGone,
@@ -349,7 +347,7 @@ pub fn begin(
         }))
     })?;
     let started = RunStarted {
-        run: starting.run,
+        run: store.new_id(),
         criteria: criteria.to_vec(),
         definition: definition.hash.to_string(),
         workflow: definition.workflow.to_string(),

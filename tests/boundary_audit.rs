@@ -340,12 +340,7 @@ fn stale_deferred_items(
 /// Items placed in `rigger-domain` by their responsibility that still reach for something the
 /// domain must not know, `(file, item, what it reaches for, lesson)`. The lesson records the interface
 /// that removes the reach; the entry goes when the item stops declaring it at that location.
-const DOMAIN_VIOLATIONS: &[(&str, &str, &str, &str)] = &[(
-    "crates/rigger-domain/src/eventstore.rs",
-    "mint",
-    "the clock (SystemTime::now) and entropy (uuid::Uuid::new_v4)",
-    "lesson-split-domain-event-mint-clock-id",
-)];
+const DOMAIN_VIOLATIONS: &[(&str, &str, &str, &str)] = &[];
 
 /// Every [`DOMAIN_VIOLATIONS`]-shaped entry under `root` whose item is no longer declared in its
 /// file, or whose file is outside the `homes` crate sources the list covers.

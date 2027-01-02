@@ -202,12 +202,13 @@ pub fn readers_group(clone: (&str, &str)) -> String {
     format!("readers/{}", group_key(clone))
 }
 
-/// THE RECEIPT OF AN ORCHESTRATOR'S READER (spec 245), for the group `group`: a [`TYPE_DECISION_MADE`] rigger
+/// THE RECEIPT OF AN ORCHESTRATOR'S READER (spec 245), under the fresh id `id`, for the group `group`: a [`TYPE_DECISION_MADE`] rigger
 /// marks its own, which names the reader, `session` or with none the clone whose stamp it is appended
 /// under, each message of `given` handed over, by id and position, and how far the reader is for each clone
 /// it has looked from. It holds none of the words given. The entry that names a clone's furthest reader
 /// ([`readers_group`]) is one too, of no message.
 pub fn receipt(
+    id: &str,
     group: &str,
     session: &str,
     given: &[(String, Position)],
@@ -234,7 +235,7 @@ pub fn receipt(
         left_out: Vec::new(),
         read,
     };
-    let id = format!("{RECEIPT_ID_OPENS}{}", event.id);
+    let id = format!("{RECEIPT_ID_OPENS}{id}");
     let data = json!({"id": id, "summary": summary, TOLD_KEY: told});
     made_by_rigger(Event {
         data: data.to_string().into_bytes(),
@@ -578,7 +579,15 @@ mod tests {
         });
         let by = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
         let named = Named::new();
-        let (id, event) = sent(&saying, &by, agent.as_ref(), None, &named, &[].into());
+        let (id, event) = sent(
+            &at.to_string(),
+            &saying,
+            &by,
+            agent.as_ref(),
+            None,
+            &named,
+            &[].into(),
+        );
         (id, standing(by.mark(event), at))
     }
 
@@ -817,7 +826,7 @@ mod tests {
             };
             let saying = Saying::passing_on(line, answers.map(str::to_string));
             let by = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
-            by.mark(sent(&saying, &by, None, None, &Named::new(), &[].into()).1)
+            by.mark(sent("1", &saying, &by, None, None, &Named::new(), &[].into()).1)
         };
         let mut by_the_owner = answering("a", "q", "wait");
         by_the_owner["by"] = json!("the owner");
@@ -896,7 +905,7 @@ mod tests {
         let ruling = recorded(6, json!({"id": "d", "governs": ["specs/x.md"]}));
         let given = [("d".to_string(), 6)];
         for session in ["s", ""] {
-            let entered = standing(receipt("a-group", session, &given, read.clone()), 8);
+            let entered = standing(receipt("1", "a-group", session, &given, read.clone()), 8);
             let group = entered.meta.get(META_GROUP).map(String::as_str);
             assert_eq!(group, Some("a-group"), "{session:?}");
             let reads = Receipt {
@@ -914,7 +923,7 @@ mod tests {
             assert_eq!(receipt_of(&emitted), None, "{session:?}, unmarked");
             assert!(!is_a_telling(&emitted), "{session:?}, unmarked");
         }
-        let [one, other] = [(); 2].map(|()| receipt("g", "s", &[], Vec::new()));
+        let [one, other] = ["1", "2"].map(|id| receipt(id, "g", "s", &[], Vec::new()));
         assert_ne!(
             graph_node_id(&one),
             graph_node_id(&other),

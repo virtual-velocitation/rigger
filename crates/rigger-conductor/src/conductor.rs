@@ -3171,7 +3171,6 @@ pub fn run_serving(
         &deps.folding(),
         &deps.criteria,
         Starting {
-            run: uuid::Uuid::new_v4().to_string(),
             at: std::time::SystemTime::now(),
             clone_is_gone: deps.clone_is_gone,
         },

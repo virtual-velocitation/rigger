@@ -479,7 +479,8 @@ pub enum Sender {
 }
 
 /// The event by which the orchestrator of the clone `by` names, `agent` of a run of that clone, or rigger
-/// itself where two runs meet, says `saying`, its text whole, and the id of its own it is under. It goes
+/// itself where two runs meet, says `saying`, its text whole, and the id of its own it is under, made of the
+/// fresh `id`. It goes
 /// to each clone that listens to one of its labels ([`Listens::hears`]), by `listening`, what each listens to,
 /// and to `asker`, the clone whose ask it answers; with no label, to every clone `named`, which a clone that asked is one of. An ask is owed
 /// by the others, says who asked and how it is answered; an answer supersedes its ask; what rigger says is
@@ -487,6 +488,7 @@ pub enum Sender {
 /// `answer` where it answers a question ([`questions::answer_saying`]); and an agent's says who that is, and
 /// carries its spawn and its run.
 pub fn sent(
+    id: &str,
     saying: &Saying,
     by: &Stamp,
     agent: Option<&Agent>,
@@ -496,7 +498,7 @@ pub fn sent(
 ) -> (String, Event) {
     let Saying { text, about, act } = saying;
     let mut event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, GROUP);
-    let id = format!("{ID_OPENS}{}", event.id);
+    let id = format!("{ID_OPENS}{id}");
     let hearing = listening.iter().filter(|(_, listens)| listens.hears(about));
     let labelled = (!about.is_empty()).then(|| Labelled {
         about: about.clone(),
@@ -1200,6 +1202,7 @@ pub(crate) mod tests {
         a_question, answering, decision, named, not_knowing, raising, too_long_to_tell, units,
         with_unread, QUESTION_ID,
     };
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
     fn clone(name: &str) -> CloneId {
@@ -1253,7 +1256,9 @@ pub(crate) mod tests {
         let saying = Saying { text, about, act };
         let asker = asker.map(clone);
         let (clones, asker) = (a_and_b(), asker.as_ref());
-        let sent = sent(&saying, &engine, agent, asker, &clones, &listening);
+        static SAID: AtomicU64 = AtomicU64::new(0);
+        let id = SAID.fetch_add(1, Ordering::Relaxed).to_string();
+        let sent = sent(&id, &saying, &engine, agent, asker, &clones, &listening);
         let mut event = engine.mark(sent.1);
         event.recorded_at = SystemTime::UNIX_EPOCH;
         event
@@ -1399,15 +1404,15 @@ pub(crate) mod tests {
         ];
         let listening = listening.map(listens).into();
         let driver = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
-        let (_, event) = sent(&saying, &driver, None, None, &a_and_b(), &listening);
+        let (_, event) = sent("1", &saying, &driver, None, None, &a_and_b(), &listening);
         let mut event = driver.mark(event);
         event.recorded_at = SystemTime::UNIX_EPOCH;
 
         let about = ["file:a.rs", "file:b.rs", "run:r-1", "run:r-2"];
         let text = meets("", "2", "a.rs, b.rs");
-        let id = format!("message-{}", event.id);
+        let id = "message-1";
         let read = Message {
-            id: id.clone(),
+            id: id.to_string(),
             text: text.to_string(),
             about: labels(&about),
             act: Act::Meets(two_runs()),
@@ -1468,7 +1473,7 @@ pub(crate) mod tests {
             let id = &read.id;
             let closes = format!("rigger say --answers {id} \"<text>\"");
             let owed = Obligation {
-                id: id.clone(),
+                id: id.to_string(),
                 summary: format!("{opens}may I?"),
                 owed: Owed {
                     owner: "the other orchestrators".to_string(),
@@ -1530,7 +1535,7 @@ pub(crate) mod tests {
     #[test]
     fn a_receipt_names_no_clone_as_one_that_has_recorded() {
         let by = Stamp::of_clone("/work/a", "host", None);
-        let receipt = by.mark(crate::telling::receipt("g", "s", &[], Vec::new()));
+        let receipt = by.mark(crate::telling::receipt("1", "g", "s", &[], Vec::new()));
         let mut named = Named::new();
         note(&mut named, &receipt);
         assert_eq!(named, Named::new());
@@ -1689,9 +1694,10 @@ pub(crate) mod tests {
     #[test]
     fn only_a_record_of_a_message_that_says_whose_it_is_is_one() {
         let event = said("one\ntwo");
-        let id = format!("message-{}", event.id);
+        let data = event.decode::<serde_json::Value>().unwrap();
+        let id = data["id"].as_str().unwrap();
         let read = Message {
-            id: id.clone(),
+            id: id.to_string(),
             text: "one\ntwo".to_string(),
             about: BTreeSet::new(),
             act: Act::Tells,

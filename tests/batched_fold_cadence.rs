@@ -119,14 +119,12 @@ fn append_and_fold_stamps_the_store_assigned_positions_and_never_folds_per_event
     let appended = appended.appended;
 
     // The store's own assignment is the oracle: read the stream and pick out this batch's events by
-    // id, in stream order.
-    let batch_ids: std::collections::BTreeSet<String> =
-        batch.iter().map(|e| e.id.clone()).collect();
+    // type, in stream order.
     let store_positions: Vec<u64> = store
         .read_stream("main", 0, Direction::Forward)
         .unwrap()
         .iter()
-        .filter(|e| batch_ids.contains(&e.id))
+        .filter(|e| e.type_ == "Batched")
         .map(|e| e.position)
         .collect();
 

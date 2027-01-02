@@ -161,7 +161,15 @@ fn sent(root: &Path, act: Act, agent: Option<&Agent>, about: &[&str], text: &str
         act,
     };
     let by = Stamp::of_clone(&clone, &host, Some("docs".to_string()));
-    let (_, event) = messages::sent(&saying, &by, agent, None, &Named::new(), &BTreeMap::new());
+    let (_, event) = messages::sent(
+        &uuid::Uuid::new_v4().to_string(),
+        &saying,
+        &by,
+        agent,
+        None,
+        &Named::new(),
+        &BTreeMap::new(),
+    );
     let run = agent.map_or("", |agent| &agent.run);
     stamped(event, [run, &clone, &host, "docs"])
 }

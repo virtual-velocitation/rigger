@@ -1253,11 +1253,15 @@ fn append_emit(
     rigger_graph::contextgraph::check_emit(store, stream, &mut event, line, head)
         .map_err(|e| format!("rigger_emit: {e}"))?;
 
-    let position = store
+    let (at, position) = store
         .append(stream, ExpectedRevision::Any, std::slice::from_ref(&event))
-        .and_then(|appended| appended.one(&format!("the {typ} on {stream:?}")))
+        .and_then(|appended| {
+            let at = appended.at();
+            let position = appended.one(&format!("the {typ} on {stream:?}"))?;
+            Ok((at, position))
+        })
         .map_err(|e| e.to_string())?;
-    Ok(event.appended_at(stream, position))
+    Ok(event.appended_at(stream, position, at))
 }
 
 /// The one size budget of a `rigger_peers` reply, in bytes of its serialized JSON (the text the

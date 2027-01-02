@@ -109,20 +109,25 @@ pub fn insert_pre_ledger_rows(
             |r| r.get(0),
         )
         .expect("read the stream's last revision");
-    let recorded_at = nanos(std::time::SystemTime::now());
+    let now = std::time::SystemTime::now();
+    let recorded_at = nanos(now);
     let positions = (last + 1..)
         .zip(events)
         .map(|(revision, e)| {
+            let id = match e.id.as_str() {
+                "" => format!("{stream}-{revision}"),
+                id => id.to_string(),
+            };
             tx.execute(
                 "INSERT INTO events (stream, type, id, data, meta, valid_from, recorded_at, revision)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 rusqlite::params![
                     stream,
                     e.type_,
-                    e.id,
+                    id,
                     e.data,
                     serde_json::to_string(&e.meta).expect("metadata is a map of strings"),
-                    nanos(e.valid_from),
+                    nanos(e.became_true(now)),
                     recorded_at,
                     revision
                 ],

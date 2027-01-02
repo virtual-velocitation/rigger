@@ -19,6 +19,9 @@ pub mod sqlite;
 pub mod blocks;
 
 #[cfg(any(feature = "store", not(feature = "core")))]
+mod ids;
+
+#[cfg(any(feature = "store", not(feature = "core")))]
 mod frame;
 
 // The KurrentDB adapter is always compiled in on every NATIVE lane (spec 47): the

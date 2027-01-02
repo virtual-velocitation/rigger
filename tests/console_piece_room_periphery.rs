@@ -1290,7 +1290,15 @@ fn an_orchestrators_message_on_a_file_the_piece_names_is_drawn_with_the_answer_t
             act,
         };
         let by = Stamp::of_clone(&clone, &host, Some("docs".to_string()));
-        let (_, event) = messages::sent(&saying, &by, None, None, &Named::new(), &BTreeMap::new());
+        let (_, event) = messages::sent(
+            text,
+            &saying,
+            &by,
+            None,
+            None,
+            &Named::new(),
+            &BTreeMap::new(),
+        );
         record(root, ours, [event]);
     }
     let room = json_at(&served, ROOM);

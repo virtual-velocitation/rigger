@@ -45,12 +45,12 @@ yaml_serde = "0.10"
 
 # Target-gated exactly as in the root manifest: the `wasm32` core lane never builds it.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-uuid = { version = "1", features = ["v4"] }
 # The per-run verdict key: HMAC-SHA256 over each gate verdict the driver records, keyed from the
 # OS random source, and the SHA-256 of a gate's command the MAC covers.
 ring = "0.17"
 
 [dev-dependencies]
+uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 # The tests project the run's events through the SQLite projector. `core` above forwards to it, so
 # this crate's core-lane tests build it in the same lane as every other dependency.

@@ -875,7 +875,15 @@ fn what_an_agent_rigger_itself_or_the_owner_says_about_the_spec_is_not_told() {
             act,
         };
         let by = Stamp::of_clone(&clone, &host, Some("docs".to_string()));
-        let (_, event) = messages::sent(&saying, &by, None, None, &Named::new(), &BTreeMap::new());
+        let (_, event) = messages::sent(
+            &uuid::Uuid::new_v4().to_string(),
+            &saying,
+            &by,
+            None,
+            None,
+            &Named::new(),
+            &BTreeMap::new(),
+        );
         seed_on_the_run(root, stamped(event, whose));
     }
     let docs = [(ORCHESTRATOR, "docs")];

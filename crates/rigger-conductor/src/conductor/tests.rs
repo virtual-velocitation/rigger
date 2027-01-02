@@ -38507,6 +38507,7 @@ enum FrontierRow {
 /// A copy of `row` under a fresh id, edited as `how` says.
 fn forged_copy(row: &Event, how: FrontierRow) -> Event {
     let mut copy = Event::new(row.type_.clone(), row.data.clone());
+    copy.id = "a-copy".to_string();
     copy.meta = row.meta.clone();
     match how {
         FrontierRow::AsRecorded => {}
@@ -45879,11 +45880,13 @@ fn assert_a_replayed_post_merge_pass_reclaims_the_gate_scratch_root() {
 
     let st = Store::open(":memory:").unwrap();
     let verdict = |key: String| {
-        Event::new(
+        let mut verdict = Event::new(
             contextgraph::TYPE_GATE_VERDICT,
             serde_json::to_vec(&json!({"gate": "g", "pass": true, "evidence": ""})).unwrap(),
         )
-        .with_meta(META_REPLAY_KEY, &key)
+        .with_meta(META_REPLAY_KEY, &key);
+        verdict.id = key;
+        verdict
     };
     // Every recorded passing verdict lane 1 reaches - its gate door's and its post-merge
     // re-gate's - each settled by the battery that acted on it, so the step runs no gate.
@@ -50961,8 +50964,9 @@ fn a_run_is_done_only_with_a_pass_of_its_end_of_run_gate_since_its_last_landing(
         assert_eq!(start(true), (0, false), "{case}: handed back");
         let key = deferred_gate_verdict_key("deferred");
         let body = json!({"gate": "deferred", "pass": early, "evidence": "as it was then"});
-        let verdict = Event::new(contextgraph::TYPE_GATE_VERDICT, body.to_string().into())
+        let mut verdict = Event::new(contextgraph::TYPE_GATE_VERDICT, body.to_string().into())
             .with_meta(META_REPLAY_KEY, key);
+        verdict.id = "a-verdict".to_string();
         let of_it = if early {
             settle_record("deferred", std::slice::from_ref(&verdict.id))
         } else {

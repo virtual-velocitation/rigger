@@ -341,6 +341,9 @@ impl EventStore for Namespaced<'_> {
     fn whose(&self) -> Option<&Stamp> {
         self.stamp.as_ref()
     }
+    fn new_id(&self) -> String {
+        self.inner.new_id()
+    }
 }
 
 /// Wrap a subscription so each delivered event has the namespace prefix stripped

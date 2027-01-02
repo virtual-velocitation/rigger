@@ -144,6 +144,7 @@ pub fn say(
             }
         };
         let (id, event) = sent(
+            &store.new_id(),
             &saying,
             by,
             agent.as_ref(),
@@ -605,6 +606,7 @@ fn entries(
         }),
     }
     let mut entered = vec![receipt(
+        &store.new_id(),
         &reader.group(),
         reader.named(),
         given,
@@ -624,7 +626,13 @@ fn entries(
         };
         if furthest.as_ref().is_none_or(passes) {
             let group = readers_group(reader.clone_id());
-            entered.push(receipt(&group, reader.named(), &[], places));
+            entered.push(receipt(
+                &store.new_id(),
+                &group,
+                reader.named(),
+                &[],
+                places,
+            ));
         }
     }
     Ok(entered)
@@ -652,7 +660,8 @@ pub fn start_behind_marks(
         started: Some(at.clone()),
         at: Some(at),
     }];
-    let entered = [&itself.group(), &furthest].map(|group| receipt(group, "", &[], places.clone()));
+    let entered = [&itself.group(), &furthest]
+        .map(|group| receipt(&store.new_id(), group, "", &[], places.clone()));
     let what = "where a clone's old marks say it stands";
     enter(store, ExpectedRevision::Any, &entered, what)
 }

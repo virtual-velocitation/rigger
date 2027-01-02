@@ -2557,6 +2557,7 @@ fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
     let meta = std::mem::take(&mut given_already.meta);
     given_already = ev_value(&given_already.type_, data);
     given_already.meta = meta;
+    given_already.id = "given-already".to_string();
     let (path, host) = (clone_at(console).0, this_host());
     let handed = rigger_domain::telling::ReadIn {
         clone: (path.clone(), host.clone()),
@@ -2569,8 +2570,15 @@ fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
         rigger_domain::telling::receipts_group(None, itself),
         rigger_domain::telling::readers_group(itself),
     ];
-    let receipts =
-        groups.map(|group| rigger_domain::telling::receipt(&group, "", &[], vec![handed.clone()]));
+    let receipts = groups.map(|group| {
+        rigger_domain::telling::receipt(
+            &uuid::Uuid::new_v4().to_string(),
+            &group,
+            "",
+            &[],
+            vec![handed.clone()],
+        )
+    });
     let landing = [vec![given_already], receipts.to_vec()].concat();
     with_run_store(two.shared.path(), |store| {
         let any = rigger::eventstore::ExpectedRevision::Any;
@@ -5275,7 +5283,15 @@ fn a_look_with_nothing_unread_costs_the_same_among_a_thousand_receipts_on_both_k
             (receipts_group(None, itself), "", 0),
             (readers_group(itself), "s", 1),
         ] {
-            let more = |_| receipt(&group, session, &[], places.clone());
+            let more = |_| {
+                receipt(
+                    &uuid::Uuid::new_v4().to_string(),
+                    &group,
+                    session,
+                    &[],
+                    places.clone(),
+                )
+            };
             append(&(standing..count).map(more).collect::<Vec<_>>());
             assert_eq!(store.read_group(STREAM, &group, 0).unwrap().len(), count);
         }

@@ -172,6 +172,9 @@ impl EventStore for InterfaceDouble {
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
         None
     }
+    fn new_id(&self) -> String {
+        "an-id".to_string()
+    }
     fn append(
         &self,
         _stream: &str,
