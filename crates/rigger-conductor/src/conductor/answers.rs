@@ -34,9 +34,16 @@ pub(super) fn account_files(has_tree: bool) -> String {
 }
 
 /// What is on record of the file or the part `path`, as `told` says it line by line.
-fn on_record(path: &str, told: &[String]) -> String {
-    let slots = [("path", &*debug_escaped(path)), ("told", &indented(told))];
-    fill(FILE_ON_RECORD, &slots)
+pub(super) fn on_record(path: &str, told: &[String]) -> String {
+    on_record_of_one_called(&debug_escaped(path), told)
+}
+
+/// [`on_record`] of the file or the part that a text calls `called`, as a refusal of the emit guard does.
+fn on_record_of_one_called(called: &str, told: &[String]) -> String {
+    fill(
+        FILE_ON_RECORD,
+        &[("path", called), ("told", &indented(told))],
+    )
 }
 
 /// Each of `lines` on a line of its own, set in under the file or the part it is of.
@@ -61,8 +68,7 @@ pub(super) fn is_news(refusal: &Refusal, started: &str) -> bool {
 fn was_told(one: &Unseen, started: &str) -> bool {
     let known_by = one.exists.known_by();
     if known_by.is_empty() {
-        let told = indented(&one.exists.lines());
-        let on_record = fill(FILE_ON_RECORD, &[("path", &one.part), ("told", &told)]);
+        let on_record = on_record_of_one_called(&one.part, &one.exists.lines());
         return started.contains(&one.told) || started.contains(&on_record);
     }
     let started: HashSet<&str> = started.lines().map(str::trim).collect();
@@ -187,9 +193,9 @@ impl RunCtx<'_> {
         }
     }
 
-    /// What the writer that runs as `spawn` in the tree at `dir` is told of the sessions before it whose work was
-    /// not taken, the last of which `missed`: each refusal of an account one ended on, and the files the last
-    /// left silent ([`Self::silent_block`]).
+    /// What the writer that runs as `spawn` in the tree at `dir` is told of what the sessions before it at its
+    /// attempt `missed`: each refusal of an account one ended on, and the files the last hand-back left silent
+    /// ([`Self::silent_block`]).
     pub(super) fn missed_block(
         &self,
         run: &[Event],

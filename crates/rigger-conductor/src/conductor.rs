@@ -5315,10 +5315,10 @@ impl RunCtx<'_> {
         // over whichever it read. An empty resume task stays empty: there is nothing to send, so
         // the spawn starts fresh on its full prompt.
         let handover = author_handover();
-        // A rerun after this attempt's sdet-author missed its handover continues the session
-        // that missed; its fresh prompt, read when that session cannot be continued, says the
-        // tree holds that session's partial work. A speculation candidate (ordinal 0) never
-        // reruns.
+        // A rerun after an sdet-author of this attempt missed its handover continues the session
+        // that missed, where that ended last; its fresh prompt, read when that session cannot be
+        // continued, says the tree holds that session's partial work. A speculation candidate
+        // (ordinal 0) never reruns.
         let missed_before = if ordinal > 0 {
             missed_handover(
                 &self.read_current_run()?,
@@ -5825,12 +5825,12 @@ impl RunCtx<'_> {
                 if !is_producer(st) {
                     handover.push_str(&author_handover());
                 }
-                // A rerun after this attempt's implementer missed its handover continues the
-                // session that missed; its fresh prompt, read when that session cannot be
-                // continued, says the tree holds that session's partial work. Either gives each
-                // refusal of an account the attempt's sessions ended on, and names the files the
-                // last left with no answer, as its hand-back was judged, with what is on record of
-                // each now.
+                // A rerun after an implementer of this attempt missed its handover continues the
+                // session that missed, where that ended last; its fresh prompt, read when that
+                // session cannot be continued, says the tree holds that session's partial work.
+                // Either gives each refusal of an account the attempt's sessions ended on, and names
+                // the files the last hand-back left with no answer, as it was judged, with what is on
+                // record of each now.
                 let run = self.read_current_run()?;
                 let missed_before = match infra.ordinal {
                     0 => None,
@@ -12181,44 +12181,49 @@ fn bounded_last_line(output: &str) -> String {
     cut
 }
 
-/// A missed handover a rerun follows ([`missed_handover`]).
+/// What the sessions before a rerun missed at its attempt ([`missed_handover`]).
 struct Missed {
-    /// The session that missed, empty when it recorded none, as one whose account was refused does not: one that
-    /// cannot be continued, so what the rerun is told, its fresh prompt or the task an earlier attempt's session
-    /// goes on with, says the tree holds that session's partial work.
+    /// The session the rerun goes on with, the one that missed just before it; empty where that recorded none, as
+    /// one whose account was refused does not, or where another ended since. The rerun is then told that the tree
+    /// holds the partial work of a session it does not continue.
     session: String,
-    /// What its hand-back lacked, or the refusal it ended on, as the mark of the miss says.
+    /// What the last hand-back that was not taken lacked, as the mark of that miss says.
     missing: Missing,
-    /// Each refusal a session of the same attempt ended on so, the oldest first, as no session that ended on one
-    /// goes on to remember it.
+    /// Each refusal of an account a session ended on for what it had not been told, the oldest first.
     refusals: Vec<String>,
 }
 
-/// The missed handover `role`'s rerun at `attempt` of `unit` follows: `Some` when `unit`'s latest
-/// infra-retry mark at `attempt` records a miss of a `role` spawn ([`META_SPAWN`]), with what it lacked and the
-/// refusals of the accounts before it; `None` when the latest rerun at `attempt` was no miss of `role`'s.
+/// What the sessions of `role` missed at `attempt` of `unit` before its rerun: `Some` when an infra-retry mark of
+/// the attempt records a miss of a `role` spawn ([`META_SPAWN`]), whatever ended a session since, as none that a
+/// crash cut short handed on what it was told.
 fn missed_handover(events: &[Event], unit: &str, role: &str, attempt: u32) -> Option<Missed> {
     let marks = unit_status_marks(events, unit, &[STATUS_INFRA_RETRY]);
     let marks = marks.filter(|(_, at, _)| *at == u64::from(attempt));
     let marks: Vec<&Event> = marks.map(|(_, _, mark)| mark).collect();
-    let mark = marks.last()?;
-    let missed = (mark.meta.get(META_SPAWN))
-        .filter(|id| crate::spawn::spawn_role(id) == role)?
-        .clone();
+    let of_role = |mark: &Event| {
+        let missed = mark.meta.get(META_SPAWN)?;
+        (crate::spawn::spawn_role(missed) == role).then(|| missed.clone())
+    };
+    let misses = marks.iter().filter(|mark| of_role(mark).is_some());
+    let misses: Vec<Missing> = misses.map(|mark| Missing::on(mark)).collect();
+    if misses.is_empty() {
+        return None;
+    }
+    let (refused, handed_back): (Vec<_>, Vec<_>) =
+        (misses.into_iter()).partition(|missing| !missing.refused.is_empty());
+    let latest = marks.last().and_then(|mark| of_role(mark));
     Some(Missed {
         session: unit_status_marks(events, unit, &[STATUS_SPAWN_SESSION])
-            .filter(|(_, _, e)| e.meta.get(META_SPAWN) == Some(&missed))
+            .filter(|(_, _, e)| latest.is_some() && e.meta.get(META_SPAWN) == latest.as_ref())
             .last()
             .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
             .unwrap_or_default(),
-        missing: Missing::on(mark),
-        refusals: (marks.iter().map(|mark| Missing::on(mark).refused))
-            .filter(|refused| !refused.is_empty())
-            .collect(),
+        missing: handed_back.into_iter().last().unwrap_or_default(),
+        refusals: refused.into_iter().map(|missing| missing.refused).collect(),
     })
 }
 
-/// What an author rerun that does not continue the session that `missed` its handover ([`missed_handover`]) is
+/// What an author rerun that does not continue a session that `missed` its handover ([`missed_handover`]) is
 /// told of that: [`PRIOR_PARTIAL_WORK`]; nothing where none was missed.
 fn missed_handover_note(missed: Option<&Missed>) -> &'static str {
     if missed.is_some() {

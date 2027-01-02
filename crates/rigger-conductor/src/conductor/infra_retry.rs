@@ -10,8 +10,8 @@ impl RunCtx<'_> {
     /// ordinal (F3): never charged - no `remediate`, no `UnitFailed` - but marked
     /// [`STATUS_INFRA_RETRY`] with its `cause` and `evidence`, and, when an author's `missed`
     /// handover caused it, its spawn ([`META_SPAWN`]) and what it lacked, or the refusal its account met, which
-    /// the rerun reads back to continue that session, where it is known, and tell its writer so
-    /// ([`missed_handover`]). Returns the state the stage reruns under (the next
+    /// each later rerun of the attempt reads back to tell its writer so, and the next to continue that session,
+    /// where it is known ([`missed_handover`]). Returns the state the stage reruns under (the next
     /// retry ordinal) while the taxonomy's infra limit allows another run; past it, marks
     /// [`STATUS_INFRA_HALT`] and returns the error that halts the step: [`handover_halt`] after
     /// a missed handover, [`infra_halt`] after any other outage.

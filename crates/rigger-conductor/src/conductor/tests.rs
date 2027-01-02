@@ -54595,7 +54595,7 @@ fn a_refused_account_is_charged_only_where_its_session_was_told_why_or_made_an_i
 /// file tells it nothing, and a refusal for anything else, or for an id that was never a correction, is no news.
 #[test]
 fn a_refusal_is_news_unless_what_the_session_was_started_with_told_it() {
-    use crate::conductor::answers::is_news;
+    use crate::conductor::answers::{is_news, on_record};
     use rigger_domain::run::accounts::{Corrected, Correction, Existed, Review, Says, Whose};
     use rigger_domain::run::part_accounts::{
         Account, Form, Refusal, Sight, Standing, StandingCorrection, Stands, Told, Unseen,
@@ -54649,10 +54649,7 @@ fn a_refusal_is_news_unless_what_the_session_was_started_with_told_it() {
     };
     let none = Standing::NotRecorded;
     let launched_on = |path: &str, exists: &Standing| {
-        let told: String = (exists.lines().iter())
-            .map(|line| format!("  {line}\n"))
-            .collect();
-        let known = fill(FILE_ON_RECORD, &[("path", path), ("told", &told)]);
+        let known = on_record(path, &exists.lines());
         format!("The task.{}", fill(FILES_KNOWN, &[("files", &known)]))
     };
     let unseen = |exists: &Standing| Unseen {
@@ -54775,17 +54772,17 @@ fn an_uncharged_rerun_is_told_the_refusal_in_an_earlier_session_and_by_another_d
 /// of, and is charged where it does not.
 #[test]
 fn a_writer_run_again_after_a_crash_is_told_what_the_session_before_that_was_refused_for() {
-    // (what each session that did not die names, the attempt and the uncharged reruns before it of each)
-    let cases: [(&[&str], &[(u32, u32)]); 2] = [
-        (&["", "2"], &[(0, 0), (0, 2)]),
-        (&["", "", "2"], &[(0, 0), (0, 2), (1, 0)]),
+    // Each session that did not die: what it names, its attempt and the uncharged reruns before it.
+    let cases: [&[(&str, (u32, u32))]; 2] = [
+        &[("", (0, 0)), ("2", (0, 2))],
+        &[("", (0, 0)), ("", (0, 2)), ("2", (1, 0))],
     ];
     let died = writer_at((0, 1));
-    for (names, ran_at) in cases {
-        let ids: Vec<String> = ran_at.iter().copied().map(writer_at).collect();
+    for sessions in cases {
+        let ids: Vec<String> = sessions.iter().map(|(_, at)| writer_at(*at)).collect();
         let mut driver = approving_panel_stub(&["lens"]);
         driver.fail_spawn_ids.insert(died.clone());
-        let says = names.iter().map(|named| account_naming(&[("b.rs", named)]));
+        let says = (sessions.iter()).map(|(named, _)| account_naming(&[("b.rs", named)]));
         driver.emits_by_spawn_id = ids.iter().cloned().zip(says).collect();
         let (repo, st) = (
             temp_git_project_with_commit(),
@@ -54796,9 +54793,9 @@ fn a_writer_run_again_after_a_crash_is_told_what_the_session_before_that_was_ref
         let acts = HashMap::from([(ids[0].clone(), vec![corrects("2", "b.rs", "")])]);
         let (ended, refusals) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &driver, acts);
 
-        let case = format!("{names:?}");
+        let case = format!("{sessions:?}");
         let unit = &ended.expect(&case).units["s"];
-        let (charged, _) = ran_at[ran_at.len() - 1];
+        let (_, (charged, _)) = sessions[sessions.len() - 1];
         let landed = (ledger::Status::Integrated, charged);
         assert_eq!((unit.status, unit.attempts), landed, "{case}");
         let mut ran = ids.clone();

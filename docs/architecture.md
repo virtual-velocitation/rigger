@@ -609,9 +609,9 @@ besides is never guessed. An id that was never a correction of that part is the 
 the guard's other refusals are, and so is a refusal all of which the session was started knowing, one it was run
 again for included. Any other is charged to no attempt: the writer is run again as after a hand-back that left a file
 with no answer, on the tree it left, told each such refusal of its attempt, which the marks of the reruns hold, so a
-driver started since tells them too. As the session that ended so is not known, that is a new one, or the one an
-earlier attempt ran as. These reruns count up to the failure taxonomy's infra limit as any other, and a speculation
-lane is not run again and loses.
+driver started since tells them too, and the next writer is told them where the one before it died. As the session
+that ended so is not known, the rerun is a new one, or goes on with the one an earlier attempt ran as. These reruns
+count up to the failure taxonomy's infra limit as any other, and a speculation lane is not run again and loses.
 
 An account recorded so was written over the correction, and one written over that account is too, which the guard
 records with it (`Existed::correction`), so no read has to go from the one to the other. As a correction is of one
