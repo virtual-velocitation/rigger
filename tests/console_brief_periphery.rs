@@ -611,14 +611,15 @@ fn the_brief_says_where_a_run_stands() {
     }
 }
 
-/// AN AGENT LAUNCHED AGAIN IS COUNTED IN THE CLONE'S CURRENT RUN ALONE (spec 324): given a run whose
+/// AN AGENT LAUNCHED AGAIN IS AT WORK IN THE CLONE'S CURRENT RUN ALONE (spec 324): given a run whose
 /// agent was stopped for silence, when a later driver launched that agent again, then the brief of the
-/// run counts it at work while that launch is open, where the run is the current one of the clone the
-/// dash is started in; before the launch, once it closes and once the run stops on a defect of its spec
-/// it counts none. A run that is another clone's latest, or an earlier one of this clone, is given no
-/// launch of the run that is current here, though that one launched an agent of the same id.
+/// run counts it at work and holds it in what comes next while that launch is open, where the run is the
+/// current one of the clone the dash is started in; before the launch, once it closes and once the run
+/// stops on a defect of its spec it does neither. A run that is another clone's latest, or an earlier one
+/// of this clone, is given no launch of the run that is current here, though that one launched an agent of
+/// the same id.
 #[test]
-fn the_brief_counts_an_agent_launched_again_in_the_clones_current_run_alone() {
+fn the_brief_holds_an_agent_launched_again_in_the_clones_current_run_alone() {
     let agent = "a/implementer#0";
     let silent = |rest: Records| {
         let began = vec![(40, began("a"))];
@@ -628,32 +629,62 @@ fn the_brief_counts_an_agent_launched_again_in_the_clones_current_run_alone() {
     let another = || start("run-other", THEIRS, "specs/10-more.md", "");
     let later = || start("run-later", OURS, "specs/10-more.md", "");
     let defect = ev(TYPE_SPEC_DEFECT, r#"{"reason":"no stage covers it"}"#);
+    let others = || json!([ready("b"), waits("c", &["a", "b"]), close(0)]);
+    let nobody = || (0, next(others(), Some(0)));
+    let works = || {
+        let mut entries = vec![at_work("a", 1)];
+        entries.extend(others().as_array().unwrap().iter().cloned());
+        (1, next(json!(entries), Some(0)))
+    };
+    let stopped = (0, only(json!([{"state": "spec-defect"}])));
     // (the case, the log, the current run of the dash's clone, how many of the launch records it holds,
-    // how many agents are at work)
+    // how many agents are at work and what is next)
     let rows = [
         (
             "before it is launched again",
             silent(vec![]),
             our_start(),
             2,
-            0,
+            nobody(),
         ),
-        ("while it works", silent(vec![]), our_start(), 3, 1),
-        ("once that launch closed", silent(vec![]), our_start(), 4, 0),
+        ("while it works", silent(vec![]), our_start(), 3, works()),
+        (
+            "once that launch closed",
+            silent(vec![]),
+            our_start(),
+            4,
+            nobody(),
+        ),
         (
             "stopped on a defect of its spec since",
             silent(vec![(92, defect)]),
             our_start(),
             3,
-            0,
+            stopped,
         ),
-        ("another clone's latest", silent(vec![]), another(), 3, 0),
-        ("an earlier run", replaced(silent(vec![])), later(), 3, 0),
+        (
+            "another clone's latest",
+            silent(vec![]),
+            another(),
+            3,
+            nobody(),
+        ),
+        (
+            "an earlier run",
+            replaced(silent(vec![])),
+            later(),
+            3,
+            (0, only(json!([]))),
+        ),
     ];
-    for (case, records, current, held, at_work) in rows {
+    for (case, records, current, held, (at_work, next)) in rows {
         let current = (current, launches[..held].to_vec());
         let brief = brief_beside(records, "", Archive::Read, current);
-        assert_eq!(brief["at_work"], json!(at_work), "{case}");
+        assert_eq!(
+            (&brief["at_work"], &brief["next"]),
+            (&json!(at_work), &next),
+            "{case}"
+        );
     }
 }
 

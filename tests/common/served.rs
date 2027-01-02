@@ -861,8 +861,14 @@ pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
 
 /// The next record the dash sends on `stream`, as its frame carries it, whatever it says between.
 pub fn next_record(stream: &mut impl BufRead) -> Frame {
+    next_frame(stream, "event")
+}
+
+/// The next frame named `event` the dash sends on `stream`, whatever it says between.
+pub fn next_frame(stream: &mut impl BufRead, event: &str) -> Frame {
     let mut frames = std::iter::from_fn(|| read_frame(stream));
-    (frames.find(|frame| frame.event == "event")).expect("the dash streams the record")
+    let found = frames.find(|frame| frame.event == event);
+    found.unwrap_or_else(|| panic!("the dash streams a frame named {event}"))
 }
 
 /// Open a `GET /api/console/stream?since=<since>` connection and hand back a buffered reader

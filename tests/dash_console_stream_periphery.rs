@@ -53,8 +53,8 @@ use common::cli::{
     this_host, write_store_conn,
 };
 use common::fixtures::{
-    a_shared_log, ev, put_on_a_server, records_the_server_read, run_started, stamped, wait_until,
-    with_kurrentdb,
+    a_shared_log, dated, ev, put_on_a_server, records_the_server_read, run_started, stamped,
+    wait_until, with_kurrentdb,
 };
 use common::served::{
     http_answer, open_stream, open_stream_with_progress_since, open_stream_with_query,
@@ -448,25 +448,82 @@ fn a_new_progress_line_arrives_as_a_progress_frame() {
     );
 }
 
-/// The progress stream's other records - a retry, a launch, a stop failure, a supervisor beat -
-/// send no `progress` frame: the first frame past them is the one progress line behind them,
-/// never a blank row per record.
+/// WHAT THE PAGE IS SENT OF A LAUNCH RECORD (spec 324): given the records a host writes of an agent's
+/// launches, among the lines that agent reported, when a page reads the snapshot and when one follows the
+/// stream, then each is sent in its place its spawn, its number, whether it closes that launch, where it
+/// stands and when it was made, and nothing else of it: no folder, no session, no model and no reason it
+/// ended. One that cannot be read is not sent, and a stream that names a cursor sends those past it.
 #[test]
 #[serial(dash_console_stream_periphery)]
-fn a_record_of_another_type_on_the_progress_stream_sends_no_progress_frame() {
+fn a_launch_record_reaches_the_page_as_what_says_whether_it_is_open() {
+    use rigger::progress::{RunStamped, SpawnLaunched, ENDED_STOPPED, TYPE_SPAWN_LAUNCHED};
+    const AGENT: &str = "u1/implementer#0";
+    let opened = SpawnLaunched {
+        spawn: AGENT.to_string(),
+        launch: 1,
+        session_id: "s-secret".to_string(),
+        resumed_from: Some("s-earlier".to_string()),
+        started: 1,
+        dir: "/home/mia/work/tree".to_string(),
+        model: "opus".to_string(),
+        ..SpawnLaunched::default()
+    };
+    let closed = SpawnLaunched::closed(AGENT, 1, "s-secret", ENDED_STOPPED, "api");
+    let line = r#"{"id":"u1/implementer#0","activity":"reading spec"}"#;
+    let store = FakeStore::default();
+    for (at, event) in [
+        (70, opened.to_stamped_event("r1").unwrap()),
+        (71, ev("AgentProgress", line)),
+        (72, ev(TYPE_SPAWN_LAUNCHED, "{")),
+        (73, closed.to_stamped_event("r1").unwrap()),
+    ] {
+        append_at_next_position(&store.progress, dated(event, at));
+    }
+    let wire = |position: u64, closes: bool, at: u64| {
+        json!({"spawn": AGENT, "launch": 1, "closes": closes, "position": position,
+            "recorded_at": at})
+    };
+    let (opening, closing) = (wire(1, false, 70), wire(4, true, 73));
+
+    let addr = serve_test_dash(store);
+    let (_, _, snapshot) = get_json(addr, "/api/console/snapshot");
+    assert_eq!(snapshot["launches"], json!([opening, closing]));
+    let reported = &snapshot["progress"][0];
+    // (the cursor the stream is opened with, the frames it sends)
+    let rows = [
+        (
+            0,
+            vec![
+                ("launch", &opening),
+                ("progress", reported),
+                ("launch", &closing),
+            ],
+        ),
+        (1, vec![("progress", reported), ("launch", &closing)]),
+    ];
+    for (since, want) in rows {
+        let mut stream = open_stream_with_progress_since(addr, 0, since);
+        for (kind, said) in want {
+            let Frame { event, id, data } = read_frame(&mut stream).expect("a frame must arrive");
+            let data: Value = serde_json::from_str(&data).unwrap();
+            assert_eq!((&*event, id, &data), (kind, None, said), "since {since}");
+        }
+    }
+}
+
+/// The progress stream's other records - a retry, a stop failure, a supervisor beat - send no frame:
+/// the first frame past them is the one progress line behind them, never a blank row per record.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_record_of_another_type_on_the_progress_stream_sends_no_frame() {
     use rigger::progress::{
-        TYPE_AGENT_PROGRESS, TYPE_API_RETRY, TYPE_SPAWN_LAUNCHED, TYPE_STOP_FAILURE,
-        TYPE_SUPERVISOR_BEAT,
+        TYPE_AGENT_PROGRESS, TYPE_API_RETRY, TYPE_STOP_FAILURE, TYPE_SUPERVISOR_BEAT,
     };
     let store = FakeStore::default();
     for (type_, body) in [
         (
             TYPE_API_RETRY,
             r#"{"spawn":"u1/implementer#0","delay_ms":618,"category":"rate_limit"}"#,
-        ),
-        (
-            TYPE_SPAWN_LAUNCHED,
-            r#"{"spawn":"u1/implementer#0","launch":0,"session_id":"s0","started":1}"#,
         ),
         (
             TYPE_STOP_FAILURE,
@@ -491,7 +548,7 @@ fn a_record_of_another_type_on_the_progress_stream_sends_no_progress_frame() {
         (
             &serde_json::json!("u1/implementer#0"),
             &serde_json::json!("reading spec"),
-            &serde_json::json!(5)
+            &serde_json::json!(4)
         ),
         "the first progress frame is the progress line: {data:?}"
     );

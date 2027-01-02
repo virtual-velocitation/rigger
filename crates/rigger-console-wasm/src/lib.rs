@@ -1024,6 +1024,7 @@ mod dispatch_tests {
         for op in [
             "fold_reset",
             "fold_push",
+            "launch_push",
             "fold_at",
             "view",
             "graph_load",
@@ -1353,6 +1354,156 @@ mod dispatch_tests {
             None,
         );
         assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
+    }
+
+    /// The agent every launch here is of, and what it works on.
+    const AGENT: &str = "u/implementer#0";
+
+    /// A record of the run as the page is given it, made in the second `at`.
+    fn sent(position: u64, at: u64, type_: &str, data: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"type": type_, "data": data, "position": position, "recorded_at": at})
+    }
+
+    /// The run `run` from `position` on, each record in the second given: [`AGENT`] asked for, then
+    /// stopped for silence.
+    fn stopped(
+        run: &str,
+        position: u64,
+        [start, asked, fault]: [u64; 3],
+    ) -> Vec<serde_json::Value> {
+        use rigger_domain::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
+        let request = SpawnRequest {
+            id: AGENT.to_string(),
+            unit: "u".to_string(),
+            ..SpawnRequest::default()
+        };
+        let silent = SpawnResult::liveness_fault(AGENT, "silent", "infra");
+        let [request, silent] = [request.to_event(), silent.to_event()]
+            .map(|made| made.unwrap().decode::<serde_json::Value>().unwrap());
+        vec![
+            sent(
+                position,
+                start,
+                "RunStarted",
+                serde_json::json!({"run": run}),
+            ),
+            sent(
+                position + 1,
+                start,
+                "UnitStarted",
+                serde_json::json!({"id": "u"}),
+            ),
+            sent(position + 2, asked, "SpawnRequested", request),
+            sent(position + 3, fault, "SpawnResult", silent),
+        ]
+    }
+
+    /// The launch record at `position` among those of [`AGENT`] as the page is given it, made in the
+    /// second `at`: of its launch `launch`, which it opens or `closes`.
+    fn launch(position: u64, at: u64, launch: u32, closes: bool) -> serde_json::Value {
+        serde_json::json!({"spawn": AGENT, "launch": launch, "closes": closes, "position": position,
+            "recorded_at": at})
+    }
+
+    /// Whether what is next at `position` holds an agent at work.
+    fn is_at_work(s: &mut ConsoleSession, position: u64) -> bool {
+        let answer = view_at(s, "next", position);
+        let entries = answer["entries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("what is next is answered: {answer}"));
+        entries.iter().any(|entry| entry["kind"] == "at-work")
+    }
+
+    /// AN AGENT LAUNCHED AGAIN IS NEXT WHERE ITS LAUNCH COUNTS (spec 324): given a run whose agent was
+    /// stopped for silence, when a launch opens it again, then what is next holds it at the newest record
+    /// of the run, whenever that launch was recorded, and at an earlier one that was recorded no earlier
+    /// than the launch, to the second; once the launch closes the newest holds nobody, and a record that
+    /// comes after makes that position an earlier one, which holds who was at work by then. A launch record
+    /// sent again is not new and changes nothing.
+    #[test]
+    fn what_is_next_counts_a_launch_recorded_by_the_position_it_is_asked_at() {
+        let mut s = ConsoleSession::new();
+        let began = |position, at, unit: &str| {
+            sent(position, at, "UnitStarted", serde_json::json!({"id": unit}))
+        };
+        let mut events = stopped("r1", 1, [10, 50, 70]);
+        events.extend([began(5, 89, "v"), began(6, 90, "w"), began(7, 100, "x")]);
+        let launches = [
+            launch(1, 51, 0, false),
+            launch(2, 71, 0, true),
+            launch(4, 90, 1, false),
+        ];
+        let given = serde_json::json!({"events": events, "launches": launches}).to_string();
+        call(&mut s, "fold_reset", &given);
+
+        // (the launch record that comes and whether it is new, who is at work at each position after it)
+        type Row = (Option<(serde_json::Value, bool)>, &'static [(u64, bool)]);
+        let rows: [Row; 6] = [
+            (
+                None,
+                &[
+                    (3, true),
+                    (4, false),
+                    (5, false),
+                    (6, true),
+                    (7, true),
+                    (99, true),
+                ],
+            ),
+            (
+                Some((launch(4, 90, 1, false), false)),
+                &[(5, false), (6, true), (7, true)],
+            ),
+            (
+                Some((launch(6, 101, 1, true), true)),
+                &[(5, false), (6, true), (7, false), (99, false)],
+            ),
+            // The opening sent again after its close opens nothing.
+            (Some((launch(4, 90, 1, false), false)), &[(7, false)]),
+            (
+                Some((launch(7, 102, 2, false), true)),
+                &[(6, true), (7, true)],
+            ),
+            (
+                Some((launch(8, 103, 2, true), true)),
+                &[(5, false), (6, true), (7, false)],
+            ),
+        ];
+        for (at, (comes, at_work)) in rows.into_iter().enumerate() {
+            if let Some((sent, is_new)) = comes {
+                let answer = call(&mut s, "launch_push", &sent.to_string());
+                assert_eq!(answer, serde_json::json!({ "is_new": is_new }), "row {at}");
+            }
+            for (position, want) in at_work {
+                assert_eq!(is_at_work(&mut s, *position), *want, "row {at}, {position}");
+            }
+        }
+        call(&mut s, "fold_push", &began(8, 110, "y").to_string());
+        for (position, want) in [(5, false), (6, true), (7, true), (8, false)] {
+            assert_eq!(
+                is_at_work(&mut s, position),
+                want,
+                "a later record, {position}"
+            );
+        }
+    }
+
+    /// THE LAUNCHES ARE THE CURRENT RUN'S: an agent's id is the same in every run, so a launch of the run
+    /// before is none of the run that starts while the page is open, and one of the run stays its own where
+    /// that run is started again.
+    #[test]
+    fn the_launches_held_are_those_of_the_run_that_is_current() {
+        for (run, want) in [("r1", true), ("r2", false)] {
+            let mut s = ConsoleSession::new();
+            let given = serde_json::json!({"events": stopped("r1", 1, [10, 50, 70]),
+                "launches": [launch(1, 90, 1, false)]});
+            call(&mut s, "fold_reset", &given.to_string());
+            assert!(is_at_work(&mut s, 4), "premise: it is at work");
+            for event in stopped(run, 5, [80, 81, 82]) {
+                call(&mut s, "fold_push", &event.to_string());
+            }
+            assert_eq!(is_at_work(&mut s, 8), want, "{run} started");
+        }
     }
 
     /// WHAT NEEDS A PERSON NOW comes with each new record though the slider is stepped back (spec
