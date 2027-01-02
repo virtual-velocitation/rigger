@@ -1,5 +1,7 @@
 //! Periphery for the peers side-car: what each read of a run's decisions, lessons and findings answers
-//! over a real store.
+//! over a real store; and, over the built binary, where a correction of the owner's of what a part of the
+//! project is for (spec 249) reaches later agents as a ruling does: both lists of the peers and the launches
+//! of a run.
 
 use crate::common;
 
@@ -14,6 +16,13 @@ use rigger::run;
 use rigger::sidecar::*;
 use rigger::spawn::META_SPAWN;
 use rigger::{labels, questions};
+use rigger_domain::prompt_surface::{fill, PART_REPLACED_BY, PART_STANDS, PART_SYSTEM};
+use serde_json::json;
+
+use crate::part_accounts_periphery::{
+    correction, data, fits, group_of, holds, id_of, is_in, owner_says, part_called, part_is_for,
+    project_of_parts, rates_and_mail, said, Run,
+};
 
 /// THE LIVE RUNS ARE READ ONLY WHERE A RECORD MAY BE OF ONE (spec 215): given a read whose records
 /// from before its run are all of its own clone, or from before the stamps, or that holds no run, the
@@ -1354,4 +1363,303 @@ fn each_kind_of_peer_record_is_scoped_to_the_blast_radius() {
         let on_a = ("a".to_string(), "on a.rs".to_string());
         assert_eq!(scoped, [on_a], "{type_}");
     }
+}
+
+const MAIL: &str = "src/mail.rs";
+const RATES: &str = "src/rates.rs";
+
+/// GIVEN a file, a group of two files and the system, each corrected by the owner, WHEN the peers are listed or an
+/// agent is launched that is given the decisions governing its files, THEN each has his words as a ruling of his, by
+/// the files of its part, until they no longer stand.
+#[test]
+fn a_correction_is_listed_as_a_ruling_until_it_is_replaced() {
+    the_lists_hold_it_until_it_no_longer_stands();
+    a_launch_is_given_it_while_it_exists_for_its_run();
+}
+
+fn the_lists_hold_it_until_it_no_longer_stands() {
+    let dir = project_of_parts();
+    let root = dir.path();
+    // What `rigger peers` and `rigger_peers` list for `files`, line by line.
+    let listed = |files: &[&str]| -> Vec<String> {
+        let (printed, told) = common::mcp::peer_surfaces(root, files);
+        let lines: Vec<String> = printed.lines().map(str::to_string).collect();
+        assert_eq!(told, json!({"records": lines}), "{files:?}");
+        lines
+    };
+    let line = |record: &Event, label: Label| {
+        rigger::mcpserver::peer_line(&RankedPeer {
+            noun: PeerDecision::NOUN,
+            id: id_of(record),
+            by: String::new(),
+            summary: data(record)["summary"].as_str().unwrap().to_string(),
+            label,
+        })
+    };
+    let live = |record: &Event| line(record, Label::Live);
+    let ended = |record: &Event, by: &str| line(record, Label::Historical(by.to_string()));
+
+    let mail = owner_says(root, MAIL, "It sends letters.");
+    let group = owner_says(root, &group_of(root, RATES), "It sets prices.");
+    let system = owner_says(root, ".", "It is for farmers.");
+    for (record, words) in [
+        (&mail, "It sends letters."),
+        (&group, "It sets prices."),
+        (&system, "It is for farmers."),
+    ] {
+        assert!(live(record).ends_with(words), "{}", live(record));
+    }
+    // (the files asked for, the corrections listed for them)
+    let rows: [(&[&str], Vec<&Event>); 5] = [
+        (&[MAIL], vec![&mail]),
+        (&[RATES], vec![&group]),
+        (&["src/table.rs"], vec![&group]),
+        (&["docs/rates.md"], vec![]),
+        (&[], vec![&system, &group, &mail]),
+    ];
+    let reads = |as_what: &dyn Fn(&Event) -> String, when: &str| {
+        for (files, records) in &rows {
+            let expected: Vec<String> = records.iter().map(|record| as_what(record)).collect();
+            assert_eq!(listed(files), expected, "{when}: {files:?}");
+        }
+    };
+    reads(&live, "corrected");
+
+    let run = Run::of(root, "r");
+    let writer = "u/implementer#0";
+    let over = |mut entry: serde_json::Value, of: &Event| {
+        entry["correction"] = json!(id_of(of));
+        entry
+    };
+    let files = json!([over(json!({"path": MAIL, "account": "It posts."}), &mail)]);
+    let mut account = Run::answering(writer, files);
+    account["account"]["parts"] = json!([
+        over(part_is_for("group", RATES, "It bills."), &group),
+        over(
+            json!({"of": "system", "account": "It is for millers."}),
+            &system
+        ),
+    ]);
+    let wrote = run.records_by_its_tool(root, writer, account);
+    run.hands_back(writer);
+    run.is_approved(writer);
+    run.lands("u");
+    reads(&live, "an account over each is pending");
+
+    run.reaches_main();
+    let by = said(PART_REPLACED_BY, &wrote, "");
+    assert!(
+        by.contains("u/implementer#0") && by.contains("run r "),
+        "{by}"
+    );
+    reads(
+        &|record| ended(record, by.trim()),
+        "that is on the main line",
+    );
+
+    let again = owner_says(root, MAIL, "It sends parcels.");
+    let was = ended(&mail, by.trim());
+    assert_eq!(listed(&[MAIL]), [live(&again), was.clone()]);
+    let superseded =
+        |record: &Event, by: &Event| ended(record, &format!("superseded by {}", id_of(by)));
+    let last = owner_says(root, MAIL, "It sends both.");
+    let was_again = superseded(&again, &last);
+    assert_eq!(
+        listed(&[MAIL]),
+        [live(&last), was_again.clone(), was.clone()]
+    );
+    let accepted = owner_says(root, MAIL, "--accept");
+    let was_last = superseded(&last, &accepted);
+    assert_eq!(listed(&[MAIL]), [was_last, was_again, was]);
+}
+
+/// What the planner of a run started in another clone of `root` is told, whose stage is `named`: of a run of no
+/// spec it starts from the files that hold that name.
+fn a_planner_is_told(root: &std::path::Path, named: &str) -> String {
+    use common::fixtures::{commit_definitions, recorded_task};
+    let beside = common::cli::clone_beside(root);
+    let clone = beside.path().join("ran");
+    let workflow = format!(
+        "defaults:\n  grounder: symbols\nstages:\n  {named}:\n    agent: planner\n    \
+         produces: dag\n"
+    );
+    std::fs::write(clone.join(".rigger/workflow.yml"), workflow).unwrap();
+    commit_definitions(&clone);
+    // Its run starts from what its own `main` holds, this workflow, and not from what `root` has.
+    common::fixtures::git_ok_with_identity(&clone, &["remote", "remove", "origin"]);
+    let arms = "  *\"Plan it.\"*)\n    printf '%s\\n' \"$first\" > \"$here/planner\"\n    ;;\n";
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = common::cli::run_on_arms(&clone, &["run"], scratch.path(), arms);
+    assert!(ok, "{named}: {out}\n{err}");
+    recorded_task(&fake.path().join("bin").join("planner"))
+}
+
+fn a_launch_is_given_it_while_it_exists_for_its_run() {
+    use common::cli::{emit_answers, emit_answers_and_parts, run_on_arms};
+    use common::fixtures::{git_ok_with_identity, recorded_task};
+    let workflow = r#"defaults:
+  grounder: symbols
+gates:
+  ok: { run: "true", kind: core }
+stages:
+  one:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    coverage: "`src/mail.rs` and `src/rates.rs` change"
+    review: { lenses: [lens], adjudicator: judge }
+  two:
+    needs: [one]
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+    coverage: "`src/mail.rs` and `src/rates.rs` change"
+    review: { lenses: [lens], adjudicator: judge }
+"#;
+    let agents = [
+        ("planner", "Plan it."),
+        ("worker", "Do the unit."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
+    ];
+    let project = common::cli::project_of_agents(&agents, workflow);
+    let root = project.path();
+    git_ok_with_identity(root, &["branch", "-M", "main"]);
+    common::cli::init_event_log(root);
+    holds(root, &rates_and_mail(), &[]);
+
+    // A function of each file, and what no file holds.
+    const OF_MAIL: &str = "stamp";
+    const OF_TABLE: &str = "cell";
+    const OF_NONE: &str = "unheld";
+    let before = a_planner_is_told(root, OF_MAIL);
+
+    let mail = owner_says(root, MAIL, "It sends letters.");
+    let (group, _) = is_in(root, RATES);
+    let group = group.unwrap();
+    let prices = owner_says(root, &group[0], "It sets prices.");
+    let system = owner_says(root, ".", "It is for farmers.");
+    // What an agent is given of the part called `part` that `record` corrects to `words`.
+    let given = |part: &str, words: &str, record: &Event, more: &[String]| {
+        let told = correction(PART_STANDS, words, record, more);
+        let told: String = told.iter().map(|line| format!("  {line}\n")).collect();
+        let slots = [("path", part), ("told", &*told)];
+        fill(rigger_conductor::prompt_surface::FILE_ON_RECORD, &slots)
+    };
+    let of_mail = given(MAIL, "It sends letters.", &mail, &[]);
+    let of_system = given(PART_SYSTEM, "It is for farmers.", &system, &[]);
+    let called = part_called("group", &group);
+    let of_group = given(&called, "It sets prices.", &prices, &[fits([10, 10, 0])]);
+    let all = ["It sends letters.", "It sets prices.", "It is for farmers."];
+    // (what the planner starts from, what it is given, which of the owner's words)
+    let rows = [
+        (
+            OF_MAIL,
+            [&*of_mail, &of_system].concat(),
+            vec![all[0], all[2]],
+        ),
+        (
+            OF_TABLE,
+            [&*of_system, &of_group].concat(),
+            vec![all[2], all[1]],
+        ),
+        (OF_NONE, of_system.clone(), vec![all[2]]),
+    ];
+    for (named, given, words) in rows {
+        let told = a_planner_is_told(root, named);
+        assert!(told.contains(&given), "{named}: {given}\nin\n{told}");
+        assert_eq!(
+            common::repo::words_in(&told, &all),
+            words,
+            "{named}: {told}"
+        );
+    }
+
+    let over = |mut entry: serde_json::Value, of: &Event| {
+        entry["correction"] = json!(id_of(of));
+        json!([entry])
+    };
+    let files = over(json!({"path": MAIL, "account": "It posts."}), &mail);
+    let parts = over(
+        json!({"of": "system", "account": "It is for millers."}),
+        &system,
+    );
+    let in_a_run = [
+        rigger::driver::SPAWN_ENV,
+        rigger::gate::STORE_FENCE_ENV,
+        rigger::gate_channel::GATE_SOCKET_ENV,
+        rigger::run::stamp::CLONE_ENV,
+    ];
+    // The lens of the second piece lists the peers, and then the owner corrects again, at his own terminal.
+    let arms = format!(
+        r#"  *"Do the unit."*)
+    own_account=1
+    case "$RIGGER_SPAWN" in
+    one/*) echo "// more" >> src/mail.rs; {one} ;;
+    *) echo "its own" > later.txt; {two} ;;
+    esac
+    ;;
+  *"Review it."*)
+    printf '%s\n' "$first" > "$here/lens-${{RIGGER_SPAWN%%/*}}"
+    case "$RIGGER_SPAWN" in
+    two/*) (
+        cd '{root}'
+        unset {in_a_run}
+        "$RIGGER_TEST_BIN" peers {MAIL} > "$here/peers"
+        "$RIGGER_TEST_BIN" correct {MAIL} "It sends parcels." >&2
+    ) ;;
+    esac
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    printf '%s\n' "$first" > "$here/judge-${{RIGGER_SPAWN%%/*}}"
+    echo '{{"verdict":"approve"}}'
+    ;;
+"#,
+        one = emit_answers_and_parts("one", &files, &parts),
+        two = emit_answers(
+            "two",
+            &json!([{"path": "later.txt", "account": "Its own."}])
+        ),
+        root = root.display(),
+        in_a_run = in_a_run.join(" "),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    assert!(ok, "both pieces land: {out}\n{err}");
+    let bin = fake.path().join("bin");
+    let task = |launch: &str| recorded_task(&bin.join(launch));
+
+    let whole = [&*of_mail, &of_system, &of_group].concat();
+    for reviewer in ["lens-one", "judge-one"] {
+        let told = task(reviewer);
+        assert!(told.contains(&whole), "{reviewer}: {whole}\nin\n{told}");
+    }
+    let told = task("lens-two");
+    assert!(told.contains(&of_group), "{of_group}\nin\n{told}");
+    assert_eq!(common::repo::words_in(&told, &all), [all[1]], "{told}");
+    let summary = data(&mail)["summary"].as_str().unwrap().to_string();
+    let live = format!("decision {} | LIVE | {summary}\n", id_of(&mail));
+    assert_eq!(common::fixtures::read_text(&bin.join("peers")), live);
+
+    let parcels = (common::cli::read_run_events(root).into_iter())
+        .filter(|event| event.type_ == contextgraph::TYPE_DECISION_MADE)
+        .find(|event| data(event)["supersedes"] == json!(id_of(&mail)))
+        .unwrap();
+    let of_parcels = given(MAIL, "It sends parcels.", &parcels, &[]);
+    let told = task("judge-two");
+    let now = [&*of_parcels, &of_group].concat();
+    assert!(told.contains(&now), "{now}\nin\n{told}");
+
+    let told = a_planner_is_told(root, OF_MAIL);
+    let of_another_run = [&*of_parcels, &of_system].concat();
+    assert!(
+        told.contains(&of_another_run),
+        "{of_another_run}\nin\n{told}"
+    );
+
+    for part in [MAIL, &group[0], "."] {
+        owner_says(root, part, "--accept");
+    }
+    assert_eq!(a_planner_is_told(root, OF_MAIL), before, "none stands");
 }

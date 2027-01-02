@@ -76,7 +76,7 @@ const UNTOLD: &str = "could not be told";
 
 /// A run of a clone, whose records the test appends as its driver makes them, and whose writers record
 /// their accounts through `rigger emit`.
-struct Run<'p> {
+pub(crate) struct Run<'p> {
     root: &'p Path,
     id: &'p str,
     clone: &'p str,
@@ -118,7 +118,7 @@ impl<'p> Run<'p> {
     }
 
     /// The run `id` of a clone of its own, on `main`, whose pieces a lens and a judge review.
-    fn of(root: &'p Path, id: &'p str) -> Self {
+    pub(crate) fn of(root: &'p Path, id: &'p str) -> Self {
         Run::on(root, [id, id], "main", judged())
     }
 
@@ -170,7 +170,7 @@ impl<'p> Run<'p> {
 
     /// The writer `spawn` records `account` by the `rigger_emit` of its session's own server, in the tree at
     /// `tree`, and the record that is.
-    fn records_by_its_tool(&self, tree: &Path, spawn: &str, account: Value) -> Event {
+    pub(crate) fn records_by_its_tool(&self, tree: &Path, spawn: &str, account: Value) -> Event {
         let (envs, scratch) = (handed(self.whose(), spawn), tempfile::tempdir().unwrap());
         let session = rigger_command(tree, &["mcp", "--spawn", spawn], &envs, scratch.path());
         let mut session = McpSession::from_command(session);
@@ -181,7 +181,7 @@ impl<'p> Run<'p> {
     }
 
     /// The account of the piece `spawn` writes, with `files`.
-    fn answering(spawn: &str, files: Value) -> Value {
+    pub(crate) fn answering(spawn: &str, files: Value) -> Value {
         let mut account = piece_account(unit_of(spawn).unwrap(), "It works now.", "");
         account["account"]["files"] = files;
         account
@@ -204,7 +204,7 @@ impl<'p> Run<'p> {
     }
 
     /// The hand-back of the writer `spawn` is taken.
-    fn hands_back(&self, spawn: &str) {
+    pub(crate) fn hands_back(&self, spawn: &str) {
         let (unit, attempt) = (unit_of(spawn).unwrap(), attempt_of(spawn));
         self.records([
             ev_value(TYPE_UNIT_STARTED, json!({"id": unit})),
@@ -227,7 +227,7 @@ impl<'p> Run<'p> {
     }
 
     /// The judge approves what `spawn` handed back.
-    fn is_approved(&self, spawn: &str) {
+    pub(crate) fn is_approved(&self, spawn: &str) {
         self.is_judged(spawn);
         self.records([status(
             unit_of(spawn).unwrap(),
@@ -256,7 +256,7 @@ impl<'p> Run<'p> {
     }
 
     /// The piece `unit` lands on the run's branch, which is then at the commit answered.
-    fn lands(&self, unit: &str) -> String {
+    pub(crate) fn lands(&self, unit: &str) -> String {
         let at = |rev: &str| git_answer(self.root, &["rev-parse", "--verify", "-q", rev]);
         let before = at(&self.item()).or_else(|| at("main")).unwrap();
         let commit = work_on(self.root, &self.item(), &format!("{}-{unit}", self.id));
@@ -345,7 +345,7 @@ impl<'p> Run<'p> {
     }
 
     /// The main line takes all this run landed by one squash, and is then at the commit answered.
-    fn reaches_main(&self) -> String {
+    pub(crate) fn reaches_main(&self) -> String {
         squash(self.root, &self.item())
     }
 
@@ -467,7 +467,7 @@ fn read(root: &Path, path: &str) -> Vec<String> {
 }
 
 /// `text` of who told `words` in `record`.
-fn said(text: &str, record: &Event, words: &str) -> String {
+pub(crate) fn said(text: &str, record: &Event, words: &str) -> String {
     let at = utc(record.recorded_at);
     let of = |key: &str| record.meta[key].as_str();
     let slots = [
@@ -1999,7 +1999,7 @@ fn a_file_two_pieces_of_its_run_renamed_has_the_account_the_first_of_them_wrote(
 
 /// What files hold each of whose functions calls every other of them all, which makes them one group: each
 /// file of `files` with the names of its functions.
-fn calling_each_other(files: &[(&str, &[&str])]) -> Vec<(String, String)> {
+pub(crate) fn calling_each_other(files: &[(&str, &[&str])]) -> Vec<(String, String)> {
     let all: Vec<&str> = files
         .iter()
         .flat_map(|(_, names)| *names)
@@ -2018,7 +2018,7 @@ fn calling_each_other(files: &[(&str, &[&str])]) -> Vec<(String, String)> {
 }
 
 /// `main` of `root` holds `files`, each with its text, and not `gone`, by one commit more.
-fn holds(root: &Path, files: &[(String, String)], gone: &[&str]) {
+pub(crate) fn holds(root: &Path, files: &[(String, String)], gone: &[&str]) {
     commits(root, "main", || {
         for file in gone {
             git_ok_with_identity(root, &["rm", "-q", file]);
@@ -2045,7 +2045,7 @@ fn members_of_rates() -> Vec<String> {
 
 /// That group and another, of `src/mail.rs`, and two documents that cite them: `docs/rates.md` both files of
 /// the first, `docs/mail.md` `src/rates.rs` and the other group's file.
-fn rates_and_mail() -> Vec<(String, String)> {
+pub(crate) fn rates_and_mail() -> Vec<(String, String)> {
     let rates = calling_each_other(&[("src/rates.rs", &OF_RATES), ("src/table.rs", &OF_TABLE)]);
     let mail = calling_each_other(&[("src/mail.rs", &["post", "letter", "stamp"])]);
     let doc = |file: &str, text: &str| (file.to_string(), text.to_string());
@@ -2064,7 +2064,7 @@ fn rates_and_mail() -> Vec<(String, String)> {
 }
 
 /// A project on `main` that holds [`rates_and_mail`].
-fn project_of_parts() -> tempfile::TempDir {
+pub(crate) fn project_of_parts() -> tempfile::TempDir {
     let (dir, _) = project_on_main();
     holds(dir.path(), &rates_and_mail(), &[]);
     dir
@@ -2072,7 +2072,7 @@ fn project_of_parts() -> tempfile::TempDir {
 
 /// What `show` of the file `path` of `root` says it is in, its group and its concepts, each as its id and its
 /// name, the same to a person as to an agent.
-fn is_in(root: &Path, path: &str) -> (Option<[String; 2]>, Vec<[String; 2]>) {
+pub(crate) fn is_in(root: &Path, path: &str) -> (Option<[String; 2]>, Vec<[String; 2]>) {
     let mut session = McpSession::start(root);
     let answer = session.graph_tool(json!({"show": path}));
     session.finish_cleanly();
@@ -2092,7 +2092,7 @@ fn is_in(root: &Path, path: &str) -> (Option<[String; 2]>, Vec<[String; 2]>) {
 }
 
 /// The id of the group of the file `path` of `root`.
-fn group_of(root: &Path, path: &str) -> String {
+pub(crate) fn group_of(root: &Path, path: &str) -> String {
     let [id, _] = is_in(root, path).0.expect(path);
     id
 }
@@ -2107,7 +2107,7 @@ fn concept_of(root: &Path, document: &str) -> String {
 }
 
 /// An account of `words` of the part `of` with `member` in it.
-fn part_is_for(of: &str, member: &str, words: &str) -> Value {
+pub(crate) fn part_is_for(of: &str, member: &str, words: &str) -> Value {
     json!({"of": of, "member": member, "account": words})
 }
 
@@ -2129,7 +2129,7 @@ fn of_part(
 
 /// That an account was written for so many members, how many of them are still in its part, and how many
 /// others are.
-fn fits(each: [usize; 3]) -> String {
+pub(crate) fn fits(each: [usize; 3]) -> String {
     let [written, here, others] = each.map(|many| many.to_string());
     let slots = [("written", &*written), ("here", &here), ("others", &others)];
     fill(PART_MEMBERS, &slots)
@@ -2715,7 +2715,7 @@ fn an_account_of_a_part_says_how_many_of_its_files_changed_since_it_landed() {
 }
 
 /// How the group or the concept `of` is called to a reader, by its id and its name.
-fn part_called(of: &str, [id, name]: &[String; 2]) -> String {
+pub(crate) fn part_called(of: &str, [id, name]: &[String; 2]) -> String {
     fill(PART_NAMED, &[("of", of), ("id", id), ("name", name)])
 }
 
@@ -3412,7 +3412,7 @@ stages:
 /// The owner says at a terminal in `root`, by `rigger correct`, that `part` is for `words`, or accepts the
 /// account beside what he said where that is `--accept`; and is printed what `show` then says of it. The one
 /// record that is.
-fn owner_says(root: &Path, part: &str, words: &str) -> Event {
+pub(crate) fn owner_says(root: &Path, part: &str, words: &str) -> Event {
     let before = read_run_events(root).len();
     let printed = run_rigger_ok(root, &["correct", part, words]);
     let shown = run_rigger_ok(root, &["graph", "--show", part]);
@@ -3423,12 +3423,12 @@ fn owner_says(root: &Path, part: &str, words: &str) -> Event {
 }
 
 /// What the decision `record` holds.
-fn data(record: &Event) -> Value {
+pub(crate) fn data(record: &Event) -> Value {
     record.decode().unwrap()
 }
 
 /// The id of the decision `record`.
-fn id_of(record: &Event) -> String {
+pub(crate) fn id_of(record: &Event) -> String {
     data(record)["id"].as_str().unwrap().to_string()
 }
 
@@ -3439,7 +3439,12 @@ fn decided(text: &str, record: &Event) -> String {
 }
 
 /// How the owner's correction of `words` reads that `record` holds: called `called`, with `more` said of it.
-fn correction(called: &str, words: &str, record: &Event, more: &[String]) -> Vec<String> {
+pub(crate) fn correction(
+    called: &str,
+    words: &str,
+    record: &Event,
+    more: &[String],
+) -> Vec<String> {
     let head = fill(PART_WHOLE, &[("account", called), ("words", words)]);
     let written = decided(PART_BY_THE_OWNER, record);
     [&[head, written, PART_REVIEW_OWNER.to_string()], more].concat()
