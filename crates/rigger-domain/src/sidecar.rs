@@ -17,7 +17,7 @@ use crate::prompt_surface::{fill, PEERS_RUN_SHARED, PEERS_RUN_UNREAD};
 use crate::run::{
     self,
     accounts::correction_of,
-    live::run_of_each,
+    live::{run_of_each, runs_named},
     part_accounts::{self, Ending, MainLine},
     stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
@@ -427,16 +427,6 @@ fn about_labels(e: &Event, refs: &[String]) -> Vec<labels::Label> {
     files.chain(specs).chain(run).collect()
 }
 
-/// The ids among `runs` that `asked` names: the one it is, else each that starts with it.
-fn runs_named<'r>(runs: &'r BTreeSet<String>, asked: &str) -> Vec<&'r str> {
-    match runs.get(asked) {
-        Some(run) => vec![run],
-        None => (runs.iter().map(String::as_str))
-            .filter(|run| run.starts_with(asked))
-            .collect(),
-    }
-}
-
 /// One peer record of any kind, as [`Sidecar::ranked`] and [`Sidecar::memory`] hand it back: what a
 /// reader needs to name it on one line and read the whole of it by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -695,13 +685,13 @@ impl Sidecar {
     /// The label of the one run `asked` names, as [`Self::resolved`] looks for it.
     fn run_asked(&self, asked: &str) -> Result<labels::Label, String> {
         let of_messages: BTreeSet<String>;
-        let mut named = runs_named(&self.evidence.runs, asked);
+        let mut named = runs_named(self.evidence.runs.iter().map(String::as_str), asked);
         if named.is_empty() {
             let messages = self.seen.iter().filter_map(messages::message);
             let about = messages.flat_map(|message| message.about);
             let runs = about.filter(|label| label.kind() == labels::Kind::Run);
             of_messages = runs.map(|run| run.value().to_string()).collect();
-            named = runs_named(&of_messages, asked);
+            named = runs_named(of_messages.iter().map(String::as_str), asked);
         }
         match named[..] {
             [run] => Ok(labels::Label::new(labels::Kind::Run, run)),

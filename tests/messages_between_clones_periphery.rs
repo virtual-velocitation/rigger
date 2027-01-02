@@ -2279,6 +2279,7 @@ fn peers_finds_a_run_by_the_start_of_its_id_and_refuses_one_it_cannot() {
     let of_ten = decides("r-10", "d-ten", "src/b.rs");
     let on_one = about("run:said-1", "one");
     let on_ten = about("run:said-10", "ten");
+    let on_only = about("run:told-3", "three");
     // Another run's message opens as a run of records does, and is not looked at.
     about("run:r-2", "two");
     starts(0, STARTED, "engine");
@@ -2300,7 +2301,7 @@ fn peers_finds_a_run_by_the_start_of_its_id_and_refuses_one_it_cannot() {
     let (live, live_short) = (run(LIVE_ELSEWHERE), run(&short_run_id(LIVE_ELSEWHERE)));
     let empty = |run: &str| fill(PEERS_RUN_EMPTY, &[("run", run)]);
     let of_the_run = [&*on_it, &*decided];
-    let found: [(&[&str], &[&str], &[String]); 16] = [
+    let found: [(&[&str], &[&str], &[String]); 17] = [
         (&[&whole], &of_the_run, &[]),
         (&[&short], &of_the_run, &[]),
         (&["run:7"], &of_the_run, &[]),
@@ -2309,6 +2310,7 @@ fn peers_finds_a_run_by_the_start_of_its_id_and_refuses_one_it_cannot() {
         (&["run:r-10"], &[&of_ten], &[]),
         (&["run:said-10"], &[&on_ten], &[]),
         (&["run:said-1"], &[&on_one], &[]),
+        (&["run:told"], &[&on_only], &[]),
         (&["run:r-1", "run:said-1"], &[&on_one, &of_one], &[]),
         (&[&started], &[], &[empty(STARTED)]),
         (&["run:e9faf576-e8a"], &[], &[empty(STARTED)]),

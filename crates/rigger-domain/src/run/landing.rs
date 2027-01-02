@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::accounts::is_from_before;
-use super::live::{is_done, started_run};
+use super::live::{is_done, runs_named, started_run};
 use super::stamp::{made_by_rigger, marked_as, orchestrator_of, riggers_own};
 use super::{current_run_base, current_run_id, read_decisions, TYPE_RUN_STARTED};
 use crate::contextgraph::{object_of, TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
@@ -347,12 +347,10 @@ pub fn refuse_emit(
     let starts = starts()?;
     let keeps = starts.iter().filter(|start| !is_a_start_from_before(start));
     let ids: Vec<String> = keeps.filter_map(started_run).collect();
-    if ids.contains(&run) {
+    let near = runs_named(ids.iter().map(String::as_str), &run);
+    if near.contains(&&*run) {
         return Ok(());
     }
-    let near: Vec<&str> = (ids.iter().map(String::as_str))
-        .filter(|id| id.starts_with(&run))
-        .collect();
     let near = match near.is_empty() {
         true => String::new(),
         false => fill(LANDING_NEAR_RUNS, &[("runs", &near.join(" or "))]),
