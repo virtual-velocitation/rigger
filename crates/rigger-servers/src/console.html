@@ -1141,6 +1141,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       onSelected: on("selected"),
       // The page could not read the run as it opened, which currentRun then says why.
       onUnread: on("unread"),
+      // An agent of the clone's current run was launched, or a launch of one closed.
+      onLaunched: on("launched"),
       // The run's matters were sent (readyToMerge, above).
       onMatters: on("matters"),
       // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
@@ -1841,7 +1843,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         var events = snapshot.events || [];
         keepRun(snapshot.run_id || "");
         keepNeeds(
-          callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] })
+          callOp("fold_reset", {
+            events: events,
+            asked_before: snapshot.asked_before || [],
+            launches: snapshot.launches || [],
+          })
         );
         STATE.head = snapshot.head || 0;
         STATE.positions = events
@@ -1882,6 +1888,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       }
       tell("recorded " + wire.type);
       tell("recorded " + ANY_TYPE);
+    });
+    // A launch makes no record of the run, so it moves no slider. Each stream sends them from the first
+    // one, and the core says which it did not hold.
+    source.addEventListener("launch", function (evt) {
+      if (!callOp("launch_push", JSON.parse(evt.data)).is_new) return;
+      sayNext();
+      tell("launched");
     });
     source.addEventListener("matters", function (evt) {
       keepMatters(evt.data);

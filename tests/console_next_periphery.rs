@@ -4,7 +4,7 @@
 //! page answers of the same log by the records that dash sends and the core it serves, and the brief of
 //! that run. And what the console's rail draws of that answer: the served page's own script is run under
 //! node, over the stand-in browser of `console_page`, for a run the built dash sends, folded by the core
-//! it serves, and for each form of the answer.
+//! it serves, as an agent of it is launched again, and for each form of the answer.
 //!
 //! NOT OWNED HERE: the table of every place a unit can stand, over records made by hand
 //! (`rigger-console`'s `next.rs` tests), and when the page asks for the workflow
@@ -264,7 +264,7 @@ fn next_answers_each_step_of_a_run_rigger_drove() {
     let events = read_run_events(root);
     // What is next as the rail is told it, which the run's brief is held to.
     let answered = |read: &[Event]| {
-        let next = json!(next(read, 3, declared.clone()).expect("the log folds"));
+        let next = json!(next(read, &[], 3, declared.clone()).expect("the log folds"));
         let run = OpenedRun {
             events: read.to_vec(),
             archive: Archive::Read,

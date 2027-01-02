@@ -1485,6 +1485,19 @@ pub struct ConsoleProgressView {
     pub recorded_at: u64,
 }
 
+/// What the page is sent of one of the run's launch records (spec 324), on `/api/console/snapshot` and as
+/// the stream's `launch` frame: the spawn it is of, the launch's number, whether the record closes that
+/// launch, and where it stands on the progress store and when it was made. Nothing else of the record is
+/// sent: it names the folder on this machine the agent was launched in.
+#[derive(Debug, Serialize)]
+pub struct ConsoleLaunchView {
+    pub spawn: String,
+    pub launch: u32,
+    pub closes: bool,
+    pub position: Position,
+    pub recorded_at: u64,
+}
+
 /// The `/api/console/snapshot` body (spec 94, criterion 2: THE SNAPSHOT AND THE STREAM).
 /// `events` is [`CONSOLE_EVENT_TYPES`]-filtered and carries rigger-console-wasm's own wire shape
 /// (`d-u94c2-wire-event-shape`: `{"type":..,"data":..,"position":..}`), so the served page
@@ -1503,6 +1516,9 @@ pub struct ConsoleSnapshotView {
     /// which the page hands `fold_reset` to read with them (spec 202).
     pub asked_before: Vec<serde_json::Value>,
     pub progress: Vec<ConsoleProgressView>,
+    /// The run's launch records, which the page hands `fold_reset`: they say which agent was launched
+    /// again after a silence stop.
+    pub launches: Vec<ConsoleLaunchView>,
     pub liveness: HashMap<String, u64>,
     pub definition: ConsoleDefinitionView,
     /// The highest position among `events` (0 for an empty run) - the cursor a client
@@ -4002,6 +4018,27 @@ fn console_progress_wire(e: &Event) -> ConsoleProgressView {
     }
 }
 
+/// What the page is sent of the launch record `e`: none of a record of another type, and none of one that
+/// does not decode, which names no launch.
+fn console_launch_wire(e: &Event) -> Option<ConsoleLaunchView> {
+    let (_, record) = progress::decoded_launches(std::slice::from_ref(e)).next()?;
+    Some(ConsoleLaunchView {
+        closes: !record.is_open(),
+        spawn: record.spawn,
+        launch: record.launch,
+        position: e.position,
+        recorded_at: unix_seconds(e.recorded_at),
+    })
+}
+
+/// The stream's frame for the record `e` of the progress store, as its name and its body: `progress` for a
+/// line an agent reported, `launch` for a launch record, and none for any other.
+fn console_progress_frame(e: &Event) -> Option<(&'static str, serde_json::Value)> {
+    let line = progress::agent_progress_events(std::slice::from_ref(e)).next();
+    let line = line.map(|e| ("progress", serde_json::json!(console_progress_wire(e))));
+    line.or_else(|| Some(("launch", serde_json::json!(console_launch_wire(e)?))))
+}
+
 /// A generic feed view of one event: position, type, and a bounded, per-type-agnostic
 /// preview of the payload.
 fn event_view(e: &Event) -> EventView {
@@ -4146,6 +4183,9 @@ pub fn console_snapshot_json(
             .map(|e| console_event_wire(e, root))
             .collect(),
         progress,
+        launches: (progress_events.iter())
+            .filter_map(console_launch_wire)
+            .collect(),
         liveness: liveness_ages.clone(),
         definition: ConsoleDefinitionView {
             stages: stages.into_iter().collect(),
@@ -6052,9 +6092,9 @@ fn env_duration_ms(key: &str, default_ms: u64) -> Duration {
 /// current, so its native reconnect sends a meaningful `Last-Event-ID` request header
 /// (`handle_conn` reads it back) instead of replaying from whatever `since=` the URL was
 /// constructed with at page-load, which a browser's automatic retry never re-evaluates.
-/// `progress`/`liveness`/`matters`/`heartbeat` carry no `id:` - `progress` in particular lives in a
+/// `progress`/`launch`/`liveness`/`matters`/`heartbeat` carry no `id:` - `progress` and `launch` live in a
 /// SEPARATE position space from `since=`'s (its own `progress_since` cursor already resumes
-/// it), and stamping it here would corrupt `Last-Event-ID`'s meaning for the event feed.
+/// it), and stamping them here would corrupt `Last-Event-ID`'s meaning for the event feed.
 fn write_sse(
     w: &mut impl Write,
     event: &str,
@@ -6098,7 +6138,8 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// from that cursor - never derived from whatever the stream's own first live poll happens
 /// to observe, or a line recorded between the snapshot fetch and that first poll would be
 /// silently and permanently lost, in neither the snapshot (already fetched) nor the stream
-/// (floored away)), `liveness` (all marker ages, every [`DASH_STREAM_LIVENESS_MS_ENV`] while
+/// (floored away)), `launch` (what the page is told of a launch record, [`ConsoleLaunchView`], in its
+/// place among those lines and past the same cursor), `liveness` (all marker ages, every [`DASH_STREAM_LIVENESS_MS_ENV`] while
 /// any spawn is live), `matters` (the matters of the run as `matters_provider` answers them, spec 322,
 /// from the run's records, its progress and what its pieces wait on as this poll read them: as the page
 /// connects, though there are none, and whenever the answer differs from the one last sent, asked once
@@ -6206,14 +6247,15 @@ fn serve_console_stream<F, U>(
                 last_event = e.position;
             }
 
-            let mut new_progress: Vec<&Event> = progress::agent_progress_events(&progress_events)
+            let mut new_progress: Vec<&Event> = (progress_events.iter())
                 .filter(|e| e.position > progress_floor)
                 .collect();
             new_progress.sort_by_key(|e| e.position);
             for e in new_progress {
-                let wire = console_progress_wire(e);
-                let v = serde_json::to_value(&wire).unwrap_or(serde_json::Value::Null);
-                if write_sse(&mut stream, "progress", None, &v).is_err() {
+                let Some((frame, v)) = console_progress_frame(e) else {
+                    continue;
+                };
+                if write_sse(&mut stream, frame, None, &v).is_err() {
                     return;
                 }
                 progress_floor = e.position;

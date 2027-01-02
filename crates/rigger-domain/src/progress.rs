@@ -482,7 +482,9 @@ pub fn next_launch_after(latest: Option<&SpawnLaunched>) -> u32 {
 
 /// Each [`SpawnLaunched`] record among `progress_events`, beside its event, in their order: a
 /// record that does not decode names no launch.
-fn decoded_launches(progress_events: &[Event]) -> impl Iterator<Item = (&Event, SpawnLaunched)> {
+pub fn decoded_launches(
+    progress_events: &[Event],
+) -> impl Iterator<Item = (&Event, SpawnLaunched)> {
     progress_events
         .iter()
         .filter_map(|e| Some((e, decode_launch(e)?)))

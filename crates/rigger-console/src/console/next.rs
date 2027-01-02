@@ -106,14 +106,16 @@ pub struct Tally {
 }
 
 /// What is next in the current run of `read`, in the stages `declared`, both as
-/// [`theater`](super::theater::theater) takes them.
+/// [`theater`](super::theater::theater) takes them. The run's launch records are among
+/// `progress_events`, by which an agent launched again after a silence stop is at work (spec 324).
 pub fn next(
     read: &[Event],
+    progress_events: &[Event],
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
 ) -> Result<Next, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
-    of(&read, &units_of(&read, declared))
+    of(&read, &units_of(&read, declared), progress_events)
 }
 
 /// Each unit of the run `read` with its place in it, in the order the Theater draws them in the stages
@@ -153,8 +155,13 @@ pub(super) fn tally(run: &RunState, units: &[(Place, Piece)]) -> Option<Tally> {
     (is_planned && planned > 0).then_some(Tally { landed, planned })
 }
 
-/// What is next in the run `read`, whose units are `units` ([`units_of`]), as [`next`] answers it.
-pub(super) fn of(read: &RunRead, units: &[(Place, Piece)]) -> Result<Next, serde_json::Error> {
+/// What is next in the run `read`, whose units are `units` ([`units_of`]) and whose launch records are
+/// among `progress_events`, as [`next`] answers it.
+pub(super) fn of(
+    read: &RunRead,
+    units: &[(Place, Piece)],
+    progress_events: &[Event],
+) -> Result<Next, serde_json::Error> {
     let states = states_of(read);
     if is_over(&states) {
         return Ok(Next {
@@ -162,7 +169,7 @@ pub(super) fn of(read: &RunRead, units: &[(Place, Piece)]) -> Result<Next, serde
             ..Next::default()
         });
     }
-    let walk = Walk::of(read, units)?;
+    let walk = Walk::of(read, units, progress_events)?;
     let of_units = units
         .iter()
         .filter_map(|(place, unit)| walk.entry_of(*place, unit));
@@ -227,12 +234,14 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    /// The walk over `units`, those of the run `read`.
-    fn of(read: &'a RunRead<'a>, units: &[(Place, Piece)]) -> Result<Self, serde_json::Error> {
+    /// The walk over `units`, those of the run `read`, whose launch records are among `progress_events`.
+    fn of(
+        read: &'a RunRead<'a>,
+        units: &[(Place, Piece)],
+        progress_events: &[Event],
+    ) -> Result<Self, serde_json::Error> {
         let RunRead { events, run, .. } = read;
-        // No launch record reaches the page or a brief's own entries, so an agent launched again after a
-        // silence stop has no entry here.
-        let mut at_work = progress::requests_at_work(events, &[], run)?;
+        let mut at_work = progress::requests_at_work(events, progress_events, run)?;
         let asked_at = |agent: &WaveItem| {
             let asks = |event: &Event| {
                 event.type_ == TYPE_SPAWN_REQUESTED
@@ -594,7 +603,7 @@ mod tests {
     /// That [`next`] answers `want` of each run, in the stages `declared`.
     fn assert_next(declared: &[DeclaredStage], rows: Vec<(&str, Vec<Event>, Next)>) {
         for (case, read, want) in rows {
-            let answer = next(&read, 0, declared.to_vec()).expect("the records fold");
+            let answer = next(&read, &[], 0, declared.to_vec()).expect("the records fold");
             assert_eq!(answer, want, "{case}");
         }
     }
@@ -1268,7 +1277,7 @@ mod tests {
             run_started("r", &[]),
             crate::test_support::ev(TYPE_DAG_RECORDED, "null"),
         ];
-        let why = next(&broken, 0, workflow()).unwrap_err().to_string();
+        let why = next(&broken, &[], 0, workflow()).unwrap_err().to_string();
         let undecoded = "invalid type: null, expected struct DagRecorded at line 1 column 4";
         assert_eq!(why, undecoded);
     }

@@ -31,10 +31,10 @@ use rigger_console::console::theater::{theater, DeclaredStage};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::progress::{SpawnLaunched, TYPE_SPAWN_LAUNCHED};
 use rigger_domain::questions::META_TO_THE_OWNER;
-use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
-use rigger_domain::run::META_RUN_ID;
+use rigger_domain::run::{current_run_id, current_run_start, META_RUN_ID};
 use rigger_domain::spawn::META_SPAWN;
 
 /// One page's whole console session: the accumulated event log (owned so `fold_push` can
@@ -70,6 +70,10 @@ struct ConsoleSession {
     /// nothing else does. One the stream carries afterwards joins `events`, so `scrub_track` ticks for
     /// it too.
     asked_before: Vec<Event>,
+    /// The launch records of the current run in the order of their own store, whose positions are apart
+    /// from those of `events` (spec 324). What is next alone reads them
+    /// ([`ConsoleSession::launches_at`]).
+    launches: Vec<Event>,
     /// Why the session does not hold the run it was last given: none was yet, or the last
     /// `fold_reset` failed. A view that would say there is no run says this instead.
     unloaded: Option<String>,
@@ -92,6 +96,7 @@ impl ConsoleSession {
         ConsoleSession {
             events: Vec::new(),
             asked_before: Vec::new(),
+            launches: Vec::new(),
             unloaded: Some("the run is not loaded yet".to_string()),
             max_retries: 0,
             current: fold_beside(&[], &[], 0).unwrap_or_default(),
@@ -110,6 +115,19 @@ impl ConsoleSession {
     ) -> Result<console::ConsoleState, serde_json::Error> {
         let asked_before = events_up_to(&self.asked_before, until);
         fold_beside(&asked_before, events, self.max_retries)
+    }
+
+    /// The launch records that count at `position`, by which `events` are the session's. At the newest
+    /// record it holds every one does, since a relaunch makes no record of the run; at an earlier one
+    /// those recorded no later than the last of `events`, in the whole seconds the page is sent.
+    fn launches_at(&self, position: u64, events: &[Event]) -> Vec<Event> {
+        let newest = self.events.iter().map(|event| event.position).max();
+        let last = events.iter().max_by_key(|event| event.position);
+        let counts = |launch: &&Event| {
+            newest.is_none_or(|newest| newest <= position)
+                || last.is_some_and(|last| launch.recorded_at <= last.recorded_at)
+        };
+        self.launches.iter().filter(counts).cloned().collect()
     }
 }
 
@@ -238,6 +256,36 @@ impl WireEvent {
     }
 }
 
+/// What the page is sent of a launch record (spec 324): whose launch it is, which, whether the record
+/// closes it, and where it stands on the progress store and when it was made.
+#[derive(serde::Deserialize)]
+struct WireLaunch {
+    spawn: String,
+    launch: u32,
+    closes: bool,
+    position: u64,
+    recorded_at: u64,
+}
+
+impl WireLaunch {
+    fn into_event(self) -> Result<Event, serde_json::Error> {
+        let record = match self.closes {
+            // How the launch ended is not sent.
+            true => SpawnLaunched::closed(self.spawn, self.launch, "", "", ""),
+            false => SpawnLaunched {
+                spawn: self.spawn,
+                launch: self.launch,
+                ..SpawnLaunched::default()
+            },
+        };
+        let mut event = Event::new(TYPE_SPAWN_LAUNCHED, serde_json::to_vec(&record)?);
+        event.position = self.position;
+        event.recorded_at =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(self.recorded_at);
+        Ok(event)
+    }
+}
+
 fn error_reply(msg: impl Into<String>) -> Vec<u8> {
     let v = serde_json::json!({ "error": msg.into() });
     serde_json::to_vec(&v).unwrap_or_else(|_| b"{\"error\":\"console-core: internal\"}".to_vec())
@@ -269,6 +317,9 @@ struct FoldResetInput {
     // sends none, which then folds `events` alone.
     #[serde(default)]
     asked_before: Vec<WireEvent>,
+    // The run's launch records (spec 324), absent likewise.
+    #[serde(default)]
+    launches: Vec<WireLaunch>,
     #[serde(default)]
     max_retries: Option<u32>,
 }
@@ -294,11 +345,16 @@ fn load(session: &mut ConsoleSession, input: &[u8]) -> Result<(), String> {
     let asked_before: Vec<Event> = (parsed.asked_before.into_iter())
         .map(WireEvent::into_event)
         .collect();
+    let launches = (parsed.launches.into_iter()).map(WireLaunch::into_event);
+    let launches: Vec<Event> = launches
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
     let max_retries = parsed.max_retries.unwrap_or(session.max_retries);
     session.current =
         fold_beside(&asked_before, &events, max_retries).map_err(|e| e.to_string())?;
     session.events = events;
     session.asked_before = asked_before;
+    session.launches = launches;
     session.max_retries = max_retries;
     Ok(())
 }
@@ -324,12 +380,32 @@ fn op_fold_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
     events.push(ev.into_event());
     match session.fold(&events, None) {
         Ok(state) => {
+            // An agent's id is the same in every run, so another run's launches would count in this one.
+            if current_run_id(&events) != current_run_id(&session.events) {
+                session.launches.clear();
+            }
             session.events = events;
             session.current = state;
             ok_json(fold_state_reply(&session.current))
         }
         Err(e) => error_reply(format!("fold_push: {e}")),
     }
+}
+
+/// `launch_push` (spec 324): hold the launch record `input` beside those of the current run, and answer
+/// whether it `is_new`. One held already, as a stream opened again sends them from its start, is not held
+/// twice: an opening sent again after its close would read as open. No fold reads a launch, so none is made.
+fn op_launch_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
+    let parsed = serde_json::from_slice::<WireLaunch>(input).and_then(WireLaunch::into_event);
+    let launch = match parsed {
+        Ok(launch) => launch,
+        Err(e) => return error_reply(format!("launch_push: malformed input: {e}")),
+    };
+    let is_new = (session.launches.iter()).all(|held| held.position != launch.position);
+    if is_new {
+        session.launches.push(launch);
+    }
+    ok_json(serde_json::json!({ "is_new": is_new }))
 }
 
 #[derive(serde::Deserialize)]
@@ -429,7 +505,9 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "blockers" => ok_json(serde_json::json!({ "blockers": session.current.blockers })),
         "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.entries() })),
         "statusline" => ok_json(serde_json::json!({ "statusline": session.current.statusline })),
-        "theater" => op_of_the_run(session, input, theater),
+        "theater" => op_of_the_run(session, input, |read, _, max_retries, stages| {
+            theater(read, max_retries, stages)
+        }),
         "next" => op_of_the_run(session, input, next),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
@@ -455,8 +533,9 @@ enum OfTheRunReply<T> {
     Started(T),
 }
 
-/// What answers a view of the run: its records, the configured remediation bound and the stages.
-type OfTheRun<T> = fn(&[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
+/// What answers a view of the run: its records, its launch records that count there
+/// ([`ConsoleSession::launches_at`]), the configured remediation bound and the stages.
+type OfTheRun<T> = fn(&[Event], &[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
 
 /// `view("theater")` (spec 302) and `view("next")` (spec 323): what `read` answers of the run at the
 /// position asked of in the stages asked with, or an error saying why the session holds none to read.
@@ -479,7 +558,8 @@ fn op_of_the_run<T: serde::Serialize>(
             let events = events_up_to(&session.events, Some(asked.position));
             let asked_before = events_up_to(&session.asked_before, Some(asked.position));
             let records = read_beside(&asked_before, &events);
-            match read(&records, session.max_retries, asked.stages) {
+            let launches = session.launches_at(asked.position, &events);
+            match read(&records, &launches, session.max_retries, asked.stages) {
                 Ok(answer) => OfTheRunReply::Started(answer),
                 Err(e) => return error_reply(format!("view: {e}")),
             }
@@ -850,7 +930,7 @@ fn op_map_hit(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Answer one op call: `op` names one of the twelve ops THE MEMBER CRATE's design lists;
+/// Answer one op call: `op` names one of the twelve ops THE MEMBER CRATE's design lists, or `launch_push` (spec 324);
 /// `input` is that op's raw JSON argument bytes. Never panics - every failure path (an
 /// unknown op, malformed JSON, a graph query with no graph loaded yet) is a JSON `{"error":
 /// ...}` reply instead, the ABI's own documented contract.
@@ -869,6 +949,7 @@ fn dispatch(session: &mut ConsoleSession, op: &str, input: &[u8]) -> Vec<u8> {
     match op {
         "fold_reset" => op_fold_reset(session, input),
         "fold_push" => op_fold_push(session, input),
+        "launch_push" => op_launch_push(session, input),
         "fold_at" => op_fold_at(session, input),
         "view" => op_view(session, input),
         "graph_load" => op_graph_load(session, input),

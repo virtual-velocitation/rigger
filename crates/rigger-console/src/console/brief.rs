@@ -172,7 +172,7 @@ pub fn brief(
 
     let workflow_recorded = declared.is_some();
     let units = next::units_of(&read, declared.unwrap_or_default());
-    let next = next::of(&read, &units)?;
+    let next = next::of(&read, &units, progress_events)?;
     let at_work = match next.states.contains(&State::Done) {
         true => 0,
         false => progress::requests_at_work(&read.events, progress_events, &read.run)?.len(),

@@ -224,7 +224,8 @@ algorithm; if a number is on screen, the core produced it.
    +---------------------------- the served page ------------------------------+
    |  JavaScript (thin)                     |  console core (.wasm, Rust)        |
    |  - shell, tabs, dock, scrubber DOM     |  fold_reset(events)  fold_push(e)  |
-   |  - EventSource /api/console/stream     |  fold_at(N) -> ConsoleState json   |
+   |  - EventSource /api/console/stream     |  launch_push(l)                    |
+   |                                        |  fold_at(N) -> ConsoleState json   |
    |  - canvas: draws the returned list     |  view(name, params) -> json        |
    |  - input -> core calls -> re-render    |  graph_load(payload)               |
    |  - theme, fonts, palette, toasts       |  graph_query(kind, params)         |
@@ -269,7 +270,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/snapshot?instance=  --->  { run_id, spec, base, console events of the
                                                newest run of the clone the dash was started
                                                from, the questions, answers and claims of other
-                                               runs, progress lines, per-spawn usage
+                                               runs, progress lines, of each launch of an
+                                               agent of the run its spawn, its number, whether
+                                               it closed and when, per-spawn usage
                                                totals and turn counts, liveness ages,
                                                definition (stages, gates, liveness bound),
                                                head position, action token }
@@ -278,7 +281,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                the run's inputs: `event` per new console
                                                event of the run and per new question, answer
                                                or claim of another run, `progress` per new
-                                               progress line, `turn` per new
+                                               progress line, `launch` per launch of an agent
+                                               that opens or closes, `turn` per new
                                                transcript turn of the followed spawn plus a
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `matters`, what has
@@ -781,7 +785,8 @@ no run is recorded or why the run could not be read. In order it holds:
 - a footer that says the page is made from the run's records.
 
 A block with nothing to show is left out, but What happens next always stands. The brief is asked for by
-itself and again as any record arrives. Where it cannot be read it says why in its place, and a part some
+itself and again as any record arrives, that of the clone's current run as an agent's launch opens or
+closes too. Where it cannot be read it says why in its place, and a part some
 of whose records could not be read says how many, while the rest of the page goes on. It says when the
 run's workflow or its plan is not on record. Beside an earlier run whose episode archive is missing or
 could not be read it says so and tells neither where a piece stood, how many agents were asked for, how
@@ -858,7 +863,9 @@ rules on it, or an agent is at work on it; it goes back to build; its merge is n
 build; it waits for units that have not landed; the closing stage runs once every piece lands) and then
 one for the gates at the run's end, failed or still to pass. Above them it says when the run is done,
 held and by whom, or stopped on a defect of its spec; with no line and no such state it says where each
-unit that has not landed is. **Needs you** is the attention list: every `AttentionEntry` the
+unit that has not landed is. An agent stopped for silence and launched again is at work while that launch
+is open, which the run's own records do not say: at the newest of them every launch the page was sent
+counts, and at an earlier one those recorded by then. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
 frontier), plus each open question about the run's spec, whichever run asked it, that no piece
 listed as handed back waits on, plus each open question that is the owner's to answer, whatever spec it
