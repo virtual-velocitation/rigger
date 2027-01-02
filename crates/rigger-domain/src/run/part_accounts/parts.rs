@@ -12,7 +12,8 @@
 //! ([`Tree`]), since the graph's are of the commit it was last brought to. The owner's correction of a part is
 //! that part's by the same rule on members, and is what exists of it for a writer as one of a file is
 //! ([`PartAccounts::exists`]); and what he does to it, or to a file's, is made here as the command
-//! records it ([`owner_says`], spec 249). Git is the caller's to ask ([`MainLine`]), and the graph the
+//! records it ([`owner_says`], spec 249). So is what an agent that writes no account is given of them as it starts
+//! from a file, those of that file among them ([`corrected_for`]). Git is the caller's to ask ([`MainLine`]), and the graph the
 //! caller's to open.
 
 use std::borrow::Cow;

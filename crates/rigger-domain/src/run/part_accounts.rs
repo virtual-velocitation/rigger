@@ -23,7 +23,8 @@
 //! while no other file is there ([`is_anothers`]); for a writer, by what that line called it where the writer's run
 //! left that ([`Writer::then`]). While it stands it is what exists for a writer, unless an
 //! account written over it landed in the writer's own run ([`Accounts::exists`]), and what a writer says is
-//! refused where it does not name that ([`refuse_unseen`]).
+//! refused where it does not name that ([`refuse_unseen`]). What ended each of his corrections is told for a list
+//! of them all ([`endings`]).
 
 use std::cell::OnceCell;
 use std::cmp::Reverse;
