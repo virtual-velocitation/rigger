@@ -501,9 +501,9 @@ fn a_store_the_built_dash_cannot_read_is_no_answer_of_none_started() {
     assert_eq!(json_at(&served, AGENTS)["pieces"], json!([]));
 }
 
-/// One agent of an answer: `id` in the state `state`, and `activity` where it is at work.
+/// One agent of an answer: `id`, asked for at [`ASKED_AT`], in the state `state`, and `activity` where it is at work.
 fn agent(id: &str, role: &str, state: &str, activity: Option<Value>) -> Value {
-    let mut agent = json!({"id": id, "role": role, "state": state, "requested_at": 1});
+    let mut agent = json!({"id": id, "role": role, "state": state, "requested_at": ASKED_AT});
     if let Some(activity) = activity {
         agent["activity"] = activity;
     }
@@ -980,7 +980,7 @@ fn page_of(id: &str, state: &str, but: Value) -> Value {
     page
 }
 
-/// The moment each [`page_of`] was asked for, in Unix seconds.
+/// The moment each [`agent`] and each [`page_of`] was asked for, in Unix seconds.
 const ASKED_AT: u64 = 1_767_225_610;
 
 /// A result of an agent as its page holds it.
@@ -1019,6 +1019,7 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
                         {"kind": "finding", "at": at(60), "id": "f-1", "locations": ["src/x.rs:12", "b.rs"], "words": "<i>off</i>"},
                         {"kind": "decision", "at": at(120), "id": "d-1", "words": "one\nlist"},
                         {"kind": "finding", "at": at(180), "id": "f-2", "locations": [], "words": ""},
+                        {"kind": "decision", "at": at(240), "id": "", "words": "no id"},
                     ],
                     "result": outcome(Some(30), "<b>built</b>\n\nall of it", "", [Some(4321), Some(7)]),
                 }),
@@ -1053,6 +1054,12 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
                             ["id", "f-2"],
                             ["none"],
                             ["none"]
+                        ],
+                        [
+                            ["when", at(240)],
+                            ["kind", "decision"],
+                            ["none"],
+                            ["said", "no id"]
                         ],
                     ]
                 ],
@@ -1279,6 +1286,48 @@ fn the_pane_keeps_the_agent_current_while_it_is_at_work_and_once_as_it_ends() {
     ));
     let claim = "the pane keeps current while its agent is at work";
     drive_page("#/agents", "UTC", true, &drive, claim);
+}
+
+/// AN AGENT THAT ENDED IS STILL THE PRESENT ONE: opened again after another view, it is asked for again, since
+/// what a later turn of its session recorded is on its page; and where its id was asked for again and ended
+/// the same way while the page did not ask, as while a new run started, the list's answer has its page asked
+/// for once more, whether or not the view was left. The folds a person set stay, and with no newer request
+/// nothing more is asked.
+#[test]
+fn the_pane_shows_the_latest_request_of_an_agent_that_ended() {
+    let page = |words: &str| {
+        let result = outcome(Some(1), words, "", [None; 2]);
+        page_of("a/implementer#0", "done", json!({ "result": result }))
+    };
+    let pages = ["first", "later turn", "second", "third"].map(page);
+    let drive = over_the_answers(&format!(
+        r##"
+        const PAGES = {}, HASH = "#/agents/a/implementer#0";
+        // The list and the page of the agent, its request made that many seconds later.
+        const listed = function(after){{ const list = JSON.parse(JSON.stringify(ENDED));
+          list.pieces[0].agents[0].requested_at += after; return list; }};
+        const list = async function(after){{ elapse(); askedAgents.at(-1)(true, listed(after)); await settle(); }};
+        const answer = async function(n, after){{
+          askedAgent[n](true, Object.assign({{}}, PAGES[n], {{ requested_at: PAGES[n].requested_at + after }})); await settle(); }};
+        const stands = function(){{ return [askedAgent.length, pane().at(-1)[1][0][1], folds()]; }};
+        await settle(); await answer(0, 0); await list(0);
+        held("agentTask").open = false; held("agentInstructions").open = true;
+        same(stands(), [1, "first", [false, true]], "premise: it ended");
+        tab("plan"); await settle(); location.hash = HASH; await settle();
+        same(stands(), [2, "first", [false, true]], "opened again it is asked for, and what stood stands until then");
+        await answer(1, 0); await list(0); await list(0);
+        same(stands(), [2, "later turn", [false, true]], "once");
+        await list(9000); same(askedAgent.length, 3, "asked for again and ended the same way");
+        await answer(2, 9000); await list(9000); await list(9000);
+        same(stands(), [3, "second", [false, true]], "once, with the view never left");
+        tab("plan"); await settle(); location.hash = HASH; await settle();
+        await list(18000); await answer(3, 18000); await list(18000); await list(18000);
+        same(stands(), [4, "third", [false, true]], "and once where the view was left");
+        "##,
+        json!(pages)
+    ));
+    let claim = "the pane shows the latest request of its agent";
+    drive_page("#/agents/a/implementer#0", "UTC", true, &drive, claim);
 }
 
 /// WITH THE VIEW LEFT OR OPENED ANEW: an answer of the list that comes once the view is hidden asks for no
