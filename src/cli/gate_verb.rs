@@ -58,6 +58,7 @@ pub(crate) fn cmd_gate(args: &[String]) -> Res {
         };
         let cfg = load_run_config(&repo)?;
         let run = conductor::run_gate_for_information(
+            &rigger_worktree::trees::GitTrees,
             &cfg,
             store,
             &ExecRunner,

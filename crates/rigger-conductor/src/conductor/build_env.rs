@@ -1,6 +1,5 @@
-use super::{gate, BuildBudget, Config, Error, Event, Path, RunCtx, GATE_SOCKET_ENV};
+use super::{gate, BuildBudget, Config, Error, Event, RunCtx, Trees, GATE_SOCKET_ENV};
 use rigger_domain::liveness::SpawnMarkers;
-use rigger_worktree::discover::{discover, Location};
 use std::path::PathBuf;
 
 /// The build environment every gate and spawn of `cfg` carries: the workflow's declared
@@ -32,7 +31,7 @@ pub(super) fn build_budget_of(cfg: &Config) -> BuildBudget {
 /// ([`reviewer_cache`]), or `None` when `dir` has no unit sibling - a review-only worktree,
 /// whoever runs in it, a canary's.
 fn review_cache(dir: &str) -> Option<String> {
-    crate::worktree::unit_sibling(dir, crate::worktree::UNIT_REVIEW_CACHE_PREFIX)
+    crate::spawn::unit_sibling(dir, crate::spawn::UNIT_REVIEW_CACHE_PREFIX)
 }
 
 /// The build cache of the reviewer at `dir` whose role token is `role`: a directory of its own
@@ -57,48 +56,28 @@ pub(crate) fn reviewer_carries_build_cache(build_env: &gate::BuildEnv, dir: &str
         .is_empty()
 }
 
-/// The path the scratch root of the project at `repo` is keyed on: the physical main checkout
-/// (`Repository::main_root`) when `repo` is the top of a worktree, the main checkout's own or a
-/// linked one, however spelled; `repo` as spelled when it lies in no repository (an empty `repo`
-/// names none) or below the top of a worktree. Where [`discover`] fails, as when git refuses the
-/// repository `repo` lies in, `Err` names `repo` and then that failure, whose text may hold git's
-/// stderr on lines of its own.
-pub(super) fn scratch_key(repo: &str) -> Result<String, String> {
-    match discover(Path::new(repo)) {
-        Ok(Some(found)) if found.answer(Location::Prefix).is_empty() => {
-            Ok(found.main_root().to_string_lossy().into_owned())
-        }
-        Ok(_) => Ok(repo.to_string()),
-        Err(why) => Err(format!(
-            "rigger: the scratch root of {repo} keys on that spelling, as git refuses it: {why}"
-        )),
-    }
-}
-
 /// The run's scratch root for the project at `repo` under `cfg`, keyed on [`scratch_key`]'s
 /// answer: the one resolution [`RunCtx::scratch_root`] and [`shared_build_cache_paths_of`]
 /// share.
-pub(super) fn scratch_root_of(cfg: &Config, repo: &str, log: &dyn Fn(&str)) -> String {
-    let key = match scratch_key(repo) {
-        Ok(key) => key,
-        // A repository that broke keys on the caller's spelling, as no repository does.
-        Err(line) => {
-            log(&line);
-            repo.to_string()
-        }
-    };
-    crate::worktree::scratch_root_from_env(&key, &cfg.workflow.defaults.workdir)
+pub(super) fn scratch_root_of(
+    trees: &dyn Trees,
+    cfg: &Config,
+    repo: &str,
+    log: &dyn Fn(&str),
+) -> String {
+    trees.scratch_root(repo, &cfg.workflow.defaults.workdir, log)
 }
 
 /// The shared gate build cache's DIR and guard-lock PATH for the project at `repo` (spec 77
 /// criterion 5), both derived from one [`scratch_root_of`] call. The one resolution
 /// [`RunCtx::shared_build_cache_paths`] and [`gate_once`] share.
 pub(super) fn shared_build_cache_paths_of(
+    trees: &dyn Trees,
     cfg: &Config,
     repo: &str,
     log: &dyn Fn(&str),
 ) -> (String, String) {
-    let scratch = scratch_root_of(cfg, repo, log);
+    let scratch = scratch_root_of(trees, cfg, repo, log);
     let dir = format!("{scratch}/{}", crate::worktree::SHARED_BUILD_CACHE_NAME);
     let guard = crate::worktree::shared_build_cache_guard_path(&scratch);
     (dir, guard)
@@ -188,7 +167,7 @@ impl RunCtx<'_> {
     /// copy.
     ///
     /// Every spawn that builds the unit's tree (the implementer, the sdet-author, the planner)
-    /// passes its dir's [`worktree::unit_cache_sibling`], the SAME per-unit cache
+    /// passes its dir's [`crate::spawn::unit_cache_sibling`], the SAME per-unit cache
     /// [`run_gates`](Self::run_gates) points a gate's own build at, so an agent's own
     /// `cargo build` builds where the unit's gates do rather than inside its throwaway worktree. A
     /// reviewer passes its own [`reviewer_cache`]: its reproductions run in scratch worktrees at
@@ -251,11 +230,11 @@ impl RunCtx<'_> {
     /// declaring its build tool's target directory over `{build_cache}` builds into exactly the
     /// path the guard protects, wherever RIGGER_TMPDIR or `defaults.workdir` puts it.
     pub(super) fn shared_build_cache_paths(&self) -> (String, String) {
-        shared_build_cache_paths_of(self.cfg, &self.deps.repo, self.deps.log)
+        shared_build_cache_paths_of(self.deps.trees, self.cfg, &self.deps.repo, self.deps.log)
     }
 
     /// The run's scratch root: [`scratch_root_of`] over this run's config and repo.
     pub(super) fn scratch_root(&self) -> String {
-        scratch_root_of(self.cfg, &self.deps.repo, self.deps.log)
+        scratch_root_of(self.deps.trees, self.cfg, &self.deps.repo, self.deps.log)
     }
 }

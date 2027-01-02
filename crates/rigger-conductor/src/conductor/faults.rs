@@ -1,6 +1,6 @@
 use super::{
     fault_text, fill, gate, is_parked, ledger, spawn, store_fault, strip_failure_marker,
-    unit_status_marks, worktree, Error, Event, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER,
+    unit_status_marks, worktree, Error, Event, History, AUTHOR_HANDOVER_LINE, DEGENERATE_MARKER,
     EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, META_SPAWN, REFUSED_RECORD_NOTE, STORE_FAULT_MARKER,
     STREAM,
 };
@@ -281,11 +281,11 @@ pub(super) fn git_step<T, E: Into<worktree::StepError>>(step: Result<T, E>) -> R
 
 /// The branch the checkout at `repo` holds, `None` for a repo-less run or a detached HEAD; a
 /// HEAD git cannot read is a git step's halt ([`git_step`]).
-pub(super) fn checkout_branch(repo: &str) -> Result<Option<String>, Error> {
+pub(super) fn checkout_branch(trees: &dyn History, repo: &str) -> Result<Option<String>, Error> {
     if repo.is_empty() {
         return Ok(None);
     }
-    git_step(worktree::current_branch(repo))
+    git_step(trees.current_branch(repo))
 }
 
 /// The sentinel a CONTENT STEP'S REFUSAL embeds in its error ([`git_step`]): git refused a step

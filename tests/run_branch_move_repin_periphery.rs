@@ -346,6 +346,7 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
             criteria: Vec::new(),
             log: &log,
             check_emit: &rigger::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
             definition: &rigger_config::config_store::ProjectDefinition,
             spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
@@ -449,6 +450,7 @@ fn a_run_that_lands_a_changed_workflow_reads_it_after_the_one_it_started_with() 
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &rigger::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
             definition: &rigger_config::config_store::ProjectDefinition,
             spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: test_spawn_host(),
@@ -530,6 +532,7 @@ fn a_landing_re_pins_the_run_to_the_helpers_its_own_host_reads() {
             criteria: Vec::new(),
             log: &|_| {},
             check_emit: &rigger::contextgraph::check_emit,
+            trees: &rigger_worktree::trees::GitTrees,
             definition: &rigger_config::config_store::ProjectDefinition,
             spawn_markers: &rigger_os::spawn_files::SpawnFiles,
             spawn_host: SpawnHost {

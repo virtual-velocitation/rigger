@@ -3,11 +3,11 @@ use rigger_domain::spec::{code_spans, named_file};
 use super::{
     confidence_tier_radius, criterion_remainder, emit_protocol, fill, gate_evidence_block,
     is_producer, json, render_plan_protocol, review_protocol, served_criterion, task_block,
-    worktree, write_capped_decisions, write_capped_findings, write_capped_lessons,
-    write_code_neighborhood, write_design_intent, write_lookup_pointer, write_peers_pointer,
-    AgentDef, BTreeSet, BlastRadius, Error, Graph, GroundingSlice, OpenGraph, Path, PriorFailure,
-    ReviewRound, RunCtx, RunSpec, SpawnOpts, Stage, StampedRadius, Value, BLAST_RADIUS_GRAPH_DEPTH,
-    QUESTION_ASK, SPEC_LINE, TYPE_BLAST_RADIUS_COMPUTED,
+    write_capped_decisions, write_capped_findings, write_capped_lessons, write_code_neighborhood,
+    write_design_intent, write_lookup_pointer, write_peers_pointer, AgentDef, BTreeSet,
+    BlastRadius, Error, Graph, GroundingSlice, OpenGraph, Path, PriorFailure, ReviewRound, RunCtx,
+    RunSpec, SpawnOpts, Stage, StampedRadius, Value, BLAST_RADIUS_GRAPH_DEPTH, QUESTION_ASK,
+    SPEC_LINE, TYPE_BLAST_RADIUS_COMPUTED,
 };
 
 impl RunCtx<'_> {
@@ -153,7 +153,7 @@ impl RunCtx<'_> {
     /// tree.
     pub(super) fn run_branch_holds(&self, path: &str) -> Option<bool> {
         let repo = &self.deps.repo;
-        (!repo.is_empty()).then(|| worktree::path_in_ref(repo, "HEAD", path))
+        (!repo.is_empty()).then(|| self.deps.trees.file_at(repo, "HEAD", path).is_some())
     }
 
     /// The grounder's part of [`grounded_blast_radius_at`](Self::grounded_blast_radius_at).
@@ -417,7 +417,7 @@ impl RunCtx<'_> {
     /// fresh review prompt ([`Self::review_base_prompt`]) and a resumed one
     /// ([`Self::review_resume_task`]).
     pub(super) fn review_gate_evidence(&self, st: &Stage, dir: &str) -> Result<String, Error> {
-        let commit = crate::worktree::head_sha_of(dir);
+        let commit = self.deps.trees.head(dir);
         Ok(gate_evidence_block(
             &self.read_current_run()?,
             &st.name,

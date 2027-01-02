@@ -25,7 +25,7 @@ use super::{
     reviewed_key, settles_group, spawn, spawn_id, spawn_retry_id, speculation_lane_base,
     turns_of_the_meeting, verdict_approves, verified_key, worktree, BTreeMap, Error, Event,
     EventStore, GateVerdictData, HashSet, InfraRetries, Integration, IntegrationApproval,
-    LaneError, PriorFailure, RefusedRecord, RunCtx, Stage, Value, Worktree,
+    LaneError, PriorFailure, RefusedRecord, RunCtx, Stage, UnitTree, Value,
     CAUSE_INTEGRATE_CONFLICT, CONTENT_REFUSAL_MARKER, EMIT_REFUSED_MARKER, GROUP_REFUSED,
     META_CONTRADICTION, META_GATE_UNIT, META_REPLAY_KEY, META_SPEC_GROUP, ROLE_IMPLEMENTER,
     ROLE_SDET_AUTHOR, STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_MERGE_OUTCOME,
@@ -480,7 +480,7 @@ impl RunCtx<'_> {
     pub(super) fn bring_back_kept(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
     ) -> Result<String, Error> {
         let stood = self.stood(&st.name, attempt)?;
@@ -604,7 +604,7 @@ impl RunCtx<'_> {
     /// outage of the merge's gates past the infra limit, counted on `infra`, is one.
     pub(super) fn land(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         st: &Stage,
         attempt: u32,
         approval: IntegrationApproval,
@@ -711,7 +711,7 @@ impl RunCtx<'_> {
     /// agent resolving a conflict in it that a stopped run cut off finishes first.
     fn end_with_the_resolver(
         &self,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         st: &Stage,
         attempt: u32,
     ) -> Result<Integration, Error> {
@@ -745,7 +745,7 @@ impl RunCtx<'_> {
     /// git refuses to commit, stays in the tree, for the hand-back to keep aside.
     pub(super) fn stop_landing(
         &self,
-        wt: &Worktree,
+        wt: &dyn UnitTree,
         unit: &str,
         attempt: u32,
     ) -> Result<Integration, Error> {
@@ -775,7 +775,7 @@ impl RunCtx<'_> {
     pub(super) fn hand_back(
         &self,
         st: &Stage,
-        wt: Option<&Worktree>,
+        wt: Option<&dyn UnitTree>,
         attempt: u32,
     ) -> Result<bool, Error> {
         // A spawn that ran last may have removed the tree as its side effect, as the charge of a

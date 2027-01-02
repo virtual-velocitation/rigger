@@ -71,6 +71,7 @@ fn a_pre_gate_attempt_commit_bypasses_an_installed_refusing_hook() {
         criteria: Vec::new(),
         log: &|_| {},
         check_emit: &rigger::contextgraph::check_emit,
+        trees: &rigger_worktree::trees::GitTrees,
         definition: &rigger_config::config_store::ProjectDefinition,
         spawn_markers: &rigger_os::spawn_files::SpawnFiles,
         spawn_host: test_spawn_host(),

@@ -21,8 +21,8 @@
 //!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
-//!    whose code names `scratch_root_from_env` or `scratch_root_of` (a call, a value or a `use`),
-//!    which only their home in `conductor/build_env.rs` holds. THE RUN-BRANCH NAMING AUDIT lists
+//!    whose code names `scratch_root_of` (a call, a value or a `use`), which only its home in
+//!    `conductor/build_env.rs` holds, or `scratch_root_from_env`, which none does. THE RUN-BRANCH NAMING AUDIT lists
 //!    every site under `src/` whose code names `RUN_BRANCH` (an identifier, its definition
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition,
 //!    `run_branch_at`, the start's refusal while the shared branch still exists and any caller
@@ -1670,18 +1670,14 @@ fn sites_under(
     })
 }
 
-/// Spec 155, THE SITES READ THE HOME: the conductor names the scratch root's precedence,
-/// `scratch_root_from_env`, only in `scratch_root_of`, and `scratch_root_of` only in the run's
-/// method and the shared build cache's resolver, so a change to what keys the root has one
-/// place to change.
+/// Spec 155, THE SITES READ THE HOME: the conductor asks for the scratch root through its `Trees`
+/// interface, so it names `scratch_root_from_env` nowhere, and `scratch_root_of`, which asks, only in the
+/// run's method and the shared build cache's resolver.
 #[test]
 fn the_conductor_resolves_the_scratch_root_only_at_its_home() {
     let root = repo_root();
     let cases: [(&str, &[&str]); 2] = [
-        (
-            "scratch_root_from_env",
-            &["crates/rigger-conductor/src/conductor/build_env.rs:scratch_root_of"],
-        ),
+        ("scratch_root_from_env", &[]),
         (
             "scratch_root_of",
             &[
