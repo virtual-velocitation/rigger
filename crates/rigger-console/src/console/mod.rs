@@ -380,8 +380,8 @@ const PLAN_CRITIQUE_UNIT: &str = "plan-critique";
 /// `"verdict"` (a per-unit review round's adjudicator disposition), `"integration"`
 /// (a unit landed), or `"plan"` (the SAME adjudicator-disposition shape as
 /// `"verdict"`, but for [`PLAN_CRITIQUE_UNIT`] - the plan-critique's own round, kept
-/// as its own kind so a page renders it with the plan-review colour rather than an
-/// ordinary unit's).
+/// as its own kind, and its approval in the plan-review colour rather than an ordinary
+/// unit's; its rejection is red as any other).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ScrubMark {
     pub position: Position,
@@ -434,7 +434,7 @@ fn verdict_mark(e: &Event) -> Option<ScrubMark> {
     let unit = spawn::unit_of(&res.id).unwrap_or("").to_string();
     let is_plan = unit == PLAN_CRITIQUE_UNIT;
     let color = match verdict.as_str() {
-        "approve" | "reject" if is_plan => "review",
+        "approve" if is_plan => "review",
         "approve" => "green",
         "reject" => "red",
         _ => return None,
@@ -1292,7 +1292,8 @@ mod tests {
         assert_eq!(folded(&events), folded(&events));
     }
 
-    /// SCRUB_TRACK, the marks: what each event is marked as. A verdict is red or green, or for the plan its own colour, and says its attempt, numbered from 1, which a respawn shares with its
+    /// SCRUB_TRACK, the marks: what each event is marked as. A verdict is red or green, or for an approved plan
+    /// the plan's own colour, and says its attempt, numbered from 1, which a respawn shares with its
     /// original; a landing is the accent's, taller, and says none. Each says when it was recorded.
     #[test]
     fn scrub_track_marks_verdicts_landings_and_the_plans_rounds() {
@@ -1325,7 +1326,7 @@ mod tests {
             ),
             (
                 judged("plan-critique/adjudicator#0", "reject"),
-                mark("plan", "review", plan, Some("reject"), Some(1)),
+                mark("plan", "red", plan, Some("reject"), Some(1)),
             ),
             (
                 judged("plan-critique/adjudicator#1", "approve"),
