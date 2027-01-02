@@ -84,6 +84,17 @@ struct Run<'p> {
 impl<'p> Run<'p> {
     /// The run `id` of the clone at `clone`, on the base `on`, whose pieces `panel` reviews.
     fn on(root: &'p Path, [id, clone]: [&'p str; 2], on: &str, panel: ReviewPanel) -> Self {
+        let at = git_out(root, &["rev-parse", "main"]);
+        Run::begun(root, [id, clone], [on, &at], panel)
+    }
+
+    /// The same, which began at the commit `at`.
+    fn begun(
+        root: &'p Path,
+        [id, clone]: [&'p str; 2],
+        [on, at]: [&str; 2],
+        panel: ReviewPanel,
+    ) -> Self {
         let stage = |unit: &str| RecordedStage {
             name: unit.to_string(),
             stage: Stage {
@@ -96,7 +107,7 @@ impl<'p> Run<'p> {
         let started = RunStarted {
             run: id.to_string(),
             base: on.to_string(),
-            base_tip: git_out(root, &["rev-parse", "main"]),
+            base_tip: at.to_string(),
             workflow: serde_json::to_string(&["u", "v", "w", "x"].map(stage)).unwrap(),
             ..RunStarted::default()
         };
@@ -3784,6 +3795,14 @@ fn that_correction(of: &Event) -> Value {
     json!({"correction": id_of(of)})
 }
 
+/// That the account of `whose`, a piece and its run, existed for a writer, which was written over the correction
+/// whose record is `of`, directly or through others.
+fn that_of_over(whose: [&str; 2], of: &Event) -> Value {
+    let mut existed = that_of(whose);
+    existed["account"]["correction"] = json!(id_of(of));
+    existed
+}
+
 /// GIVEN a file the owner corrected, whose account on the main line he had read, WHEN a writer answers about it
 /// without naming that correction, THEN it is refused with his words and the correction's id and nothing is
 /// recorded; and WHEN it names it, THEN a `holds` leaves his words, his and dated, and says which run confirmed
@@ -3888,7 +3907,8 @@ fn a_later_piece_of_a_run_answers_for_what_the_owner_said_since_the_first_landed
 
         let files = of_rates(("holds", json!(true)), None);
         let third = run.tells("x/implementer#0", files);
-        assert_eq!(existed(&third), [that_of(["w", "r"])], "{wrote_over_one}");
+        let over = that_of_over(["w", "r"], &last);
+        assert_eq!(existed(&third), [over], "{wrote_over_one}");
     }
 }
 
@@ -3944,9 +3964,11 @@ fn a_correction_that_is_gone_is_refused_with_what_exists_for_the_writer_now() {
         let refusal = unseen_in(&[not_it(RATES, &one, &told)]);
         refuses_files(&run, of_rates(fits(), Some(&one)), &refusal);
         let taken = run.tells("u/implementer#0", of_rates(fits(), None));
-        let over = exists
-            .as_ref()
-            .map_or(json!("none"), |(.., whose)| that_of(*whose));
+        let over = match &exists {
+            Some((.., whose)) if since == written_over => that_of_over(*whose, &one),
+            Some((.., whose)) => that_of(*whose),
+            None => json!("none"),
+        };
         assert_eq!(existed(&taken), [over], "{since}");
     }
 }
@@ -4133,6 +4155,9 @@ fn a_part_is_answered_for_by_what_exists_of_it_for_the_writer_now() {
         let taken = run.tells_of_parts(root, "u/implementer#0", taken);
         let over = match (&anew, &wrote) {
             (Some(anew), _) => anew.each_ref().map(that_correction),
+            (None, Some((.., whose))) if since == written_over => {
+                ones.each_ref().map(|one| that_of_over(*whose, one))
+            }
             (None, Some((.., whose))) => [(); 3].map(|()| that_of(*whose)),
             (None, None) => [(); 3].map(|()| json!("none")),
         };
@@ -4141,73 +4166,191 @@ fn a_part_is_answered_for_by_what_exists_of_it_for_the_writer_now() {
 }
 
 /// GIVEN a file the owner corrected, WHEN a piece renames it in its own tree and answers for it by the name it has
-/// there, THEN it is refused without the correction and taken with it; his words stand while its run is not on the
-/// main line, whatever `rigger reset --runs` moved away; and once the main line takes the run, by a squash, a
-/// merge or a fast-forward, the file has the piece's account by its new name and his words are replaced by it, so
-/// that there is none to accept, and what he says next is over that account.
+/// there, THEN it is refused without the correction and taken with it, and a next piece that renames it again
+/// answers for the first one's account; his words stand while their run is not on the main line, whatever `rigger
+/// reset --runs` moved away; and once the main line takes the run, by a squash, a merge or a fast-forward, the file
+/// has the last piece's account by its new name, written with sight of what it replaced, and his words are replaced
+/// by the first account over them that line had under a name of the file, so that there is none to accept, and what
+/// he says next is over that account.
 #[test]
-fn the_correction_of_a_file_its_writer_renamed_is_replaced_however_the_run_lands() {
+fn the_correction_of_a_file_its_writers_renamed_is_replaced_however_the_run_lands() {
     const MOVED: &str = "moved.dat";
-    for way in WAYS {
+    // The names the pieces of the run gave the file, one after another.
+    let renamed: [&[&str]; 2] = [&[MOVED], &["between.dat", MOVED]];
+    for (way, names) in WAYS
+        .iter()
+        .flat_map(|way| renamed.map(|names| (*way, names)))
+    {
+        let case = format!("{way}: {names:?}");
         let (dir, first) = project_with_rates();
         let root = dir.path();
         let one = owner_says(root, RATES, "As the owner has it.");
         let stands = correction(PART_STANDS, "As the owner has it.", &one, &[]);
         let run = Run::on(root, ["r", "here"], "main", judged());
         let beside = tempfile::tempdir().unwrap();
-        let tree = linked_worktree(root, beside.path().join("r-u"));
-        let before = git_out(&tree, &["rev-parse", "HEAD"]);
-        git_ok_with_identity(&tree, &["mv", RATES, MOVED]);
-        git_ok_with_identity(&tree, &["commit", "-q", "-m", "work"]);
-        let commit = git_out(&tree, &["rev-parse", "HEAD"]);
+        let mut told: Vec<Event> = Vec::new();
+        let (mut before, mut was) = (git_out(root, &["rev-parse", "main"]), RATES);
+        for (unit, name) in ["u", "v"].into_iter().zip(names) {
+            let tree = linked_worktree(root, beside.path().join(format!("r-{unit}")));
+            git_ok_with_identity(&tree, &["reset", "-q", "--hard", &before]);
+            git_ok_with_identity(&tree, &["mv", was, name]);
+            git_ok_with_identity(&tree, &["commit", "-q", "-m", "work"]);
+            let commit = git_out(&tree, &["rev-parse", "HEAD"]);
 
-        let (spawn, words) = ("u/implementer#0", "As the writer has it.");
-        let says = |named: Option<&Event>| {
-            let mut files = of_rates(("account", json!(words)), named);
-            files[0]["path"] = json!(MOVED);
-            files
-        };
-        let unnamed = Run::answering(spawn, says(None)).to_string();
-        let emit = ["emit", TYPE_DECISION_MADE, &unnamed];
-        let (_, err, ok) = run_rigger_envs(&tree, &emit, &handed(run.whose(), spawn));
-        let refusal = unseen_in(&[not_named(MOVED, &one, &stands)]);
-        assert!(!ok && err.contains(&refusal), "{way}: {refusal}\nin\n{err}");
-        let told = run.tells_in(&tree, spawn, says(Some(&one)));
-        assert_eq!(existed(&told), [that_correction(&one)], "{way}");
-        run.hands_back(spawn);
-        run.is_approved(spawn);
-        git_ok_with_identity(root, &["branch", "-f", &run.item(), &commit]);
-        run.records(landed_as("u", &commit, &before));
+            let spawn = format!("{unit}/implementer#0");
+            let says = |named: Option<&Event>| {
+                let words = format!("As {unit} has it.");
+                let mut files = of_rates(("account", json!(words)), named);
+                files[0]["path"] = json!(name);
+                files
+            };
+            let (named, over) = match unit {
+                "u" => {
+                    let unnamed = Run::answering(&spawn, says(None)).to_string();
+                    let emit = ["emit", TYPE_DECISION_MADE, &unnamed];
+                    let (_, err, ok) = run_rigger_envs(&tree, &emit, &handed(run.whose(), &spawn));
+                    let refusal = unseen_in(&[not_named(name, &one, &stands)]);
+                    assert!(
+                        !ok && err.contains(&refusal),
+                        "{case}: {refusal}\nin\n{err}"
+                    );
+                    (Some(&one), that_correction(&one))
+                }
+                _ => (None, that_of_over(["u", "r"], &one)),
+            };
+            let record = run.tells_in(&tree, &spawn, says(named));
+            assert_eq!(existed(&record), [over], "{case}: {unit}");
+            told.push(record);
+            run.hands_back(&spawn);
+            run.is_approved(&spawn);
+            git_ok_with_identity(root, &["branch", "-f", &run.item(), &commit]);
+            run.records(landed_as(unit, &commit, &before));
+            (before, was) = (commit, name);
+        }
 
         let pending = read(root, RATES);
-        assert_eq!(pending[..stands.len()], stands, "{way}");
+        assert_eq!(pending[..stands.len()], stands, "{case}");
         reset_runs(root, "here");
-        assert_eq!(read(root, RATES), pending, "{way}: after the reset");
+        assert_eq!(read(root, RATES), pending, "{case}: after the reset");
 
         takes(root, way, &run.item());
-        let by_it = account(PART_STANDS, PART_WHOLE, words, &told, &[approved()]);
-        let ended = [said(PART_REPLACED_BY, &told, "")];
+        // A squash and a merge give the file its last name alone, so the main line has the last account alone.
+        let on_main = match way {
+            "a fast-forward" => &told[..],
+            _ => &told[told.len() - 1..],
+        };
+        let by = ["u", "v"].map(|unit| format!("As {unit} has it."));
+        let by = &by[..told.len()];
+        let (last, words) = (told.last().unwrap(), by.last().unwrap());
+        let by_it = account(PART_STANDS, PART_WHOLE, words, last, &[approved()]);
+        let earlier = on_main[..on_main.len() - 1].iter().zip(by);
+        let earlier = earlier.flat_map(|(record, words)| {
+            account(PART_REPLACED, PART_WHOLE, words, record, &[approved()])
+        });
+        let ended = [said(PART_REPLACED_BY, &on_main[0], "")];
         let ended = correction(PART_REPLACED, "As the owner has it.", &one, &ended);
         let was = [approved()];
         let was = account(PART_REPLACED, PART_WHOLE, "The rates.", &first, &was);
-        let replaced = [ended, was].concat();
+        let replaced: Vec<String> = earlier.chain(ended).chain(was).collect();
         let expected = [by_it, replaced.clone()].concat();
-        assert_eq!(read(root, MOVED), expected, "{way}");
+        assert_eq!(read(root, MOVED), expected, "{case}");
 
         let recorded = read_run_events(root).len();
         let (_, err, ok) = run_rigger(root, &["correct", MOVED, "--accept"]);
-        assert!(!ok, "{way}: none stands: {err}");
-        assert_eq!(read_run_events(root).len(), recorded, "{way}");
+        assert!(!ok, "{case}: none stands: {err}");
+        assert_eq!(read_run_events(root).len(), recorded, "{case}");
         let next = owner_says(root, MOVED, "As he has it now.");
-        assert_eq!(data(&next).get("supersedes"), None, "{way}");
-        assert_eq!(existed(&next), [that_of(["u", "r"])], "{way}");
+        assert_eq!(data(&next).get("supersedes"), None, "{case}");
+        let unit = ["u", "v"][told.len() - 1];
+        assert_eq!(existed(&next), [that_of_over([unit, "r"], &one)], "{case}");
         let none = [changes([0, 0, 0])];
         let expected = [
             correction(PART_STANDS, "As he has it now.", &next, &[]),
-            beneath(words, &told, PART_CORRECTED, &none),
+            beneath(words, last, PART_CORRECTED, &none),
             replaced,
         ];
-        assert_eq!(read(root, MOVED), expected.concat(), "{way}: once more");
+        assert_eq!(read(root, MOVED), expected.concat(), "{case}: once more");
+    }
+}
+
+/// GIVEN a writer whose run began before the main line renamed a file, WHEN the owner then corrects that file, the
+/// group it is in, a concept and the system, by what the main line calls the file now, THEN the writer, whose tree
+/// has the file by its old name, is refused what it says of each without naming his correction, given his words,
+/// and what names each is taken as written over it; so where the run began with work the main line has not got.
+#[test]
+fn a_writer_whose_run_began_before_a_rename_is_held_to_what_the_owner_said_after_it() {
+    for is_ahead in [false, true] {
+        let dir = project_of_parts();
+        let root = dir.path();
+        let beside = tempfile::tempdir().unwrap();
+        let tree = linked_worktree(root, beside.path().join("r-u"));
+        if is_ahead {
+            put(&tree, "src/ahead.rs", "pub fn ahead() {}\n");
+            git_ok_with_identity(&tree, &["add", "src/ahead.rs"]);
+            git_ok_with_identity(&tree, &["commit", "-q", "-m", "what main has not got"]);
+        }
+        let began = git_out(&tree, &["rev-parse", "HEAD"]);
+        let run = Run::begun(root, ["r", "r"], ["main", &began], judged());
+        commits(root, "main", || {
+            git_ok_with_identity(root, &["mv", "src/table.rs", "src/tariff.rs"]);
+        });
+
+        let parts = [
+            "src/tariff.rs".to_string(),
+            group_of(root, "src/rates.rs"),
+            concept_of(root, "docs/rates.md"),
+            ".".to_string(),
+        ];
+        let ones = parts.map(|part| owner_says(root, &part, "As the owner has it."));
+        let spawn = "u/implementer#0";
+        let telling = |named: bool| {
+            let words = "As the writer has it.";
+            let mut account = Run::telling_parts(
+                spawn,
+                json!([
+                    part_is_for("group", "src/rates.rs", words),
+                    part_is_for("concept", "docs/rates.md", words),
+                    {"of": "system", "account": words},
+                ]),
+            );
+            account["account"]["files"] = json!([{"path": "src/table.rs", "account": words}]);
+            if named {
+                let entries = [("files", 0), ("parts", 0), ("parts", 1), ("parts", 2)];
+                for ((key, at), one) in entries.into_iter().zip(&ones) {
+                    account["account"][key][at]["correction"] = json!(id_of(one));
+                }
+            }
+            account.to_string()
+        };
+        let called = [
+            "src/table.rs".to_string(),
+            part_with("group", "src/rates.rs"),
+            part_with("concept", "docs/rates.md"),
+            PART_SYSTEM.to_string(),
+        ];
+        let entries: Vec<String> = (called.iter().zip(&ones))
+            .map(|(part, one)| {
+                let told = correction(PART_STANDS, "As the owner has it.", one, &[]);
+                not_named(part, one, &told)
+            })
+            .collect();
+        let (refusal, recorded) = (unseen_in(&entries), read_run_events(root).len());
+        let envs = handed(run.whose(), spawn);
+        let emit =
+            |account: &str| run_rigger_envs(&tree, &["emit", TYPE_DECISION_MADE, account], &envs);
+        let (_, err, ok) = emit(&telling(false));
+        assert!(
+            !ok && err.contains(&refusal),
+            "ahead: {is_ahead}: {refusal}\nin\n{err}"
+        );
+        assert_eq!(read_run_events(root).len(), recorded, "ahead: {is_ahead}");
+
+        let (_, err, ok) = emit(&telling(true));
+        assert!(ok, "ahead: {is_ahead}: {err}");
+        let told = read_run_events(root).pop().unwrap();
+        let over = ones.each_ref().map(that_correction);
+        assert_eq!(existed(&told), over[..1], "ahead: {is_ahead}");
+        assert_eq!(told_of_parts(&told, "over"), over[1..], "ahead: {is_ahead}");
     }
 }
 

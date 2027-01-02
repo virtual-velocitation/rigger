@@ -1784,7 +1784,18 @@ mod tests {
             (
                 "over one",
                 over(json!({"account": {"run": "r-1", "unit": "v"}})),
-                holds(Existed::Account(of("r-1", "v"))),
+                holds(Existed::Account {
+                    whose: of("r-1", "v"),
+                    correction: None,
+                }),
+            ),
+            (
+                "over one that was written over the owner's correction",
+                over(json!({"account": {"run": "r-1", "unit": "v", "correction": "c"}})),
+                holds(Existed::Account {
+                    whose: of("r-1", "v"),
+                    correction: Some("c".to_string()),
+                }),
             ),
             (
                 "over one that could not be told",
@@ -1873,23 +1884,29 @@ mod tests {
             "a" => Existed::None,
             "b" => Existed::Untold,
             "d" => Existed::Correction("his".to_string()),
-            _ => Existed::Account(Whose {
-                run: "r-1".to_string(),
-                unit: path.to_string(),
-            }),
+            _ => Existed::Account {
+                whose: Whose {
+                    run: "r-1".to_string(),
+                    unit: path.to_string(),
+                },
+                correction: (path == "e").then(|| "his".to_string()),
+            },
         };
         let mut event = answering(json!([
             {"path": "a", "holds": true, "over": "could not be told"},
             {"path": "b", "only": "x"},
             {"path": "c", "account": "y", "more": [1]},
             {"path": "d", "holds": true, "correction": "his"},
+            {"path": "e", "holds": true},
         ]));
         let over = json!({"account": {"run": "r-1", "unit": "c"}});
+        let through = json!({"account": {"run": "r-1", "unit": "e", "correction": "his"}});
         let expected = answering(json!([
             {"path": "a", "holds": true, "over": "none"},
             {"path": "b", "only": "x", "over": "could not be told"},
             {"path": "c", "account": "y", "more": [1], "over": over},
             {"path": "d", "holds": true, "correction": "his", "over": {"correction": "his"}},
+            {"path": "e", "holds": true, "over": through},
         ]));
         say_what_existed(&mut event, existed);
         let body = |event: &Event| event.decode::<Value>().unwrap();
@@ -2027,10 +2044,13 @@ mod tests {
                 group(json!({"over": {"account": {"run": "r-1", "unit": "v"}}})),
                 read(
                     None,
-                    Existed::Account(Whose {
-                        run: "r-1".to_string(),
-                        unit: "v".to_string(),
-                    }),
+                    Existed::Account {
+                        whose: Whose {
+                            run: "r-1".to_string(),
+                            unit: "v".to_string(),
+                        },
+                        correction: None,
+                    },
                 ),
             ),
         ];
@@ -2112,10 +2132,13 @@ mod tests {
             },
             {"of": "system", "account": "z", "over": "none"},
         ]));
-        let existed = Existed::Account(Whose {
-            run: "r-1".to_string(),
-            unit: "c".to_string(),
-        });
+        let existed = Existed::Account {
+            whose: Whose {
+                run: "r-1".to_string(),
+                unit: "c".to_string(),
+            },
+            correction: None,
+        };
         let members = ["a", "a::b"].map(str::to_string).to_vec();
         let told = vec![
             (Some(members), existed),

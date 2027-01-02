@@ -1783,6 +1783,13 @@ mod tests {
         json!({"account": {"run": run, "unit": unit}})
     }
 
+    /// The same of one that was written over the correction `id`, directly or through others.
+    pub(super) fn over_through(named: &str, id: &str) -> Value {
+        let mut over = over(named);
+        over["account"]["correction"] = json!(id);
+        over
+    }
+
     /// What is read of [`FILE`] over `events`, recorded a second apart in their order.
     fn read(events: Vec<Event>, line: &LineSeen) -> FileAccount {
         let log = log(events);
@@ -2486,6 +2493,7 @@ mod tests {
                 at: at(0),
             },
             review: Review::ToCome,
+            correction: None,
         };
         let stands = |form: Form| {
             Standing::Stands(Stands {
@@ -2516,7 +2524,10 @@ mod tests {
             ('n', Says::NotRecorded),
             ('g', Says::Generated(words())),
         ];
-        let over = || Existed::Account(whose());
+        let over = || Existed::Account {
+            whose: whose(),
+            correction: None,
+        };
         // (the case, whether the file was there, what existed by the answer, what exists now, which kinds fit)
         let cases = [
             (
@@ -3054,6 +3065,7 @@ mod tests {
             let another = Writer {
                 run: "another".to_string(),
                 renamed: Some(Vec::new()),
+                ..Writer::default()
             };
             let exists = existing(&log, STREAM, &line, &another, &[FILE]).unwrap();
             assert_eq!(exists[0].existed(), existed, "{case}");
@@ -3624,6 +3636,7 @@ mod tests {
             let another = Writer {
                 run: "another".to_string(),
                 renamed: Some(Vec::new()),
+                ..Writer::default()
             };
             let exists = existing(&log, STREAM, &line(history), &another, &[FILE]).unwrap();
             let existed = Existed::Correction("1".to_string());
@@ -3667,12 +3680,17 @@ mod tests {
             history: vec!["m0", "a", "m1", "b", "c", "d", "m2", "m3"],
             ..LineSeen::default()
         };
-        let whose = |named: &str| serde_json::from_value::<Existed>(over(named)).unwrap();
+        let existed = |over: Value| serde_json::from_value::<Existed>(over).unwrap();
+        let whose = |named: &str| existed(over(named));
+        let by = |named: &str| existed(over_through(named, "1"));
         let his = |id: &str| Existed::Correction(id.to_string());
         let (off, clear) = (|| with(&[]), || Sight::Clear);
-        let unseen = |named: &str| match whose(named) {
-            Existed::Account(whose) => Sight::Without(vec![whose]),
-            other => panic!("{other:?}"),
+        let unseen = |named: &str| Sight::Without(vec![whose(named).whose().unwrap().clone()]);
+        // The account of `named`, over the correction or what else `over` has it, by a name the main line never gave
+        // the file.
+        let apart = |named: &str, over: Value| {
+            let files = json!([{"path": "between", "account": named, "over": over}]);
+            telling(named, ("files", files), Some("b"))
         };
         /// What is told of the file: the correction that stands, whose account is there or beside it and what its
         /// writer saw, each correction that ended and how.
@@ -3692,7 +3710,7 @@ mod tests {
                 "landed in its run alone",
                 [c("1"), wrote("r/u", over_one("1"), Some("b"))].concat(),
                 off(),
-                [whose("r/u"), his("1")],
+                [by("r/u"), his("1")],
                 (Some("1"), "q/x", clear(), &[]),
             ),
             (
@@ -3718,7 +3736,7 @@ mod tests {
                 ]
                 .concat(),
                 off(),
-                [whose("r/u"), his("1")],
+                [by("r/u"), his("1")],
                 (Some("1"), "q/x", clear(), &[]),
             ),
             (
@@ -3738,18 +3756,18 @@ mod tests {
                 [
                     c("1"),
                     wrote("r/u", over_one("1"), Some("b")),
-                    wrote("r/v", over("r/u"), Some("c")),
+                    wrote("r/v", over_through("r/u", "1"), Some("c")),
                 ]
                 .concat(),
                 off(),
-                [whose("r/v"), his("1")],
+                [by("r/v"), his("1")],
                 (Some("1"), "q/x", clear(), &[]),
             ),
             (
                 "on the main line",
                 [c("1"), wrote("r/u", over_one("1"), Some("b"))].concat(),
                 with(&[("b", "m2")]),
-                [whose("r/u"), whose("r/u")],
+                [by("r/u"), by("r/u")],
                 (None, "r/u", clear(), &[("1", "by r/u")]),
             ),
             (
@@ -3757,11 +3775,11 @@ mod tests {
                 [
                     c("1"),
                     wrote("r/u", over_one("1"), Some("b")),
-                    wrote("r/v", over("r/u"), Some("c")),
+                    wrote("r/v", over_through("r/u", "1"), Some("c")),
                 ]
                 .concat(),
                 with(&[("b", "m2"), ("c", "m2")]),
-                [whose("r/v"), whose("r/v")],
+                [by("r/v"), by("r/v")],
                 (None, "r/v", clear(), &[("1", "by r/u")]),
             ),
             (
@@ -3769,12 +3787,36 @@ mod tests {
                 [
                     c("1"),
                     wrote("r/u", over_one("1"), None),
-                    wrote("r/v", over("r/u"), Some("c")),
+                    wrote("r/v", over_through("r/u", "1"), Some("c")),
                 ]
                 .concat(),
                 with(&[("c", "m2")]),
-                [whose("r/v"), whose("r/v")],
+                [by("r/v"), by("r/v")],
                 (None, "r/v", clear(), &[("1", "by r/v")]),
+            ),
+            (
+                "through one of a name the main line never gave the file",
+                [
+                    c("1"),
+                    apart("r/u", over_one("1")),
+                    wrote("r/v", over_through("r/u", "1"), Some("c")),
+                ]
+                .concat(),
+                with(&[("b", "m2"), ("c", "m2")]),
+                [by("r/v"), by("r/v")],
+                (None, "r/v", clear(), &[("1", "by r/v")]),
+            ),
+            (
+                "over one without sight of it, of such a name",
+                [
+                    c("1"),
+                    apart("r/u", over("q/x")),
+                    wrote("r/v", over("r/u"), Some("c")),
+                ]
+                .concat(),
+                with(&[("b", "m2"), ("c", "m2")]),
+                [his("1"), his("1")],
+                (Some("1"), "r/v", unseen("q/x"), &[]),
             ),
             (
                 "on the main line once he had corrected it again",
@@ -3799,7 +3841,7 @@ mod tests {
                 "on the main line once he had accepted",
                 [c("1"), wrote("r/u", over_one("1"), Some("b")), accepted()].concat(),
                 with(&[("b", "m2")]),
-                [whose("r/u"), whose("r/u")],
+                [by("r/u"), by("r/u")],
                 (None, "r/u", unseen("q/x"), &[("1", "accepted a")]),
             ),
             (
@@ -3811,7 +3853,7 @@ mod tests {
                 ]
                 .concat(),
                 with(&[("b", "m2"), ("d", "m3")]),
-                [whose("r/u"), whose("s/w")],
+                [by("r/u"), by("s/w")],
                 (None, "s/w", unseen("r/u"), &[("1", "by r/u")]),
             ),
             (
@@ -3823,7 +3865,7 @@ mod tests {
                 ]
                 .concat(),
                 with(&[("b", "m3"), ("d", "m2")]),
-                [whose("r/u"), whose("r/u")],
+                [by("r/u"), by("r/u")],
                 (None, "r/u", clear(), &[("1", "by r/u")]),
             ),
             (
@@ -3864,6 +3906,7 @@ mod tests {
                 let writer = Writer {
                     run: run.to_string(),
                     renamed: Some(Vec::new()),
+                    ..Writer::default()
                 };
                 let found = existing(&log, STREAM, &line, &writer, &[FILE]).unwrap();
                 assert_eq!(found[0].existed(), existed, "{case}: for a writer of {run}");
@@ -3937,6 +3980,7 @@ mod tests {
             let writer = Writer {
                 run: run.to_string(),
                 renamed: Some(Vec::new()),
+                ..Writer::default()
             };
             let found = existing(&log, STREAM, &line, &writer, &[FILE]).unwrap();
             let Standing::Corrected(of) = &found[0] else {

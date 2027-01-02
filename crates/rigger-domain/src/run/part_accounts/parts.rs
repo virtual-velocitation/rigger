@@ -1129,7 +1129,7 @@ fn listed(called: &str, told: &PartAnswer, share: Share, address: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{began, landing, log, of, over, telling, tells};
+    use super::super::tests::{began, landing, log, of, over, over_through, telling, tells};
     use super::super::LIFE_TYPES;
     use super::*;
     use crate::code_facts::{FileFacts, Stamp};
@@ -1614,6 +1614,7 @@ mod tests {
         Writer {
             run: run.to_string(),
             renamed: Some(steps.chain([renames(None, &[])]).collect()),
+            ..Writer::default()
         }
     }
 
@@ -2300,6 +2301,15 @@ mod tests {
         Writer {
             run: run.to_string(),
             renamed: Some(vec![own, began]),
+            ..Writer::default()
+        }
+    }
+
+    /// The same of a run that began at the commit `at`, on `main`, and whose tree renamed nothing.
+    fn writer_since(at: &str) -> Writer {
+        Writer {
+            began: Some(("main".to_string(), at.to_string())),
+            ..writer("another", &[])
         }
     }
 
@@ -2347,7 +2357,7 @@ mod tests {
         let another = || writer("another", &[("src/a.rs", "src/new.rs")]);
         let untold = || Writer {
             run: "another".to_string(),
-            renamed: None,
+            ..Writer::default()
         };
         let none = Vec::new;
         let refused =
@@ -3028,6 +3038,7 @@ mod tests {
         let writer = Writer {
             run: "s".to_string(),
             renamed: Some(Vec::new()),
+            ..Writer::default()
         };
         let parts = Parts::of(&graph);
         let part = parts.part("community/1/0").unwrap();
@@ -3070,10 +3081,35 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let by_it = vec![account(PART_STANDS, "s/v"), fits([4, 4, 0])];
+        let by_then = vec![account(PART_STANDS, "s/w"), fits([4, 4, 0])];
+        // A piece wrote over his words of what was the group then, and the next over that piece's account.
+        let then_over = || {
+            let mut then = entry("group", "s/w", had);
+            then["over"] = over_through("s/v", "one");
+            let then = telling("s/w", ("parts", json!([then])), Some("c"));
+            [wrote(over("one", "group", "s/v", &["src/b.rs"])), then].concat()
+        };
         let line = || LineSeen {
             touched: vec![("m2", vec![("src/a.rs", "src/n.rs")])],
             ..line()
         };
+        // The main line gave the file its new name, and then that name to another.
+        let taken = || LineSeen {
+            touched: vec![
+                ("m2", vec![("src/a.rs", "src/n.rs")]),
+                (
+                    "m3",
+                    vec![("src/n.rs", "src/o.rs"), ("src/q.rs", "src/n.rs")],
+                ),
+            ],
+            ..line()
+        };
+        // Git shows what differs between the two commits alone, as where the run began with work of its own.
+        let apart = || LineSeen {
+            moved: vec![(["m2", "ahead"], vec![("src/n.rs", "src/a.rs")])],
+            ..line()
+        };
+        let renamed = || vec![corrects("one", "group", moved, "m2")];
         let still = || LineSeen::default();
         let group_over = || wrote(over("one", "group", "s/v", had));
         // (the case, what was recorded, git, the members the graph has, those the writer's tree has where it is
@@ -3112,6 +3148,66 @@ mod tests {
                 writer("s", &[]),
                 "src/a.rs",
                 [Some(&system), Some(&by_it)],
+            ),
+            (
+                "the run whose later piece wrote over one of its own, of a part that is no more",
+                run([both(), then_over()].concat()),
+                still(),
+                had,
+                None,
+                writer("s", &[]),
+                "src/a.rs",
+                [Some(&system), Some(&by_then)],
+            ),
+            (
+                "by the name the file had as its run began, before the main line gave it the one he named",
+                renamed(),
+                line(),
+                had,
+                None,
+                writer_since("m1"),
+                "src/a.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "by that name, where another file has the one he named by now",
+                renamed(),
+                taken(),
+                had,
+                None,
+                writer_since("m1"),
+                "src/a.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "by that name, where the run began with what the main line has not got",
+                renamed(),
+                apart(),
+                had,
+                None,
+                writer_since("ahead"),
+                "src/a.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "by the name he named, which the file had as its run began",
+                renamed(),
+                line(),
+                moved,
+                None,
+                writer_since("m2"),
+                "src/n.rs",
+                [None, Some(&group)],
+            ),
+            (
+                "none, where git cannot tell what the file was called as its run began",
+                renamed(),
+                line(),
+                had,
+                None,
+                writer_since("ahead"),
+                "src/a.rs",
+                [None, None],
             ),
             (
                 "by the name its own work gave the file",
