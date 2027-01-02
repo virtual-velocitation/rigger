@@ -121,6 +121,10 @@ view("brief", function (page) {
   function redrawBrief() {
     if (briefed) drawBrief(briefed);
   }
+  // The run the brief and its hand-over are about: the open one, else the clone's current one.
+  function briefedRun() {
+    return openRun() || page.currentRun().id;
+  }
   var askBriefOf = runAsker(
     "/api/console/run/brief",
     {
@@ -135,9 +139,7 @@ view("brief", function (page) {
         sayInBrief("The brief could not be read: " + why);
       },
     },
-    function () {
-      return openRun() || page.currentRun().id;
-    }
+    briefedRun
   );
   // ITS HAND-OVER, for the clone's current run alone, which a saved copy reads none of: the "ready to
   // merge" matter the stream holds, else the lines `rigger status` prints of it, which the run's state
@@ -148,7 +150,7 @@ view("brief", function (page) {
   }
   forgetHandOver();
   function isCurrentRun() {
-    return openRun() === "" || openRun() === page.currentRun().id;
+    return briefedRun() === page.currentRun().id;
   }
   function keepHandOver(lines, why) {
     handOver = { lines: lines, why: why };
@@ -170,9 +172,7 @@ view("brief", function (page) {
       none: handOverUnread,
       failed: handOverUnread,
     },
-    function () {
-      return openRun() || page.currentRun().id;
-    }
+    briefedRun
   );
 
   function askBrief() {
@@ -550,9 +550,7 @@ view("brief", function (page) {
   // Each line of the hand-over as its kind and its words, none where there is nothing to hand over.
   function releaseLines() {
     if (!isCurrentRun()) return [];
-    var merge = page.matters().find(function (matter) {
-      return matter.kind === "ready_to_merge";
-    });
+    var merge = page.readyToMerge();
     if (!merge) {
       return handOver.lines.map(function (line) {
         return ["release", line];

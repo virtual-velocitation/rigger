@@ -712,13 +712,18 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return { id: RUN.id, why: why };
   }
 
+  // Whether `matter` is its run's finished work, which is there to hand over.
+  function isHandOver(matter) {
+    return matter.kind === "ready_to_merge";
+  }
+
   // The clone's current run is the one whose whole id is `id`, "" where none is recorded. Another run's
   // finished work is not its to hand over: its "ready to merge" matter is dropped until the dash says
   // this one's. The dash sends matters as they change, so a run's own is kept while it stays current.
   function keepRun(id) {
     if (id !== RUN.id && NEEDS.matters) {
       NEEDS.matters = NEEDS.matters.filter(function (matter) {
-        return matter.kind !== "ready_to_merge";
+        return !isHandOver(matter);
       });
     }
     RUN.id = id;
@@ -1094,10 +1099,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       openRun: openRun,
       // The whole id of the clone's current run, or why there is none (currentRun, above).
       currentRun: currentRun,
-      // The matters as the dash last sent them (NEEDS, above), none until it has, and none in a saved
-      // copy.
-      matters: function () {
-        return NEEDS.matters || [];
+      // The "ready to merge" matter of that run as the dash last sent it (NEEDS and isHandOver, above),
+      // undefined where it holds none, until it has sent one and in a saved copy.
+      readyToMerge: function () {
+        return (NEEDS.matters || []).find(isHandOver);
       },
       // The elements that say what is next in a run, as the rail says it (nextDrawn, above), a fact in an
       // element of its own, and an element holding parts, each words or an element (fact and partsIn).
@@ -1136,7 +1141,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       onSelected: on("selected"),
       // The page could not read the run as it opened, which currentRun then says why.
       onUnread: on("unread"),
-      // The run's matters were sent (matters, above).
+      // The run's matters were sent (readyToMerge, above).
       onMatters: on("matters"),
       // The workflow was answered, whoever asked: as the page opens, when a run starts, when a closed stream
       // is recovered, and by askWorkflow.
