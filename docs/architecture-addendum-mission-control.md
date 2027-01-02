@@ -407,10 +407,14 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                file. Each part is read once, on a
                                                thread of its own
    GET /api/console/workflow            --->  the workflow the dash's own project declares today:
-                                               each stage with its needs and whether it is the one
-                                               that fans out, or why it could not be read, asked for
-                                               as the page opens, when the Theater is shown, when a
-                                               run starts and when a closed stream is recovered
+                                               each stage with its needs, its gates and whether it
+                                               is the one that fans out, or why it could not be
+                                               read. The page draws a run in it only where the run
+                                               has none on record; a run that recorded its own is
+                                               drawn in that, which reaches the page on the records
+                                               that pin it. Asked for as the page opens, when the
+                                               Theater is shown, when a run starts and when a closed
+                                               stream is recovered
    GET /api/console/words?text=         --->  the parts of the dash's own project's code each word of
                                                the text names, as `rigger graph --lookup` names them,
                                                of its first twelve words, with how many it has:
@@ -612,14 +616,16 @@ text), `GateVerdict` (the gate badges), `UnitFailed` with cause `reject` and the
 verdict record (the round pile), `UnitIntegrated` (merged), `UnitEscalated` (the lane turns
 critical), `StepTaken` (the drive lane).
 
-Of this section the tab draws the run's pieces alone today, in the workflow the project declares
-today: its stages in the order their needs give, a piece named for a stage in that stage and
-every other piece in the stage that fans out, each with its state in the words `rigger status`
-uses and the attempt it is at, a planned piece that has not started among them, at the moment the
-slider shows. A run does not record the workflow it set out with, so the tab says that the
-project's is drawn as it stands today. The pieces no stage of it holds stand after the stages.
-Where the workflow cannot be read the tab says why and lists the pieces with their states, and with
-no run it says so.
+Of this section the tab draws the run's pieces alone today, at the moment the slider shows and in
+the run's own workflow in force there: the one it recorded as it started, or at the latest later pin
+of its definition. Its stages stand in the order their needs give, a piece named for a stage in that
+stage and every other piece in the stage that fans out, each with its state in the words
+`rigger status` uses and the attempt it is at, a planned piece that has not started among them. The
+pieces no stage of it holds stand after the stages. Where the stages in force are not those the
+run's start recorded, the tab says that the workflow changed after it started. Only where none is on
+record does it draw the one the project declares today, and say that the run's own was not recorded;
+where that cannot be read either, it says why and lists the pieces with their states. With no run it
+says so.
 
 #### 6.2 Agents
 
@@ -816,12 +822,38 @@ saved.
 
 #### 6.5 Plan
 
-The unit DAG (needs edges, the critical path - the longest chain of unlanded units - drawn in
-the accent colour, each box coloured by status and captioned with its status, reject count and
-commit), the instruments (units landed, ETA to done, rounds and rejects, elapsed, tokens, mean
-landed-unit duration), token burn per unit as sparklines, and the gates table (the latest
-verdict of every gate for every unit). Tokens are the recorded usage of each unit's spawns,
-cumulative over the turns' times. ETA is remaining units times the mean landed-unit duration
+The tab draws the run's pieces as a graph, with the gates table under it, at the moment the slider
+shows and in the workflow the Theater reads the run in (6.1). The core answers all of it; the page
+draws the answer and works out nothing.
+
+Each piece is one box that names it, with an arrow from each piece to those that need it; the plan,
+the closing stage and any other single stage have none. A box stands in the column the longest chain
+of needed pieces before it gives, by id within the column, and a wide graph scrolls in a box of its
+own. Under its id a box shows its state's short tag, which colours it, `ready to build` or
+`waits for <ids>` where the rail's Next says that of a piece that has not started, how many of its
+attempts a review rejected and, once landed, its commit; its name and the words under the pointer
+hold all of it whole. The longest chain still to land, by needs and counted in pieces, has its
+arrows in the accent colour, and a line over the graph names its pieces and their number, or says
+that every piece has landed, that none is still to land, or that pieces still to land need one
+another in a circle. A piece that ended with its work unmerged is not still to land; an escalated
+one is.
+
+The gates table has a row for each piece and a column for each gate the stage of the pieces
+declares, then each other gate that a proposal of a piece names or that a piece has a run of. A cell
+says how the latest run of that gate for that piece ended, passed or failed, with its attempt where
+that is earlier than the one the piece is at, and that it ran on the merged tree where it did. A
+skip, a settle record and a gate an agent asked for are no run. With no run a cell says
+`at the run's end`, `not run` (by this run's record) or `not declared`. Where the run's own workflow
+was not recorded the columns are those others alone, and the tab says so over the table.
+
+With no run, or before it started, the tab says so; with no piece, that no plan is recorded yet or
+that the plan holds none; and it says when the plan is still being made or was not recorded.
+
+The rest of this section is not built: the instruments (units landed, ETA to done, rounds and
+rejects, elapsed, tokens, mean landed-unit duration) and token burn per unit as sparklines. Nor
+does the table show a gate as running, its round or time, how often each check ran and failed, or a
+row for the check-in or the gates at the run's end. Tokens are the recorded usage of each unit's
+spawns, cumulative over the turns' times. ETA is remaining units times the mean landed-unit duration
 less the time each in-flight unit has already spent, recomputed at every position; the mean is
 this run's when a unit has landed, this project's across its earlier runs before that, and the
 fleet's across the machine's projects before that - and the instrument names which of the
@@ -943,7 +975,9 @@ list and those words alone today.
 is at, in the order of the Theater, the one at hand highlighted: at most one line for each unit (the judge
 rules on it, or an agent is at work on it; it goes back to build; its merge is next; it is ready to
 build; it waits for units that have not landed; the closing stage runs once every piece lands) and then
-one for the gates at the run's end, failed or still to pass. Above them it says when the run is done,
+one for the gates at the run's end, failed or still to pass. The run is read in the workflow the
+Theater reads it in (6.1); only where none is on record and the project's cannot be read does the
+list say why, and that no closing stage is then told apart from the pieces. Above them it says when the run is done,
 held and by whom, or stopped on a defect of its spec; with no line and no such state it says where each
 unit that has not landed is. An agent stopped for silence and launched again is at work while that launch
 is open, which the run's own records do not say: at the newest of them every launch the page was sent
@@ -1206,7 +1240,7 @@ once and moves into the Knowledge tab unchanged; it therefore follows spec 93.
 | 94 | The console shell and the live data plane: the served page (shell, tabs, dock frame, health strip, statusline, scrubber, palette, theme, embedded fonts), the snapshot and stream endpoints, the position-addressed fold in the page, replay and the shareable URL, the statusline command and its editor registration |
 | 99 | The agent's session is in the log: transcript sources, the turn records and usage in the progress store, the live tailer, ingestion at result and step time, usage on `SpawnResult`, `StepTaken` recorded by every step |
 | 95 | Theater, Agents and the dock: lanes and phase cells, agent cards with transcript-derived activity, the drive lane, the transcript view with prompt, turns, gate evidence, diff and result, Next and Needs-you and Run |
-| 96 | The review of a piece, which has no view yet, and Plan: the review record's shape, the findings board with adversary threads and verdict cards, the code pane, governing decisions, the finding audit; the DAG with critical path, the instruments with provenance-named ETA, token burn, the gates table |
+| 96 | The review of a piece, which has no view yet, and Plan: the review record's shape, the findings board with adversary threads and verdict cards, the code pane, governing decisions, the finding audit (none of the review is built); the graph of the pieces with their needs, state and longest chain still to land, and the gates table (built, by spec 326); the instruments with provenance-named ETA and token burn (not built) |
 | 97 | Briefing, Fleet and attention: the generated brief, the fleet board over the registry with per-instance folds, the cross-project inbox, notifications, the guarded action set |
 | 98 | The Knowledge tab absorbs the inspector: the three lenses in the console with the run-activity overlay and the Memory hand-off. The old dashboard page went with spec 307, and `rigger dash` serves the console |
 
