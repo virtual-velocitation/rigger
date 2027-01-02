@@ -13,7 +13,6 @@
     .brief ul{padding-left:20px}
     .brief li{margin-bottom:6px}
     .brief .said{white-space:pre-wrap}
-    .brief .reason{display:block;color:var(--ink2)}
     /* The open run (spec 301). */
     #openTop a{color:var(--accent)}
     #openTop h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
@@ -527,7 +526,7 @@ view("brief", function (page) {
       summaryBlock(answer, lacks !== ""),
       closingBlock(answer),
       partBlock("landed", "Landed", answer.landed, landedLine),
-      partBlock("failed", "Rejects and why", answer.failed, failedLine),
+      partBlock("rejected", "Rejects and why", answer.rejected, rejectedLine),
       partBlock("decisions", "Decisions taken", answer.decisions, decisionLine),
       nextBlock(answer),
       releaseBlock(release),
@@ -718,24 +717,15 @@ view("brief", function (page) {
     );
   }
 
-  // What the failure of an attempt is called by its cause (rigger_domain::ledger), ahead of its reasons.
-  function causeParts(cause) {
-    if (cause === "reject") return [" was rejected"];
-    if (cause.startsWith("gate:")) return [" failed the check"];
-    if (cause === "git-refused") return [" was refused by git"];
-    return [" failed, its cause: ", page.fact(cause)];
-  }
-
-  function failedLine(failed) {
-    var reasons = failed.reasons.map(function (reason) {
-      var line = textEl("div", "reason", "");
-      line.appendChild(said(reason));
-      return line;
-    });
+  // An attempt a review rejected in one line: why, where anything says, and how many findings more.
+  function rejectedLine(rejected) {
     return lineOf(
       "li",
-      failed.cause,
-      [page.fact(failed.unit), ", attempt ", page.fact(failed.attempt)].concat(causeParts(failed.cause), reasons)
+      "reject",
+      [page.fact(rejected.unit), ", attempt ", page.fact(rejected.attempt), " was rejected"].concat(
+        rejected.why ? [" - ", said(rejected.why)] : [],
+        rejected.more ? [" (further findings: ", page.fact(rejected.more), ")"] : []
+      )
     );
   }
 

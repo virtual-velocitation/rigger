@@ -332,7 +332,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                and how many of its records could not be read; and
                                                what came of it: its closing account and who
                                                checked it, each piece's account, each piece that
-                                               landed, every failed attempt with its reason and
+                                               landed, each attempt a review rejected with one
+                                               sentence of why and
                                                each decision with what replaced it, each of these
                                                parts but the closing account with how many of its
                                                own records could not be read
@@ -770,8 +771,11 @@ no run is recorded or why the run could not be read. In order it holds:
 - Landed: one line for each piece that landed, with the first sentence of its account, or, of a piece with
   none, of its criterion, said to be what was asked; when it landed; the first 7 characters of its commit;
   how many rejects came before; and that something was not done where its account says so;
-- Rejects and why: every failed attempt in the order recorded, with what the review required, git's
-  refusal, the check it failed, or its cause;
+- Rejects and why: one line for each attempt a review rejected, of a piece, the plan or any other step, in
+  the order recorded, with the first sentence of why, the first finding the review required or else its own
+  words, and how many findings more there were. What rigger refused itself, such as a record or a plan's
+  commit, and what failed for any other cause stand in the run's story, and a landed piece's count of
+  rejects is of these lines;
 - Decisions taken: each decision of the run with who recorded it, its words whole and what replaced it;
 - What happens next: what the console's rail lists under Next, drawn by the same function, with the run's
   state ahead of it where one holds: done, held and by whom, stopped on a defect of its spec, or, of a run
