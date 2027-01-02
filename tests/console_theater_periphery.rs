@@ -29,7 +29,7 @@ use rigger::console::plan::plan;
 use rigger::console::theater::{theater, DeclaredStage, META_STAGES};
 use rigger::dash::WorkflowView;
 use rigger::eventstore::Event;
-use rigger::run::RunStarted;
+use rigger::run::{carrying_workflow, RunStarted, META_DEFINITION};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -411,7 +411,9 @@ fn the_theater_says_that_the_workflow_changed_from_the_pin_on_that_changed_it() 
 /// THE THREE VIEWS DRAW THE WORKFLOW THE RUN RECORDED (spec 326), given a run on the record whose workflow
 /// differs from the project's file as it stands, WHEN its console is open, THEN the built dash's page, by the
 /// core it serves, draws the Theater in the recorded stages, without a word of the file, and the rail and the
-/// Plan tell the recorded closing stage apart from the piece, which by the file is a piece too.
+/// Plan tell the recorded closing stage apart from the piece, which by the file is a piece too; AND once a
+/// record comes that pins a workflow without that stage, the three draw the run in that one, where it is a
+/// piece, and the Theater says that the workflow changed; AND stepped back, as they did before that pin.
 #[test]
 fn the_built_dash_draws_a_run_in_the_workflow_it_recorded() {
     let project = temp_store_project();
@@ -440,25 +442,39 @@ fn the_built_dash_draws_a_run_in_the_workflow_it_recorded() {
             ("UnitIntegrated", r#"{"id":"plan"}"#),
         ],
     );
+    let pin = ev("DecisionMade", r#"{"id":"d-1"}"#).with_meta(META_DEFINITION, "2");
+    let without_it = recorded(&[("plan", &[]), ("implement", &["plan"])]);
+    seed_on_the_run(root, carrying_workflow(pin, &without_it));
 
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let drive = over_the_theater(&format!(
         r#"
         askedWorkflow.forEach(function(answer){{ answer(true, {workflow}); }}); await settle();
-        const WAITS = ["not started", "none yet"];
-        same(shown(), ["plan", [HEAD, [["plan", "integrated", "1"]]],
-          "implement", "Fans out into the pieces of the work, after plan.", [HEAD, [["u"].concat(WAITS)]],
-          "wrap-up", "After implement.", [HEAD, [["wrap-up"].concat(WAITS)]]], "the Theater");
-        const lines = document.getElementById("next").kids[0].kids.map(function(li){{ return li.kids[1].textContent; }});
-        same(lines, ["u is ready to build", "wrap-up runs once every piece lands: 0 of 1 landed"], "the rail");
-        tab("plan"); await settle();
-        same(document.getElementById("planPieces").kids.map(function(kid){{ return kid.textContent; }}), ["u"], "the Plan");
+        const WAITS = ["not started", "none yet"], PLAN = ["plan", [HEAD, [["plan", "integrated", "1"]]]];
+        const FANS_OUT = ["implement", "Fans out into the pieces of the work, after plan."];
+        const U = ["u"].concat(WAITS), WRAP_UP = ["wrap-up"].concat(WAITS), READY = "u is ready to build";
+        const draw = async function(when, theater, rail, plan){{
+          tab("theater"); await settle(); same(shown(), theater, when + ": the Theater");
+          const lines = document.getElementById("next").kids[0].kids.map(function(li){{ return li.kids[1].textContent; }});
+          same(lines, rail, when + ": the rail");
+          tab("plan"); await settle();
+          const pieces = document.getElementById("planPieces").kids.filter(function(kid){{ return kid.tagName === "foreignObject"; }});
+          same(pieces.map(function(kid){{ return kid.textContent; }}), plan, when + ": the Plan"); }};
+        const asStarted = [PLAN.concat(FANS_OUT, [[HEAD, [U]], "wrap-up", "After implement.", [HEAD, [WRAP_UP]]]),
+          [READY, "wrap-up runs once every piece lands: 0 of 1 landed"], ["u"]];
+        const asPinned = [[CHANGED].concat(PLAN, FANS_OUT, [[HEAD, [U, WRAP_UP]]]), [READY, "wrap-up waits for these to land: u"], ["u", "wrap-up"]];
+        await draw("as it started", ...asStarted);
+        source.on.event({{ data: JSON.stringify(pin) }}); await draw("at the pin", ...asPinned);
+        slide(SNAPSHOT.head); await draw("before the pin", ...asStarted);
+        key("End"); await draw("at the pin again", ...asPinned);
         "#,
         workflow = json_at(&served, WORKFLOW),
     ));
     let drive = format!(
-        "Object.assign(SNAPSHOT, {snapshot});\n{}",
+        r#"Object.assign(SNAPSHOT, {snapshot});
+        const pin = SNAPSHOT.events.pop(); SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;
+        {}"#,
         over_the_served_core(state.path(), &drive),
         snapshot = json_at(&served, "/api/console/snapshot"),
     );
