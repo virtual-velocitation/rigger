@@ -1172,8 +1172,8 @@ pub struct Emitted {
 /// fails is told as that, never as a failed emit.
 ///
 /// `line` shows what of every run's work is on the main line, by which an account that answers about
-/// files or tells what parts of the project are for is recorded with which account of each existed, and
-/// `head` opens the code view of the emitter's tree, which the last of these alone reads, for the members
+/// files or tells what parts of the project are for is recorded with which account of each, or correction by the
+/// owner, existed, and `head` opens the code view of the emitter's tree, which the last of these alone reads, for the members
 /// each part has ([`check_emit`](rigger_graph::contextgraph::check_emit)).
 pub fn emit_event<'g, G: std::ops::Deref<Target = dyn RecordFold + 'g>>(
     store: &dyn EventStore,

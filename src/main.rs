@@ -434,8 +434,9 @@ say what a part of the project is for, in the owner's\n                         
 words: a file, the id of a group or a concept, or `.` for\n                              \
 the system, as `rigger graph --show` takes it. `--show`\n                              \
 then gives them as what it is for, with the account it\n                              \
-had beside them, until the part is corrected again or\n                              \
-that account is accepted. Prints what `--show` then says.\n                              \
+had beside them, until the part is corrected again, that\n                              \
+account is accepted or one written over them is on the\n                              \
+main line. Prints what `--show` then says.\n                              \
 The owner's own act: refused in a run\n            \
 --accept                  instead of the words: accept the account beside the\n                              \
 correction that stands, which ends that; refused where\n                              \
