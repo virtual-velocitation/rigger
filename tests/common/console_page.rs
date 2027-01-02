@@ -194,8 +194,8 @@ fn page_elements(page: &str) -> Value {
 
 /// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
-/// `asked`, each for what is owed in `askedOwed`, for the agents in `askedAgents`, for the projects in
-/// `askedFleet`, each about one run in `askedRun` with its `url`, each for the project's workflow
+/// `asked`, each for what is owed in `askedOwed`, for the agents in `askedAgents`, each for one
+/// of them in `askedAgent` with its `url`, for the projects in `askedFleet`, each about one run in `askedRun` with its `url`, each for the project's workflow
 /// in `askedWorkflow`, each for the parts typed words name in `askedWords`, each for one part of the
 /// code in `askedPart` with its `url`, each for the records of one part in `askedPartRecords` with its
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
@@ -314,7 +314,7 @@ const WebAssembly = { instantiate: function(){
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
-const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
+const asked = [], askedOwed = [], askedAgents = [], askedAgent = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
 const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], askedMessages = [], fetched = [], askedState = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
@@ -330,6 +330,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (url === "/api/console/owed") askedOwed.push(answer);
   else if (url === "/api/console/understanding/file") askedUnderstanding.push(answer);
   else if (url === "/api/console/agents") askedAgents.push(answer);
+  else if (url.startsWith("/api/console/agent?")) askedAgent.push(answer);
   else if (url === "/api/instances") askedFleet.push(answer);
   else if (url === "/api/state") askedState.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
