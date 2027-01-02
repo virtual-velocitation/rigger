@@ -1649,6 +1649,26 @@ mod tests {
         assert_eq!(clones, ["a", "b"].map(clone), "one receipt says both");
     }
 
+    /// WHERE IT STARTED IN THE OTHER CLONE BOUNDS WHAT IT WAS GIVEN THERE (spec 245): a session new to a clone
+    /// starts there behind the message that clone's furthest reader is at, so it was not given that one
+    /// there and is handed it in the clone it came from, while what came after it there it is not handed
+    /// again.
+    #[test]
+    fn a_session_is_handed_what_the_other_clone_held_before_it_started_there() {
+        let backend = memory();
+        for name in ["a", "b", "c"] {
+            records(&backend, name);
+        }
+        let (in_a, in_b) = (session("a", "s"), session("b", "s"));
+        assert_eq!(handed(&backend, &in_a), [""; 0]);
+        say(&of(&backend, "c"), "one").unwrap();
+        assert_eq!(handed(&backend, &session("b", "t")), ["one"]);
+        say(&of(&backend, "c"), "two").unwrap();
+        assert_eq!(handed(&backend, &in_b), ["two"], "it starts behind one");
+        assert_eq!(handed(&backend, &in_a), ["one"], "given in neither");
+        assert_eq!(handed(&backend, &in_a), [""; 0], "once");
+    }
+
     /// A CLONE WHOSE ONLY RECORD IS A RECEIPT (spec 245) has not recorded: a message with no label sent
     /// after it is not sent to that clone.
     #[test]
@@ -1960,5 +1980,37 @@ mod tests {
         say(&of(&backend, "a"), "two").unwrap();
         let ungiven = heard.hear_ungiven(&store, &reader, &unmarked);
         assert_eq!(texts(ungiven.unwrap()), ["two"]);
+    }
+
+    /// A READER THAT MARKS NOTHING PASSES OVER WHAT ITS SESSION WAS GIVEN IN ANOTHER CLONE (spec 245), by the
+    /// rule a look has: one open before the hand-over there leaves that message out of what is ungiven, one
+    /// that begins after it hears nothing of it, and both hear the next, which a look then hands over.
+    #[test]
+    fn a_reader_that_marks_nothing_passes_over_what_its_session_was_given_in_another_clone() {
+        let backend = memory();
+        for name in ["a", "b", "c"] {
+            records(&backend, name);
+        }
+        let (in_a, in_b) = (session("a", "s"), session("b", "s"));
+        for reader in [&in_a, &in_b] {
+            assert_eq!(handed(&backend, reader), [""; 0]);
+        }
+        let store = of(&backend, "b");
+        let mut open = Heard::of(&store, &in_b, &unmarked).unwrap();
+        let ungiven = |heard: &mut Heard| {
+            let heard = heard.hear_ungiven(&store, &in_b, &unmarked);
+            texts(heard.unwrap())
+        };
+        say(&of(&backend, "c"), "one").unwrap();
+        assert_eq!(handed(&backend, &in_a), ["one"]);
+        assert_eq!(ungiven(&mut open), [""; 0], "handed in the other clone");
+        let mut begun = Heard::of(&store, &in_b, &unmarked).unwrap();
+        let hear = |heard: &mut Heard| texts(heard.hear(&store, &in_b).unwrap());
+        assert_eq!(hear(&mut begun), [""; 0], "one that begins after");
+
+        say(&of(&backend, "c"), "two").unwrap();
+        assert_eq!(ungiven(&mut open), ["two"]);
+        assert_eq!(hear(&mut begun), ["two"]);
+        assert_eq!(handed(&backend, &in_b), ["two"], "as a look hands it");
     }
 }

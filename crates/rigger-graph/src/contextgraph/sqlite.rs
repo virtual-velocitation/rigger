@@ -8152,6 +8152,28 @@ mod tests {
         }
     }
 
+    /// A RECEIPT FOLDS TO NOTHING (spec 245): what an orchestrator's reader was given is the loop's own
+    /// record, so the graph holds no decision of it, while the same kind of record without rigger's
+    /// mark, as `rigger emit` sends one, is a decision like any other.
+    #[test]
+    fn a_receipt_of_what_a_reader_was_given_folds_to_no_decision() {
+        use rigger_domain::run::stamp::META_RIGGERS_OWN;
+        use rigger_domain::telling::receipt;
+        let p = Projector::open(":memory:", "test").unwrap();
+        let entered = |position: u64| {
+            let given = [("m-1".to_string(), 1)];
+            let mut entered = receipt("a-group", "s", &given, Vec::new());
+            entered.position = position;
+            entered
+        };
+        let mut emitted = entered(2);
+        emitted.meta.remove(META_RIGGERS_OWN);
+        crate::test_support::folds(&p, &[entered(1), emitted.clone()]);
+        let decisions = p.nodes_of_kind(KIND_DECISION).unwrap();
+        let ids: Vec<String> = decisions.into_iter().map(|node| node.id).collect();
+        assert_eq!(ids, [rigger_domain::run::graph_node_id(&emitted).unwrap()]);
+    }
+
     #[test]
     fn whole_reads_the_full_projection_excludes_invalidated_edges_and_scopes_by_project() {
         // Spec 45, criterion 2: `whole()` is the DIRECT read the `/api/graph` provider consults -

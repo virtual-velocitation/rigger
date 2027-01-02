@@ -4393,18 +4393,46 @@ fn a_terminals_read_prints_nothing_a_session_was_given_and_a_new_session_is_give
 /// ONE SESSION IN TWO CLONES (spec 245): given two clones on one host, a message for the second alone and a
 /// later one for every clone, when a session is handed the later one in the first clone and then makes a
 /// call from the second, then it is handed the one for that clone and not the later one again; and a
-/// session that starts in the second after it is handed neither.
+/// session that starts in the second after it is handed neither. Its watch and its server in the second
+/// clone tell it of no more than that: the one for that clone, and not the one it was handed in the first.
 #[test]
 fn a_session_that_looks_from_a_second_clone_is_given_what_it_was_not_given_in_the_first() {
-    let three = Clones::on_one_record(3, 2);
+    let (three, host) = (Clones::on_one_record(3, 2), HostsRecord::new());
     three.records_as(2, "docs");
     let (engine, console, docs) = (three.root(0), three.root(1), three.root(2));
-    let for_docs = say_about(engine, "engine", &["to:docs"], "for docs");
+    let docs_id = say_about(engine, "engine", &["to:docs"], "for docs");
     let for_all = say(engine, "engine", "for all");
-    let for_docs = three.line(0, "engine", &for_docs, "about to:docs | for docs");
+    let for_docs = three.line(0, "engine", &docs_id, "about to:docs | for docs");
     let for_all = three.line(0, "engine", &for_all, "for all");
     assert_eq!(call_of(console, "s"), given(&[for_all]));
-    assert_eq!(call_of(docs, "s"), given(&[for_docs]));
+
+    host.is_in("s");
+    let config = host.0.path().to_str().unwrap();
+    let in_s = [
+        (rigger::claude_typed::SESSION_ENV, "s"),
+        ("CLAUDE_CONFIG_DIR", config),
+    ];
+    let watched = run_rigger_envs_ok(docs, &["watch", "--once"], &in_s);
+    assert_eq!(watched, format!("{for_docs}\n"), "its watch there");
+    let mut server = tools_of(docs, "docs", &in_s);
+    declared_to(&mut server, "claude-code");
+    server.initialized();
+    let noticed = |id: &str, about: &str| push_of(&format!("message {id} | {about}from engine"));
+    assert_eq!(
+        server.pushed_within(PUSHED_WITHIN),
+        noticed(&docs_id, "about to:docs | ")
+    );
+    let later = say_about(engine, "engine", &["to:docs"], "later");
+    assert_eq!(
+        server.pushed_within(PUSHED_WITHIN),
+        noticed(&later, "about to:docs | "),
+        "the next push, so none of the one it was handed in the first"
+    );
+    server.finish_within(PUSHED_WITHIN);
+    let later = three.line(0, "engine", &later, "about to:docs | later");
+    let for_docs = [for_docs, later];
+
+    assert_eq!(call_of(docs, "s"), given(&for_docs));
     assert_eq!(call_of(docs, "new"), json!({}), "a new session there");
     assert_eq!(call_of(console, "s"), json!({}), "back in the first");
 }
@@ -4532,6 +4560,22 @@ fn a_receipt_is_in_no_list_of_decisions_and_an_emitted_one_counts_for_nothing() 
     );
     assert_eq!(call(console), json!({}), "the true one does");
     assert_eq!(listed(), before, "no receipt is listed");
+
+    // The graph takes records in as the next one is emitted, and its lookup ranks its decisions.
+    let later = json!({"id": "d-later", "summary": "a session of an orchestrator reads on"});
+    run_rigger_ok(console, &["emit", "DecisionMade", &later.to_string()]);
+    let looked = run_rigger_ok(console, &["graph", "--lookup", "session orchestrator"]);
+    // Whatever their rank: the two records that are decisions and hold the words, and no receipt.
+    let decisions: std::collections::BTreeSet<&str> = looked
+        .lines()
+        .filter_map(|line| line.strip_prefix("- prose:decision "))
+        .filter_map(|hit| hit.split(':').next())
+        .collect();
+    assert_eq!(
+        decisions,
+        std::collections::BTreeSet::from(["d-later", "told-by-hand"]),
+        "{looked}"
+    );
 }
 
 /// ON BOTH KINDS OF STORE (spec 245): the same looks, through a local file's store and through a server's,
@@ -4663,6 +4707,34 @@ fn a_sessions_hook_command_and_server_share_its_receipts_as_its_host_changes_ses
     }
     assert_eq!(run_rigger_ok(console, &["say", "--read"]), "", "a terminal");
     assert_eq!(read_run_events(two.shared.path()).len(), before);
+    server.finish_within(PUSHED_WITHIN);
+}
+
+/// A SESSION THAT STARTS IS WOKEN FOR WHAT WAITS (spec 245): given a server that pushed its idle session a
+/// notice of a message no reader of the clone was handed, when its host goes on as another session, then
+/// that session is pushed the notice too, and is handed the message once.
+#[test]
+fn a_session_its_host_goes_on_as_is_pushed_what_the_one_before_it_was_not_handed() {
+    let (two, host) = (Clones::on_one_record(2, 2), HostsRecord::new());
+    let (engine, console) = (two.root(0), two.root(1));
+    host.is_in("first");
+    let config = host.0.path().to_str().unwrap();
+    let handed = [
+        (rigger::claude_typed::SESSION_ENV, "first"),
+        ("CLAUDE_CONFIG_DIR", config),
+    ];
+    let mut server = tools_of(console, "console", &handed);
+    declared_to(&mut server, "claude-code");
+    server.initialized();
+    let id = say(engine, "engine", "one");
+    let noticed = push_of(&format!("message {id} | from engine"));
+    assert_eq!(server.pushed_within(PUSHED_WITHIN), noticed, "the first");
+
+    host.is_in("new");
+    assert_eq!(server.pushed_within(PUSHED_WITHIN), noticed, "the new one");
+    let line = two.line(0, "engine", &id, "one");
+    assert_eq!(messages_given(&mut server), as_text(&heard(&[line])));
+    assert_eq!(messages_given(&mut server), as_text(NOTHING_NEW), "once");
     server.finish_within(PUSHED_WITHIN);
 }
 
