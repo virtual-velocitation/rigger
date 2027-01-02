@@ -86,7 +86,9 @@ reuses that verdict for the same commit instead of running the gate again.
   where the project's test helpers live and reused when it exists; when a second test home needs
   one the first already spells, it moves to the shared home and both call it, no assertion or
   expected value changed. Duplication you did not write is the tree's debt: your hand-over names
-  it and you do not lift it, and a lift's call-site rewrite does not make a statement yours.
+  it and you do not lift it; record it once as a `DecisionMade` naming the files and saying that
+  its fix is owed, which the orchestrator makes an obligation. A lift's call-site
+  rewrite does not make a statement yours.
   Check: each shape you add was looked up where the project's test helpers live, and each
   behaviour your tests check over several values reads as one table.
 - **Every sentence about the changed behaviour is true at head.** The doc comments of each item
@@ -152,8 +154,9 @@ is pedantic. An unmet criterion counts only where it is this piece's own, and wh
 share one, only for the part this piece was given. Code the change broke is its builder's to mend,
 in any file and in any round, however many rounds missed it. Code that was already wrong before the
 change does not stop it, unless this piece cannot meet its criterion without mending it: record it
-once as a `LessonLearned` naming the file, and leave it out of the review. Where a piece of this
-run that has already landed made it wrong, that is a point for the decider.
+once as a `DecisionMade` naming the file and the principle or promise it breaks and saying that its
+fix is owed, which the orchestrator makes an obligation, and leave it out of the review. Where a
+piece of this run that has already landed made it wrong, that is a point for the decider.
 
 In a meeting a point is mended where it is raised. Every real flaw is said there: wrong code, a
 Done-when criterion left unmet, a missing test for a behaviour a Done-when criterion names, a breach
