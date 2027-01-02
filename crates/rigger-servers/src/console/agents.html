@@ -293,10 +293,6 @@ view("agents", function (page) {
     return textEl("p", "hint none elsewhere", words);
   }
 
-  function tokensText(tokens) {
-    return tokens + " tokens";
-  }
-
   // The agent's role and state, with how long it ran or how long ago it last reported, and its tokens.
   function standsParts(answer) {
     var parts = [textEl("span", "role", answer.role), textEl("span", "state", answer.state.replace("-", " "))];
@@ -315,7 +311,7 @@ view("agents", function (page) {
         ? textEl("span", "hint none", "how long it ran is not recorded")
         : textEl("span", "ran", "ran " + result.ran_s + "s")
     );
-    if (result.tokens !== null) parts.push(textEl("span", "tokens", tokensText(result.tokens)));
+    if (result.tokens !== null) parts.push(textEl("span", "tokens", page.tokensText(result.tokens) + " tok"));
     return parts;
   }
 
@@ -384,7 +380,7 @@ view("agents", function (page) {
     var turns = result.turns === 1 ? " turn" : " turns";
     return [heading].concat(
       ended,
-      result.tokens === null ? notRecorded("No tokens were recorded.") : textEl("p", "tokens", tokensText(result.tokens)),
+      result.tokens === null ? notRecorded("No tokens were recorded.") : textEl("p", "tokens", page.tokensText(result.tokens) + " tokens"),
       result.turns === null ? notRecorded("No count of turns was recorded.") : textEl("p", "turns", result.turns + turns)
     );
   }

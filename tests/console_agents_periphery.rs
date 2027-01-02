@@ -878,13 +878,13 @@ fn the_pane_reads_the_built_dashs_pages_whatever_moment_the_slider_is_at() {
         (
             built,
             "done",
-            json!([["tokens", "4321 tokens"]]),
+            json!([["tokens", "4k tok"]]),
             json!([]),
             ended(
                 &recorded,
                 json!([
                     ["said", "<b>built</b>\n\nall of it"],
-                    ["tokens", "4321 tokens"],
+                    ["tokens", "4k tokens"],
                     ["turns", "7 turns"]
                 ]),
             ),
@@ -1027,7 +1027,7 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
             json!([
                 ["state", "done"],
                 ["ran", "ran 30s"],
-                ["tokens", "4321 tokens"]
+                ["tokens", "4k tok"]
             ]),
             json!([]),
             json!([
@@ -1067,7 +1067,7 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
                     "agentResult",
                     [
                         ["said", "<b>built</b>\n\nall of it"],
-                        ["tokens", "4321 tokens"],
+                        ["tokens", "4k tokens"],
                         ["turns", "7 turns"]
                     ]
                 ],
@@ -1154,7 +1154,7 @@ fn the_pane_shows_each_part_of_the_agent_the_address_names() {
                 "done",
                 json!({"resumed": true, "result": outcome(Some(0), " \n", "", [Some(0); 2])}),
             ),
-            json!([["state", "done"], ["ran", "ran 0s"], ["tokens", "0 tokens"]]),
+            json!([["state", "done"], ["ran", "ran 0s"], ["tokens", "0 tok"]]),
             json!([["none sent"]]),
             json!([
                 ["agentRecords", [["none"]]],
@@ -1270,7 +1270,7 @@ fn the_pane_keeps_the_agent_current_while_it_is_at_work_and_once_as_it_ends() {
         await list(ENDED); asks(4, "which is still awaited as it ends"); await answer(WORKING);
         await list(ENDED); asks(5, "once more now that it ended"); await answer(DONE);
         same([shown(), stands(), pane().at(-1)[1], folds()], [START.concat("agentRecords", "agentResult"),
-          ["implementer", "done", "ran 30s", "4321 tokens"], [["said", "built"], ["tokens", "4321 tokens"], ["turns", "7 turns"]], [false, true]], "its end");
+          ["implementer", "done", "ran 30s", "4k tok"], [["said", "built"], ["tokens", "4k tokens"], ["turns", "7 turns"]], [false, true]], "its end");
         await list(ENDED); await list(ENDED); await list(null); asks(5, "and no more");
         await list(MANY); asks(6, "another is chosen where the run has it no more");
         links()[5].click(); await settle(); asks(7, "a person picks one");

@@ -1256,6 +1256,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // reader's own zone and format.
       whenText: whenText,
       timeText: timeText,
+      // A count of tokens in short (tokensText, below).
+      tokensText: tokensText,
     };
   }
 
@@ -1530,6 +1532,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // A time of the record, `at`, which it gives in words, for the reader.
   function timeText(at) {
     return whenText(Date.parse(at) / 1000);
+  }
+
+  // `count` tokens in whole thousands, rounded down so that "at least" stays true of it, and whole under one.
+  function tokensText(count) {
+    return count < 1000 ? String(count) : Math.floor(count / 1000) + "k";
   }
 
   // The moment the slider is at, null while that is live. Until the run has loaded it is the one written in

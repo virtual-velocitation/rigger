@@ -216,8 +216,8 @@ fn each_figure_of_the_brief_is_told_apart_from_the_others() {
 #[test]
 fn the_line_of_figures_says_what_the_agents_spent_in_tokens() {
     let rows = [
-        json!(["tokens-at-least", "1110", "3", "4"]),
-        json!(["tokens", "1010"]),
+        json!(["tokens-at-least", "1k", "3", "4"]),
+        json!(["tokens", "1k"]),
         json!(["tokens-unrecorded"]),
         json!(["tokens", "0"]),
     ];
@@ -228,6 +228,26 @@ fn the_line_of_figures_says_what_the_agents_spent_in_tokens() {
             same(drawn()[1][4], {row}, "the tokens");"#
         ));
         drive_page(&opened(), "UTC", true, &drive, case);
+    }
+}
+
+/// A COUNT OF TOKENS IN SHORT: whole thousands, never more than were counted, and the count itself under one.
+#[test]
+fn the_line_of_figures_gives_the_tokens_in_thousands() {
+    let (_, records, _) = token_runs().into_iter().next().expect("a run");
+    let mut brief = whole_brief_of(records, "", Archive::Read);
+    for (sum, short) in [
+        (999, "999"),
+        (1_000, "1k"),
+        (1_999, "1k"),
+        (104_459_877, "104459k"),
+    ] {
+        brief["tokens"] = json!({"sum": sum, "reported": 1, "results": 1});
+        let drive = over_a_brief(&format!(
+            r#"await settle(); await answer(true, {brief});
+            same(drawn()[1][4], ["tokens", "{short}"], "the tokens");"#
+        ));
+        drive_page(&opened(), "UTC", true, &drive, short);
     }
 }
 
@@ -265,7 +285,7 @@ fn the_line_of_figures_says_the_tokens_of_a_run_rigger_drove() {
             r#"await settle(); await answer(true, {brief});
             const figures = drawn().find(function(block){{ return block[0] === "figures"; }}).slice(1);
             same(figures.filter(function(row){{ return row[0].startsWith("tokens"); }}),
-              [["tokens-at-least", "4321", "2", "3"]], "the tokens");"#
+              [["tokens-at-least", "4k", "2", "3"]], "the tokens");"#
         ));
         drive_page(&opened(), "UTC", true, &drive, case);
     };
