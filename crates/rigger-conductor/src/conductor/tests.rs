@@ -54335,6 +54335,358 @@ fn a_writer_is_given_the_account_and_the_dispute_of_each_file_it_starts_from_or_
     }
 }
 
+/// `inner`, with what the owner records while a session works, `acts` by its spawn: after what that is started
+/// with is settled, and before it emits anything. Each refusal a session ended on is kept, in order.
+struct WhileItWorks<'a> {
+    inner: &'a Stub,
+    store: &'a Store,
+    acts: HashMap<String, Vec<Event>>,
+    refusals: Mutex<Vec<String>>,
+}
+
+impl AgentDriver for WhileItWorks<'_> {
+    fn spawn(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        if let Some(acts) = self.acts.get(&opts.id) {
+            (self.store)
+                .append(STREAM, ExpectedRevision::Any, acts)
+                .unwrap();
+        }
+        let ended = self.inner.spawn(agent, prompt, opts, emit);
+        if let Some(refused) =
+            (ended.as_ref().err()).filter(|e| carries_marker(e, EMIT_REFUSED_MARKER))
+        {
+            (self.refusals.lock().unwrap()).push(strip_failure_marker(refused));
+        }
+        ended
+    }
+}
+
+/// The key under which an account tells of `part`, a file by its path or the system by `.`, and its entry there.
+fn entry_of(part: &str) -> (&'static str, Value) {
+    match part {
+        "." => ("parts", json!({"of": "system"})),
+        path => ("files", json!({"path": path})),
+    }
+}
+
+/// The owner's correction `id` of what `part` ([`entry_of`]) is for, which ends his correction `ends`, if any.
+fn corrects(id: &str, part: &str, ends: &str) -> Event {
+    let (key, mut entry) = entry_of(part);
+    entry["account"] = json!(format!("It is as {id} says."));
+    let account = json!({"of": "correction", key: [entry]});
+    let mut decision = json!({"id": id, "summary": "s", "account": account});
+    if !ends.is_empty() {
+        decision["supersedes"] = json!(ends);
+    }
+    crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, decision)
+}
+
+/// What a session of `s` emits whose account says what each part of `says` ([`entry_of`]) is for, naming the
+/// correction beside that, if any.
+fn account_naming(says: &[(&str, &str)]) -> Vec<(String, Value)> {
+    let mut account = piece_account("s", SAME_AS_BEFORE, "");
+    (account["account"]["files"], account["account"]["parts"]) = (json!([]), json!([]));
+    for (part, named) in says {
+        let (key, mut entry) = entry_of(part);
+        entry["account"] = json!("It counts.");
+        if !named.is_empty() {
+            entry["correction"] = json!(named);
+        }
+        let entries = account["account"][key].as_array_mut().unwrap();
+        entries.push(entry);
+    }
+    vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)]
+}
+
+/// Run `cfg` in `repo` over `st` under `driver`, the writer of `s` grounded on `a.rs` alone, the owner recording
+/// `acts` by spawn as each works ([`WhileItWorks`]), and no account recorded but those `driver` emits: how the run
+/// ended and each refusal a session ended on.
+fn run_as_the_owner_acts(
+    cfg: &Config,
+    (repo, st): (&Path, &Store),
+    driver: &Stub,
+    acts: HashMap<String, Vec<Event>>,
+) -> (Result<RunState, Error>, Vec<String>) {
+    let acting = WhileItWorks {
+        inner: driver,
+        store: st,
+        acts,
+        refusals: Mutex::new(Vec::new()),
+    };
+    let accounting = Accounting {
+        inner: &acting,
+        withheld: driver.emits_by_spawn_id.keys().cloned().collect(),
+    };
+    let grounder = StubGrounder {
+        by_query: HashMap::from([("s".to_string(), named(&["a.rs"]))]),
+    };
+    let root = repo.to_str().unwrap();
+    let deps = Deps {
+        run_branch: branch_of(root),
+        repo: root.to_string(),
+        grounder: Some(&grounder),
+        ..stub_deps(st, &accounting, Vec::new())
+    };
+    let ended = run(cfg, &deps);
+    (ended, snapshot(&acting.refusals))
+}
+
+/// The spawn of the implementer of `s` at `attempt` that `ordinal` uncharged reruns came before.
+fn writer_at((attempt, ordinal): (u32, u32)) -> String {
+    spawn_retry_id("s", ROLE_IMPLEMENTER, attempt, implementer_retry(ordinal))
+}
+
+/// Each spawn of the implementer of `s` under `driver`, in order.
+fn writers_of(driver: &Stub) -> Vec<String> {
+    let mut ids = driver.spawn_ids();
+    ids.retain(|id| spawn::spawn_role(id) == ROLE_IMPLEMENTER);
+    ids
+}
+
+/// ON A HOST THAT READS RECORDS ONCE THE SESSION HAS ENDED, A REFUSAL FOR WANT OF WHAT EXISTS IS CHARGED WHERE THE
+/// WRITER COULD HAVE KNOWN IT (spec 249): where all of it stood in what the session was started with, the refusal
+/// it is run again for included, or where any entry names an id that was never a correction of its part. Any other
+/// is run again at the same attempt. Either way the next session is told the refusal, and the piece lands.
+#[test]
+fn a_refused_account_is_charged_only_where_its_session_was_told_why_or_made_an_id_up() {
+    type Says = &'static [(&'static str, &'static str)];
+    // (the case, what he corrected before the run and as its first session works, what each session's account
+    // names, the attempt and the uncharged reruns before it of each)
+    let rows: [(&str, Vec<Event>, Vec<Event>, Vec<Says>, &[(u32, u32)]); 9] = [
+        (
+            "told of one of the two it leaves out",
+            vec![corrects("1", "a.rs", ""), corrects("2", "b.rs", "")],
+            vec![],
+            vec![
+                &[("a.rs", ""), ("b.rs", "")],
+                &[("a.rs", "1"), ("b.rs", "2")],
+            ],
+            &[(0, 0), (0, 1)],
+        ),
+        (
+            "told of both it leaves out",
+            vec![corrects("1", "a.rs", ""), corrects("2", ".", "")],
+            vec![],
+            vec![&[("a.rs", ""), (".", "")], &[("a.rs", "1"), (".", "2")]],
+            &[(0, 0), (1, 0)],
+        ),
+        (
+            "the system corrected as it works",
+            vec![],
+            vec![corrects("2", ".", "")],
+            vec![&[(".", "")], &[(".", "2")]],
+            &[(0, 0), (0, 1)],
+        ),
+        (
+            "the system corrected again as it works",
+            vec![corrects("2", ".", "")],
+            vec![corrects("4", ".", "2")],
+            vec![&[(".", "2")], &[(".", "4")]],
+            &[(0, 0), (0, 1)],
+        ),
+        (
+            "told of the one that ended the one it names",
+            vec![corrects("1", "a.rs", ""), corrects("3", "a.rs", "1")],
+            vec![],
+            vec![&[("a.rs", "1")], &[("a.rs", "3")]],
+            &[(0, 0), (1, 0)],
+        ),
+        (
+            "an id nobody gave beside one it was not told of",
+            vec![corrects("2", "b.rs", "")],
+            vec![],
+            vec![
+                &[("a.rs", "9"), ("b.rs", "")],
+                &[("a.rs", ""), ("b.rs", "2")],
+            ],
+            &[(0, 0), (1, 0)],
+        ),
+        (
+            "the correction of another part",
+            vec![corrects("2", "b.rs", "")],
+            vec![corrects("4", ".", "")],
+            vec![&[(".", "2")], &[(".", "4")]],
+            &[(0, 0), (1, 0)],
+        ),
+        (
+            "told by the refusal it is run again for",
+            vec![corrects("2", "b.rs", "")],
+            vec![],
+            vec![&[("b.rs", "")], &[("b.rs", "")], &[("b.rs", "2")]],
+            &[(0, 0), (0, 1), (1, 0)],
+        ),
+        (
+            "told by the refusal it was sent back for",
+            vec![corrects("2", "b.rs", "")],
+            vec![],
+            vec![&[("b.rs", "9")], &[("b.rs", "")], &[("b.rs", "2")]],
+            &[(0, 0), (1, 0), (2, 0)],
+        ),
+    ];
+    for (case, before, acts, says, ran_at) in rows {
+        let ids: Vec<String> = ran_at.iter().copied().map(writer_at).collect();
+        let mut driver = approving_panel_stub(&["lens"]);
+        let says = says.into_iter().map(account_naming);
+        driver.emits_by_spawn_id = ids.iter().cloned().zip(says).collect();
+        let (repo, st) = (
+            temp_git_project_with_commit(),
+            Store::open(":memory:").unwrap(),
+        );
+        let cfg = reviewed_merge_cfg(false);
+        st.append(STREAM, ExpectedRevision::Any, &before).unwrap();
+        started_at(&st, &cfg, &[], repo.path().to_str().unwrap());
+        let acts = HashMap::from([(ids[0].clone(), acts)]);
+        let (ended, refusals) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &driver, acts);
+
+        let unit = &ended.expect(case).units["s"];
+        assert_eq!(writers_of(&driver), ids, "{case}");
+        let attempts = ran_at.iter().map(|(attempt, _)| *attempt);
+        let last = (ledger::Status::Integrated, attempts.clone().last().unwrap());
+        assert_eq!((unit.status, unit.attempts), last, "{case}");
+        let prompts = driver.prompts_for("worker");
+        assert_eq!(refusals.len() + 1, prompts.len(), "{case}");
+        for (refusal, next) in refusals.iter().zip(&prompts[1..]) {
+            assert!(next.contains(refusal), "{case}: {refusal}\nin\n{next}");
+        }
+        let next = attempts.clone().skip(1);
+        let charged = attempts.zip(next).zip(&refusals);
+        let charged = charged.filter(|((at, next), _)| at < next);
+        let charged: Vec<Value> = charged
+            .map(|((_, next), refusal)| json!([next, CAUSE_REJECT, refusal]))
+            .collect();
+        let failed = payloads_of_type(&run_log(&st), ledger::TYPE_UNIT_FAILED).into_iter();
+        let failed = failed.map(|of| json!([of["attempts"], of["cause"], of["review_reason"]]));
+        assert_eq!(failed.collect::<Vec<_>>(), charged, "{case}");
+    }
+}
+
+/// A WRITER THAT IS NOT CHARGED IS TOLD THE REFUSAL WHEREVER IT GOES ON (spec 249): in the session of an earlier
+/// attempt it continues, as the one refused is not known, and in the prompt of another driver, which goes on
+/// where the first stopped.
+#[test]
+fn an_uncharged_rerun_is_told_the_refusal_in_an_earlier_session_and_by_another_driver() {
+    let cfg = reviewed_merge_cfg(false);
+    let untold = || corrects("2", "b.rs", "");
+    let start = || {
+        let repo = temp_git_project_with_commit();
+        let st = Store::open(":memory:").unwrap();
+        started_at(&st, &cfg, &[], repo.path().to_str().unwrap());
+        (repo, st)
+    };
+
+    let [first, refused, again] = [(0, 0), (1, 0), (1, 1)].map(writer_at);
+    let mut driver = approving_panel_stub(&["lens"]);
+    driver.sessions = true;
+    let judge = spawn_id("s", ROLE_ADJUDICATOR, 0);
+    (driver.output_by_spawn_id).insert(judge, REJECT_FEATURE.to_string());
+    driver.emits_by_spawn_id = HashMap::from([
+        (first.clone(), account_naming(&[])),
+        (refused.clone(), account_naming(&[("b.rs", "")])),
+        (again.clone(), account_naming(&[("b.rs", "2")])),
+    ]);
+    let (repo, st) = start();
+    let acts = HashMap::from([(refused.clone(), vec![untold()])]);
+    let (ended, refusals) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &driver, acts);
+    let unit = &ended.unwrap().units["s"];
+    let landed = (ledger::Status::Integrated, 1);
+    assert_eq!((unit.status, unit.attempts), landed);
+    assert_eq!(writers_of(&driver), [&*first, &refused, &again]);
+    let (session, task) = driver.resume_of(&again).unwrap();
+    assert_eq!(session, format!("sess-{first}"));
+    let [refusal] = &refusals[..] else {
+        panic!("{refusals:?}");
+    };
+    let told = task.contains(refusal) && task.contains(PRIOR_PARTIAL_WORK);
+    assert!(
+        told && task.ends_with(&writers_contract("s")),
+        "{refusal}\nin\n{task}"
+    );
+
+    let [refused, again] = [(0, 0), (0, 1)].map(writer_at);
+    let mut stops = Stub::new();
+    stops.emits_by_spawn_id = HashMap::from([(refused.clone(), account_naming(&[("b.rs", "")]))]);
+    stops.park_spawn_ids.insert(again.clone());
+    let (repo, st) = start();
+    let acts = HashMap::from([(refused, vec![untold()])]);
+    let (_, refusals) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &stops, acts);
+    let mut goes_on = approving_panel_stub(&["lens"]);
+    (goes_on.emits_by_spawn_id).insert(again.clone(), account_naming(&[("b.rs", "2")]));
+    let (ended, none) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &goes_on, HashMap::new());
+    let unit = &ended.unwrap().units["s"];
+    let landed = (ledger::Status::Integrated, 0);
+    assert_eq!((unit.status, unit.attempts), landed);
+    assert_eq!((writers_of(&goes_on), none), (vec![again], vec![]));
+    let prompt = &goes_on.prompts_for("worker")[0];
+    assert!(
+        prompt.contains(&refusals[0]),
+        "{}\nin\n{prompt}",
+        refusals[0]
+    );
+}
+
+/// The reruns a refusal goes uncharged for are bounded as any other: where the owner corrects the file again each
+/// time its writer works, the run stops at the infra limit with the last refusal, and no attempt is charged.
+#[test]
+fn a_writer_refused_each_time_for_what_it_was_not_told_stops_the_run_uncharged() {
+    let ids = [(0, 0), (0, 1), (0, 2)].map(writer_at);
+    let mut driver = Stub::new();
+    let mut acts = HashMap::new();
+    for (n, id) in ids.iter().enumerate() {
+        let (one, before) = (format!("c-{}", n + 1), format!("c-{n}"));
+        acts.insert(id.clone(), vec![corrects(&one, "b.rs", &before)]);
+        let named = if n == 0 { "" } else { &before };
+        let says = account_naming(&[("b.rs", named)]);
+        driver.emits_by_spawn_id.insert(id.clone(), says);
+    }
+    let (repo, st) = (
+        temp_git_project_with_commit(),
+        Store::open(":memory:").unwrap(),
+    );
+    let cfg = reviewed_merge_cfg(false);
+    started_at(&st, &cfg, &[], repo.path().to_str().unwrap());
+    let (ended, refusals) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &driver, acts);
+    let Err(Error(halt)) = ended else {
+        panic!("the run stops at the infra limit");
+    };
+    assert!(halt.contains(&refusals[2]), "{}\nin\n{halt}", refusals[2]);
+    assert_eq!(writers_of(&driver), ids);
+    let events = run_log(&st);
+    assert_eq!(
+        status_mark_keys(&events, "infra-halt"),
+        ["s/infra-halt#0~2"]
+    );
+    let charged = payloads_of_type(&events, ledger::TYPE_UNIT_FAILED);
+    assert_eq!(charged, Vec::<Value>::new());
+}
+
+/// A SPECULATION LANE WHOSE ACCOUNT IS REFUSED IS NOT RUN AGAIN AND LOSES, whatever it was told (spec 249), and
+/// another lands.
+#[test]
+fn a_lane_whose_account_is_refused_for_what_it_was_not_told_loses() {
+    let lanes = [0, 1].map(|lane| spawn_id("s", ROLE_IMPLEMENTER, lane));
+    let mut driver = approving_speculation_stub();
+    let says = account_naming(&[("b.rs", "")]);
+    driver.emits_by_spawn_id.insert(lanes[0].clone(), says);
+    let (repo, st) = (
+        temp_git_project_with_commit(),
+        Store::open(":memory:").unwrap(),
+    );
+    let cfg = spec_cfg(2);
+    started_at(&st, &cfg, &[], repo.path().to_str().unwrap());
+    let acts = HashMap::from([(lanes[0].clone(), vec![corrects("2", "b.rs", "")])]);
+    let (ended, refusals) = run_as_the_owner_acts(&cfg, (repo.path(), &st), &driver, acts);
+    assert_eq!(ended.unwrap().units["s"].status, ledger::Status::Integrated);
+    assert_eq!(refusals.len(), 1, "premise: the first lane was refused");
+    let ran: BTreeSet<String> = writers_of(&driver).into_iter().collect();
+    assert_eq!(ran, BTreeSet::from(lanes));
+}
+
 /// EVERY REVIEWER OF A PANEL IS GIVEN EACH ANSWER WITH THE CHANGE (spec 221), and beneath one that confirms
 /// or disputes an account that account.
 #[test]
