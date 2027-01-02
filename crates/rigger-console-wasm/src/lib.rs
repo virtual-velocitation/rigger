@@ -1569,6 +1569,25 @@ mod dispatch_tests {
         }
     }
 
+    /// THE NEWEST RECORD IS THE RUN'S OWN: another run's record of a question, which comes to the open page
+    /// after it, makes the run's newest no earlier one, so a launch made between the two still counts there.
+    #[test]
+    fn another_runs_record_makes_the_newest_of_this_run_no_earlier_one() {
+        let mut s = ConsoleSession::new();
+        let given = serde_json::json!({"events": stopped("r1", 1, [10, 50, 70]),
+            "launches": [launch(1, 90, 1, false)]});
+        call(&mut s, "fold_reset", &given.to_string());
+        let said = serde_json::json!({"id": "d", "summary": "said elsewhere"});
+        for (run, want) in [("r-other", true), ("r1", false)] {
+            let position = s.events.len() as u64 + 1;
+            let mut record = sent(position, 80 + position, "DecisionMade", said.clone());
+            record["run"] = serde_json::json!(run);
+            call(&mut s, "fold_push", &record.to_string());
+            assert_eq!(is_at_work(&mut s, 4), want, "a record of {run} came");
+            assert!(is_at_work(&mut s, position), "at the record of {run}");
+        }
+    }
+
     /// THE LAUNCHES ARE THE CURRENT RUN'S: an agent's id is the same in every run, so a launch of the run
     /// before is none of the run that starts while the page is open, and one of the run stays its own where
     /// that run is started again.
