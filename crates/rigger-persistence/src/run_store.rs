@@ -1,4 +1,4 @@
-//! A run started on this machine: [`rigger_domain::run_store`]'s rules, each start given a fresh id,
+//! A run started on this machine: [`rigger_domain::run_store`]'s rules, each start given
 //! the machine's clock and its word on whether a clone still stands.
 
 use std::time::SystemTime;
@@ -13,7 +13,6 @@ pub use rigger_domain::run_store::*;
 /// A start made here and now.
 fn starting() -> Starting {
     Starting {
-        run: uuid::Uuid::new_v4().to_string(),
         at: SystemTime::now(),
         clone_is_gone,
     }
@@ -841,7 +840,15 @@ mod tests {
             ..Saying::default()
         };
         let by = Stamp::of_clone("/work/b", "host", None);
-        let (id, event) = sent(&saying, &by, None, None, &Named::new(), &[].into());
+        let (id, event) = sent(
+            &uuid::Uuid::new_v4().to_string(),
+            &saying,
+            &by,
+            None,
+            None,
+            &Named::new(),
+            &[].into(),
+        );
         (id, by.mark(event))
     }
 

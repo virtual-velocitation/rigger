@@ -181,6 +181,14 @@ pub(super) fn holds(conn: &Connection, name: &str) -> Result<bool, Error> {
     .map_err(be)
 }
 
+/// The id `e` is written under: its own, or a fresh one where it has none.
+fn id_of(e: &Event) -> std::borrow::Cow<'_, str> {
+    match e.id.is_empty() {
+        true => super::ids::new_id().into(),
+        false => (&*e.id).into(),
+    }
+}
+
 const COLS: &str = "position, stream, type, id, data, meta, valid_from, recorded_at, revision";
 
 /// The record read: the stream's events holding the record id `?2`, of the types bound from `?3`
@@ -1526,7 +1534,7 @@ impl EventStore for Store {
         }
 
         // The store stamps recorded_at on ingest (one clock per batch).
-        let recorded_at = to_nanos(SystemTime::now());
+        let now = SystemTime::now();
         // One slot per handed event, in input order.
         let mut placements: Vec<Option<Position>> = Vec::with_capacity(events.len());
         for (revision, e) in (last_revision + 1..).zip(events) {
@@ -1536,11 +1544,11 @@ impl EventStore for Store {
                 params![
                     stream,
                     e.type_,
-                    e.id,
+                    id_of(e),
                     e.data,
                     meta_json(&e.meta),
-                    to_nanos(e.valid_from),
-                    recorded_at,
+                    to_nanos(e.became_true(now)),
+                    to_nanos(now),
                     revision
                 ],
             )
@@ -1550,7 +1558,7 @@ impl EventStore for Store {
             placements.push(Some(tx.last_insert_rowid() as Position));
         }
         tx.commit().map_err(be)?;
-        Ok(Appended::from_placements(placements))
+        Ok(Appended::from_placements(placements).made_at(now))
     }
 
     /// The forward read ([`read_forward`]) collected, and reversed for a backward read: `from` is
@@ -1769,6 +1777,9 @@ impl EventStore for Store {
 
     fn whose(&self) -> Option<&Stamp> {
         None
+    }
+    fn new_id(&self) -> String {
+        super::ids::new_id()
     }
 }
 
@@ -2426,7 +2437,7 @@ mod tests {
         let [first, second] = &all.unwrap()[..] else {
             panic!("two events");
         };
-        let another = Event::new("A", b"{}".to_vec()).id;
+        let another = s.new_id();
         for (position, id, held) in [
             (1, &first.id, true),
             (2, &second.id, true),
@@ -2445,12 +2456,15 @@ mod tests {
     #[test]
     fn an_event_that_left_the_log_was_held_at_a_position_the_log_has_issued() {
         let s = Store::open(":memory:").unwrap();
-        let another = Event::new("A", b"{}".to_vec()).id;
+        let another = s.new_id();
         assert!(
             !s.has_held_event(&(1, another.clone())).unwrap(),
             "an empty log"
         );
-        let events = ["A", "B", "C"].map(|type_| Event::new(type_, b"{}".to_vec()));
+        let events = ["A", "B", "C"].map(|type_| Event {
+            id: s.new_id(),
+            ..Event::new(type_, b"{}".to_vec())
+        });
         s.append("one", ExpectedRevision::Any, &events).unwrap();
         let leaves = "DELETE FROM events WHERE position IN (2, 3)";
         s.conn.lock().unwrap().execute(leaves, []).unwrap();
@@ -2934,8 +2948,11 @@ mod tests {
                 ),
             ],
         );
-        let derived = derived_at(CE, "gc/a.rs@h2#0", 40).with_meta(META_GROUP, "gc/a.rs");
-        let unkeyed = Event::new(EI, vec![7]);
+        let mut derived = derived_at(CE, "gc/a.rs@h2#0", 40).with_meta(META_GROUP, "gc/a.rs");
+        derived.id = "derived".to_string();
+        let mut unkeyed = Event::new(EI, vec![7])
+            .with_valid_from(std::time::UNIX_EPOCH + Duration::from_secs(50));
+        unkeyed.id = "unkeyed".to_string();
 
         let positions = insert_pre_ledger_rows(&path, "run", &[derived.clone(), unkeyed.clone()]);
 
@@ -3627,7 +3644,7 @@ mod tests {
                 let tx = conn.transaction().unwrap();
                 let rows = rows.iter().map(|(position, id)| {
                     let mut record =
-                        Event::new("t", Vec::new()).appended_at(stream, *position as u64);
+                        Event::new("t", Vec::new()).appended_at(stream, *position as u64, None);
                     record.id = id.to_string();
                     Ok(record)
                 });

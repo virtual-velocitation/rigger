@@ -257,7 +257,7 @@ pub fn run_canary(
 ) -> Result<CanaryReport, Error> {
     let steps = panel.steps();
     let adjudicator = adjudicator_of(&steps)?;
-    let batch = uuid::Uuid::new_v4().to_string();
+    let batch = store.new_id();
     // Open the batch with its marker so the fold can scope to this run.
     append(
         store,

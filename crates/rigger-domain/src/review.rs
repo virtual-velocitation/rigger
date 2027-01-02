@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -3019,10 +3019,10 @@ const TRIED_AGAIN_AFTER: Duration = Duration::from_secs(60);
 struct HeldRun {
     records: Vec<Event>,
     unread: Option<String>,
-    /// When it was read.
-    read: Instant,
+    /// When it was read, by the clock [`PieceMeetings::open`] is told the time of.
+    read: Duration,
     /// The last moment it is held at.
-    until: Instant,
+    until: Duration,
 }
 
 /// THE RUNS' MEETINGS A ROOM ASKED FOR AGAIN AND AGAIN SHOWS (spec 239), beside the specs' ([`Meetings`]): of
@@ -3218,14 +3218,14 @@ impl PieceMeetings {
     /// `heard` as [`Self::at`] takes it. Of a run of which not all is kept ([`Self::all_kept`]), or that a reset may
     /// have moved the meeting of as nothing kept speaks of it, `read` is handed the id and answers all its records,
     /// with why some may be missing. It is asked as a meeting of the run is opened, and at no later asking while that
-    /// is held: [`HELD_FOR`] from the last, by `now`, whichever other run is opened meanwhile, but only
+    /// is held: [`HELD_FOR`] from the last, by `now`, the time since a moment of the caller's that stays, whichever other run is opened meanwhile, but only
     /// [`TRIED_AGAIN_AFTER`] from the read where the meeting asked for is not told whole.
     pub fn open<E>(
         &mut self,
         on: &MetOn,
         heard: &[Event],
         at: Option<Position>,
-        now: Instant,
+        now: Duration,
         read: impl FnOnce(&str) -> Result<(Vec<Event>, Option<String>), E>,
     ) -> Result<Opened, E> {
         self.opened.retain(|_, held| now <= held.until);
@@ -8831,7 +8831,7 @@ mod tests {
         let store = ReadCountingStore::new(&log);
         let mut meetings = PieceMeetings::default();
         meetings.read(&store, &[], |_, _| false).unwrap();
-        let (now, read) = (Instant::now(), opening(&store));
+        let (now, read) = (Duration::ZERO, opening(&store));
         let before = store.reads().len();
         let on_a_spec = MetOn::Spec {
             spec: SPEC.to_string(),
@@ -8909,7 +8909,7 @@ mod tests {
             for event in log[1..3].iter_mut().filter(|_| is_moved) {
                 *event = of_run(ev_value("Moved", json!({})), "a-1", A);
             }
-            let (mut meetings, now) = (PieceMeetings::default(), Instant::now());
+            let (mut meetings, now) = (PieceMeetings::default(), Duration::ZERO);
             let whole = HandBuiltLog::new(crate::run::STREAM, all[..6].to_vec());
             let times = std::cell::Cell::new(0);
             let read = |id: &str| {
@@ -8985,7 +8985,7 @@ mod tests {
                 reads += 1;
                 opening(&log)(id)
             };
-            let (on, now) = (on_u("a-1", 1), Instant::now());
+            let (on, now) = (on_u("a-1", 1), Duration::ZERO);
             meetings.open(&on, &[], None, now, read).unwrap();
             assert_eq!(reads, usize::from(is_read), "{n}");
         }
@@ -8999,7 +8999,7 @@ mod tests {
         let of = |run| a_run(run, A, exchange(1, &[("lens:a", REMARK)]));
         let log = HandBuiltLog::new(crate::run::STREAM, [of("a-1"), of("a-2")].concat());
         let (all, _) = opening(&log)("a-1").unwrap();
-        let (begun, tick) = (Instant::now(), Duration::from_nanos(1));
+        let (begun, tick) = (Duration::ZERO, Duration::from_nanos(1));
         let once = |after: Duration| after + tick;
         let (why, lost) = (Some("it is damaged"), Some(NO_LONGER_HELD));
         let until_tried_again = |attempt| {
@@ -9081,7 +9081,7 @@ mod tests {
         let on_again = of("a-1", exchange(2, &[("lens:a", NOTHING)]));
         let since = [first.clone(), on_again, of("a-3", vec![])].concat();
         let mut meetings = PieceMeetings::default();
-        let now = Instant::now();
+        let now = Duration::ZERO;
         for (events, turns) in [(first, 1), (since, 2)] {
             let log = HandBuiltLog::new(crate::run::STREAM, events);
             meetings.read(&log, &[], |_, _| false).unwrap();
@@ -9132,7 +9132,7 @@ mod tests {
         ];
         for n in 0..8 {
             let (is_moved, is_asked, b_stands) = (n & 1 == 0, n & 2 == 0, n & 4 == 0);
-            let (mut up, now) = (PieceMeetings::default(), Instant::now());
+            let (mut up, now) = (PieceMeetings::default(), Duration::ZERO);
             for (step, (recorded, gone, moved, told)) in steps.iter().enumerate() {
                 let whole = HandBuiltLog::new(crate::run::STREAM, all[..*recorded].to_vec());
                 let mut log = all[..*recorded].to_vec();
@@ -9189,7 +9189,7 @@ mod tests {
         let [log, whole] = [log, whole].map(|log| HandBuiltLog::new(crate::run::STREAM, log));
         let mut meetings = PieceMeetings::default();
         meetings.read(&log, &[], |_, _| false).unwrap();
-        let (now, mut reads) = (Instant::now(), 0);
+        let (now, mut reads) = (Duration::ZERO, 0);
         for (n, (on, at, asked, read_by_then)) in askings.into_iter().enumerate() {
             let read = |id: &str| {
                 reads += 1;
@@ -9233,7 +9233,7 @@ mod tests {
             let mut meetings = PieceMeetings::default();
             meetings.read(&log, &[], |_, _| false).unwrap();
             let on = on_u("a-1", attempt);
-            let now = Instant::now();
+            let now = Duration::ZERO;
             let fails = |_: &str| Err("the log is locked");
             let failed = meetings.open(&on, &[], None, now, fails);
             assert_eq!(failed, Err("the log is locked"), "{n}");
@@ -9315,7 +9315,7 @@ mod tests {
             let runs = meetings.read(&store, heard, is_gone).unwrap().to_vec();
             let runs = at.map_or(runs, |at| meetings.at(heard, at));
             assert_eq!(runs[0].meetings[0].stands, stands, "{n}: in the list");
-            let (on, now) = (on_u("a-1", 1), Instant::now());
+            let (on, now) = (on_u("a-1", 1), Duration::ZERO);
             let opened = meetings.open(&on, heard, at, now, opening(&store)).unwrap();
             let meeting = opened.meeting.expect("it is told");
             let entries: Vec<String> = meeting.entries.iter().map(as_a_line).collect();
@@ -9326,7 +9326,7 @@ mod tests {
         let heard = &room.heard()[..2];
         meetings.read(&only, heard, |path, _| path == A).unwrap();
         let store = ReadCountingStore::new(&only);
-        let (on, now) = (on_u("a-1", 1), Instant::now());
+        let (on, now) = (on_u("a-1", 1), Duration::ZERO);
         let opened = meetings
             .open(&on, heard, None, now, opening(&store))
             .unwrap();

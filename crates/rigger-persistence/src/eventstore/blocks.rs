@@ -623,6 +623,9 @@ impl EventStore for Sealed {
     fn whose(&self) -> Option<&Stamp> {
         None
     }
+    fn new_id(&self) -> String {
+        super::ids::new_id()
+    }
 }
 
 /// A read of a sealed file a record at a time, in log order. It opens a block when it comes to the

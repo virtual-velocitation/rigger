@@ -3,7 +3,7 @@
 //! Both adapters' tests call `assert_contract`.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{
     Direction, Error, Event, EventStore, ExpectedRevision, Filter, GroupHead, TypeSelection,
@@ -17,6 +17,7 @@ pub fn assert_contract(store: &dyn EventStore) {
     exact_revision_concurrency_round_trips(store);
     append_races_one_stream_serialize_to_the_named_conflict(store);
     meta_and_valid_from_round_trip(store);
+    an_event_with_no_id_and_no_time_gets_both_as_it_is_appended(store);
     subscription_replays_then_goes_live(store);
     stream_subscription_replays_then_goes_live(store);
     stream_subscription_from_nonzero_revision_skips_earlier(store);
@@ -988,9 +989,9 @@ fn append_reports_every_event_at_the_position_the_store_holds_it(store: &dyn Eve
             )
         });
         assert_eq!(
-            at.id, batch[i].id,
+            at.type_, batch[i].type_,
             "the store reported event {i} ({:?}) at position {position}, but holds {:?} there",
-            batch[i].id, at.id
+            batch[i].type_, at.type_
         );
     }
 }
@@ -1012,7 +1013,8 @@ fn append_reports_every_event_at_the_position_the_store_holds_it(store: &dyn Eve
 /// obligation uses: the position is looked up in what the store HOLDS, so an adapter that
 /// answers a one-event append with a position it did not issue fails here.
 fn append_of_one_event_answers_the_position_the_store_holds_it(store: &dyn EventStore) {
-    let event = Event::new("H-one", vec![7]);
+    let mut event = Event::new("H-one", vec![7]);
+    event.id = store.new_id();
     let appended = store
         .append(
             "c-one",
@@ -1153,6 +1155,28 @@ fn meta_and_valid_from_round_trip(store: &dyn EventStore) {
         got.recorded_at > vf,
         "recorded_at must be store-stamped at ingest, not the caller's valid_from"
     );
+}
+
+/// A new event has neither an id nor a time. The store gives each its own id, and it became true as it
+/// was appended, by the time the report says; an id an event does have is kept.
+fn an_event_with_no_id_and_no_time_gets_both_as_it_is_appended(store: &dyn EventStore) {
+    let [one, other, mut named] = [(); 3].map(|()| Event::new("N", b"{}".to_vec()));
+    named.id = store.new_id();
+    let before = SystemTime::now();
+    let given = [one, other, named.clone()];
+    let appended = store
+        .append("c-new", ExpectedRevision::Any, &given)
+        .unwrap();
+    let at = appended.at().expect("the store says when it appended");
+    assert!(before <= at && at <= SystemTime::now(), "{at:?}");
+
+    let held = store.read_stream("c-new", 0, Direction::Forward).unwrap();
+    let ids: HashSet<&str> = held.iter().map(|event| event.id.as_str()).collect();
+    assert!(ids.len() == 3 && !ids.contains(""), "{ids:?}");
+    assert_eq!(held[2].id, named.id);
+    for event in &held {
+        assert_eq!(event.valid_from, at, "{}", event.id);
+    }
 }
 
 fn subscription_replays_then_goes_live(store: &dyn EventStore) {

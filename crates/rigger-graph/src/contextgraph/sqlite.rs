@@ -4216,6 +4216,7 @@ mod tests {
             rejected_lesson_at(3),
             decision_at("d4", "d.rs", 4),
         ]
+        .map(|event| event.with_valid_from(UNIX_EPOCH + Duration::from_secs(1)))
     }
 
     /// `log`, a [`passing_over_log`], rebuilt into a fresh graph file, as setup rebuilds it: the
@@ -6498,6 +6499,7 @@ mod tests {
     fn beyond_the_log_s_head(_: &str) -> Vec<Event> {
         let mut copy = decision_at("d1", "a.rs", 1);
         copy.stream = rigger_domain::run::STREAM.to_string();
+        copy.recorded_at = SystemTime::now();
         vec![copy]
     }
 
@@ -8177,7 +8179,7 @@ mod tests {
         let p = Projector::open(":memory:", "test").unwrap();
         let entered = |position: u64| {
             let given = [("m-1".to_string(), 1)];
-            let mut entered = receipt("a-group", "s", &given, Vec::new());
+            let mut entered = receipt("1", "a-group", "s", &given, Vec::new());
             entered.position = position;
             entered
         };

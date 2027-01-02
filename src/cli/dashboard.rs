@@ -896,6 +896,8 @@ struct HeldMeetings {
     messages: HeldMessages,
     meetings: Meetings,
     runs: PieceMeetings,
+    /// When a meeting on a piece was first opened, which [`PieceMeetings::open`] is told the time since.
+    first_opened: Option<Instant>,
 }
 
 impl HeldMeetings {
@@ -976,7 +978,12 @@ fn dash_read_room(
         return Ok(dash::RoomView::of(&[], &[], None));
     };
     read_meetings(&mut held.meetings, backend.as_ref(), identity, root)?;
-    let HeldMeetings { meetings, runs, .. } = held;
+    let HeldMeetings {
+        meetings,
+        runs,
+        first_opened,
+        ..
+    } = held;
     let heard = meetings.heard();
     let project = Namespaced::new(backend.as_ref(), identity);
     runs.read(&project, heard, clone_is_gone)?;
@@ -1006,7 +1013,10 @@ fn dash_read_room(
                 unread,
             })
         }
-        Some(on) => Some(runs.open(&on, heard, at, Instant::now(), whole)?),
+        Some(on) => {
+            let now = first_opened.get_or_insert_with(Instant::now).elapsed();
+            Some(runs.open(&on, heard, at, now, whole)?)
+        }
     };
     let of_runs = runs_then.as_deref().unwrap_or(runs.shown());
     Ok(dash::RoomView::of(specs, of_runs, opened))
@@ -2119,7 +2129,7 @@ mod tests {
             let mut last_read = log.len() - 1;
             log.extend([perceived(), perceived()]);
             for event in &mut log {
-                event.id = Event::new("", Vec::new()).id;
+                event.id = backend.new_id();
             }
             record(&db, &log);
 
@@ -2178,9 +2188,9 @@ mod tests {
                 std::fs::copy(&copy, &db).unwrap();
                 let open = || Store::open(db.to_str().unwrap()).unwrap();
                 let asked = ev_value("DecisionMade", asking_about("q-b", "specs/x.md"));
-                let asked = of_run(asked, "", "/work/b");
-                let id = asked.id.clone();
-                let has_it = |answer: &[Event]| answer.iter().any(|event| event.id == id);
+                let mut asked = of_run(asked, "", "/work/b");
+                asked.id = "asked".to_string();
+                let has_it = |answer: &[Event]| answer.iter().any(|event| event.id == "asked");
                 let mut held = HeldRun::default();
                 let mut ask = |backend: &dyn EventStore| {
                     let store = Namespaced::new(backend, "p").stamped(Some(reader.clone()));

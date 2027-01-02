@@ -1146,7 +1146,13 @@ mod tests {
             started: None,
             at: Some(place_of(&backend, "message 5")),
         };
-        let receipt = telling::receipt(&nearer.group(), "nearer", &[], vec![up_to_the_fifth]);
+        let receipt = telling::receipt(
+            &uuid::Uuid::new_v4().to_string(),
+            &nearer.group(),
+            "nearer",
+            &[],
+            vec![up_to_the_fifth],
+        );
         let entered = of(&backend, "b").append(STREAM, ExpectedRevision::Any, &[receipt]);
         entered.unwrap();
         assert_eq!(handed(&backend, &terminal("b")), [""; 0]);
@@ -1449,7 +1455,13 @@ mod tests {
             at: None,
         };
         for id in ["exact", "one over", "by two"] {
-            let receipt = telling::receipt(&session("b", id).group(), id, &[], vec![start()]);
+            let receipt = telling::receipt(
+                &uuid::Uuid::new_v4().to_string(),
+                &session("b", id).group(),
+                id,
+                &[],
+                vec![start()],
+            );
             let entered = store.append(STREAM, ExpectedRevision::Any, &[receipt]);
             entered.unwrap();
         }
@@ -1668,7 +1680,13 @@ mod tests {
                 started: None,
                 at,
             };
-            let mut emitted = telling::receipt(group, "s", &[], vec![read]);
+            let mut emitted = telling::receipt(
+                &uuid::Uuid::new_v4().to_string(),
+                group,
+                "s",
+                &[],
+                vec![read],
+            );
             emitted.meta.remove(META_RIGGERS_OWN);
             let landed = of(&backend, "b").append(STREAM, ExpectedRevision::Any, &[emitted]);
             landed.unwrap();

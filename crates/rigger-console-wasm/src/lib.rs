@@ -184,8 +184,8 @@ thread_local! {
 /// `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
-/// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
-/// stub here, so a page-built hold's `since` and `revision` are stubs no page surface reads.
+/// `ledger::project` also reads `valid_from` and `revision` for a hold, which are unset
+/// here, so a page-built hold's `since` and `revision` say nothing, and no page surface reads them.
 #[derive(serde::Deserialize)]
 struct WireEvent {
     #[serde(rename = "type")]
@@ -201,9 +201,7 @@ struct WireEvent {
     position: u64,
     // ADDITIVE to `d-u94c2-wire-event-shape` (d-u94c3-wire-event-recorded-at): the wall
     // clock second this event was originally recorded, needed by `console::scrub_track`'s
-    // hour ticks (`Event::mint_time`'s own core-lane doc names exactly this: "a caller that
-    // needs a real timestamp on a core-built Event... reads it off the wire it decoded the
-    // event from"). Optional and defaulted so a caller that omits it - every snapshot
+    // hour ticks: a new `Event` has no time of its own. Optional and defaulted so a caller that omits it - every snapshot
     // recorded before this criterion, and every existing test above - still folds
     // correctly; `scrub_track` degrades to no ticks rather than erroring on its absence.
     #[serde(default)]

@@ -281,7 +281,8 @@ impl RunCtx<'_> {
         if let Some(pos) = cache_hit_of {
             ev = ev.with_meta(META_CACHE_HIT, pos.to_string());
         }
-        let id = ev.id.clone();
+        let id = self.deps.store.new_id();
+        ev.id.clone_from(&id);
         let pos = self.append_and_fold(ev)?;
         self.gate_verdicts.lock().unwrap().insert(
             row.replay_key.to_string(),

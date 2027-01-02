@@ -872,7 +872,7 @@ impl Dedup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::ev;
+    use crate::test_support::{ev, now};
 
     fn positioned(mut events: Vec<Event>) -> Vec<Event> {
         for (i, e) in events.iter_mut().enumerate() {
@@ -888,7 +888,7 @@ mod tests {
     fn empty_inputs<'a>(events: &'a [Event], ages: &'a BTreeMap<String, u64>) -> WatchInputs<'a> {
         WatchInputs {
             run_events: events,
-            now: SystemTime::now(),
+            now: now(),
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
@@ -1330,7 +1330,7 @@ mod tests {
     #[test]
     fn a_quiet_store_with_the_step_lock_free_and_every_heartbeat_stale_is_a_dead_driver() {
         let events = positioned(vec![ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
-        let now = SystemTime::now();
+        let now = now();
         let ages = every_heartbeat_stale();
         let inputs = WatchInputs {
             run_events: &events,
@@ -1398,7 +1398,7 @@ mod tests {
             ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"a"}"#),
         ]);
         let ages = every_heartbeat_stale();
-        let now = SystemTime::now();
+        let now = now();
         let hour_quiet = now - Duration::from_secs(4000);
         let out = Some(Path::new("/p/.rigger/driver.out"));
         let held_signal = Anomaly {
@@ -1522,7 +1522,7 @@ mod tests {
     #[test]
     fn a_held_step_lock_suppresses_the_dead_driver_alert() {
         let events = positioned(vec![ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
-        let now = SystemTime::now();
+        let now = now();
         let inputs = WatchInputs {
             run_events: &events,
             now,
@@ -1550,7 +1550,7 @@ mod tests {
     /// anomaly (`why`).
     fn assert_heartbeat_suppresses_the_dead_driver_alert(age_secs: u64, why: &str) {
         let events = positioned(vec![ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
-        let now = SystemTime::now();
+        let now = now();
         let ages: BTreeMap<String, u64> = [("u/implementer#0".to_string(), age_secs)]
             .into_iter()
             .collect();
@@ -1598,7 +1598,7 @@ mod tests {
             ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#),
             ev(ledger::TYPE_UNIT_INTEGRATED, r#"{"id":"u","commit":"c"}"#),
         ]);
-        let now = SystemTime::now();
+        let now = now();
         let inputs = WatchInputs {
             run_events: &events,
             now,
@@ -1683,7 +1683,7 @@ mod tests {
         let ages = BTreeMap::new();
         for (case, events, left, signals) in rows {
             let events = positioned(events);
-            let now = SystemTime::now();
+            let now = now();
             let inputs = WatchInputs {
                 last_event_at: Some(now - Duration::from_secs(999_999)),
                 now,
@@ -1713,7 +1713,7 @@ mod tests {
         ]);
         let inputs = WatchInputs {
             run_events: &events,
-            now: SystemTime::now(),
+            now: now(),
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
@@ -1788,7 +1788,7 @@ mod tests {
     /// silence a dash that is gone.
     #[test]
     fn a_dash_that_says_something_is_wrong_is_told_whatever_run_recorded_it() {
-        let now = SystemTime::now();
+        let now = now();
         let no_heartbeats = BTreeMap::new();
         let done = positioned(vec![
             ev("RunStarted", r#"{"run":"r1"}"#),
@@ -1871,7 +1871,7 @@ mod tests {
         detail: &str,
         why: &str,
     ) -> Anomaly {
-        let now = SystemTime::now();
+        let now = now();
         let no_heartbeats = BTreeMap::new();
         let inputs = WatchInputs {
             dash: DashProbe::NotServing { pid, port: 7420 },
@@ -1983,7 +1983,7 @@ mod tests {
     fn assert_dash_probe_is_not_an_anomaly(dash: DashProbe) {
         let inputs = WatchInputs {
             run_events: &[],
-            now: SystemTime::now(),
+            now: now(),
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
@@ -2016,7 +2016,7 @@ mod tests {
     /// shape through the real compiled binary and I/O seam.
     #[test]
     fn a_dead_marker_predating_this_runs_own_start_is_not_this_runs_anomaly() {
-        let now = SystemTime::now();
+        let now = now();
         let inputs = WatchInputs {
             run_events: &[],
             now,
@@ -2056,7 +2056,7 @@ mod tests {
     /// could not be read - must still report, exactly as Signal 3 always has.
     #[test]
     fn unknown_run_started_at_or_breadcrumb_mtime_still_reports_the_dead_dash() {
-        let now = SystemTime::now();
+        let now = now();
         let ages = BTreeMap::new();
 
         for (run_started_at, dash_breadcrumb_written_at, case) in [
@@ -2178,7 +2178,7 @@ mod tests {
         events[2].revision = 1;
         let inputs = WatchInputs {
             run_events: &events,
-            now: SystemTime::now(),
+            now: now(),
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
@@ -2216,7 +2216,7 @@ mod tests {
         }
         let inputs = WatchInputs {
             run_events: &events,
-            now: SystemTime::now(),
+            now: now(),
             last_event_at: None,
             step_lock_free: true,
             driver_record_left: false,
@@ -2543,6 +2543,7 @@ mod tests {
         for (i, e) in ooo.iter_mut().enumerate() {
             e.stream = "run".to_string();
             e.position = (100 + i) as u64;
+            e.recorded_at = now();
         }
         ooo[0].revision = 100;
         ooo[1].revision = 105;
@@ -2551,7 +2552,7 @@ mod tests {
 
         let inputs = WatchInputs {
             run_events: &run_events,
-            now: SystemTime::now(),
+            now: now(),
             last_event_at: run_events.last().map(|e| e.recorded_at),
             step_lock_free: true,
             driver_record_left: false,
@@ -2609,7 +2610,7 @@ mod tests {
     fn dedup_prints_each_dead_driver_line_the_first_poll_it_appears() {
         let events = positioned(vec![ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
         let ages = every_heartbeat_stale();
-        let now = SystemTime::now();
+        let now = now();
         let hour_quiet = now - Duration::from_secs(4000);
         let output = Path::new("/p/.rigger/driver.out");
         // Each step: whether a record is left, the relaunched driver's output, when the run last

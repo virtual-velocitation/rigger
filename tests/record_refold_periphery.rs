@@ -220,7 +220,7 @@ fn a_store_at_rule(rule: i64, records: &[Event], plant: &str) -> tempfile::TempD
 /// project): its decision node and the record identity's assertion of it.
 fn a_receipt_an_older_rule_folded() -> (Event, String) {
     let given = [("m-1".to_string(), 1)];
-    let receipt = rigger_domain::telling::receipt("a-group", "s", &given, Vec::new());
+    let receipt = rigger_domain::telling::receipt("1", "a-group", "s", &given, Vec::new());
     let id = rigger_domain::run::graph_node_id(&receipt).unwrap();
     let rows = format!(
         "INSERT OR REPLACE INTO nodes (id, kind, attrs, project)

@@ -244,9 +244,8 @@ fn placed(stream: &str, events: &[Event], appended: &Appended) -> Result<Vec<Eve
     Ok(appended
         .placed()
         .filter_map(|(i, position)| {
-            events
-                .get(i)
-                .map(|e| e.clone().appended_at(stream, position))
+            let event = events.get(i)?.clone();
+            Some(event.appended_at(stream, position, appended.at()))
         })
         .collect())
 }
@@ -472,6 +471,9 @@ where
 
     fn whose(&self) -> Option<&Stamp> {
         self.store.whose()
+    }
+    fn new_id(&self) -> String {
+        self.store.new_id()
     }
 }
 

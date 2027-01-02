@@ -85,7 +85,7 @@ fn the_built_dash_lists_what_rigger_peers_says_is_in_force() {
         decision(answering("a-1", "q-1", "wait")),
         of_a_spawn(claiming("c-1", "q-1", a_harm())),
         of_a_spawn(json!({"id": "told-s-1", "summary": "Told session s", "told": told})),
-        receipt("a-group", "s", &[("d-old".to_string(), 1)], Vec::new()),
+        receipt("1", "a-group", "s", &[("d-old".to_string(), 1)], Vec::new()),
     ] {
         seed_on_the_run(root, event);
     }

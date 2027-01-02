@@ -138,8 +138,8 @@ pub struct GroupHead {
 
 /// Event is a single immutable fact. Callers populate the input fields; the store stamps
 /// `recorded_at` (a record copied from another store keeps its own), `position`, and `revision` on
-/// append (and `stream` to the target stream). `valid_from` is the bi-temporal valid-time - when the
-/// fact became true - and defaults to the append time unless the caller sets it.
+/// append (and `stream` to the target stream), and an `id` where the event has none. `valid_from` is the
+/// bi-temporal valid-time - when the fact became true - and defaults to the append time unless the caller sets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub id: String,
@@ -157,46 +157,21 @@ pub struct Event {
 }
 
 impl Event {
-    /// A new event with a fresh id. The store stamps `stream`, `recorded_at`,
-    /// `position`, and `revision` on append; `valid_from` defaults to now and may
-    /// be overridden with [`Event::with_valid_from`].
+    /// A new event, with no id and no time yet: the store it is appended to gives it an id and stamps
+    /// `stream`, `recorded_at`, `position`, and `revision`, and it became true as it was appended
+    /// ([`Event::became_true`]) unless [`Event::with_valid_from`] says when it did.
     pub fn new(type_: impl Into<String>, data: Vec<u8>) -> Self {
-        let (id, now) = Self::mint();
         Event {
-            id,
+            id: String::new(),
             stream: String::new(),
             type_: type_.into(),
             data,
             meta: BTreeMap::new(),
-            valid_from: now,
-            recorded_at: now,
+            valid_from: SystemTime::UNIX_EPOCH,
+            recorded_at: SystemTime::UNIX_EPOCH,
             position: 0,
             revision: NO_STREAM,
         }
-    }
-
-    /// A fresh identity for a new event: its random id, minted with real entropy, and its
-    /// construction timestamp, read from the real clock (spec 93, criterion 1: THE CORE LANE
-    /// IS PURE). This is the `store` half - the `core` lane's own stub is below.
-    #[cfg(any(feature = "store", not(feature = "core")))]
-    fn mint() -> (String, SystemTime) {
-        (uuid::Uuid::new_v4().to_string(), SystemTime::now())
-    }
-
-    /// The pure `core` lane's identity stub. It has no entropy source at all (`uuid` is a
-    /// banned import, and the wasm target the lane also builds for carries no `getrandom`
-    /// backend without extra opt-in). A page constructs an `Event` only to hand its
-    /// already-decoded JSON to `fold_push`/`fold_reset` (spec 93 criterion 2's ABI), which
-    /// stamps nothing itself - the id it read off the wire is already the recorded one - so
-    /// an empty id here is never presented as a real, storable identity; every real mint runs
-    /// through the `store` arm above. And CONSTRAINTS WALK, Clock (spec 93): "the core has no
-    /// `now()`, every age arrives as an input" - `SystemTime::now()` is itself a banned
-    /// import, so the timestamp is the epoch rather than the clock; a caller that needs a
-    /// real timestamp on a core-built `Event` sets it explicitly via
-    /// [`Event::with_valid_from`], or reads it off the wire it decoded the event from.
-    #[cfg(all(feature = "core", not(feature = "store")))]
-    fn mint() -> (String, SystemTime) {
-        (String::new(), SystemTime::UNIX_EPOCH)
     }
 
     /// Builder: set a metadata entry (causation / correlation / actor).
@@ -211,12 +186,25 @@ impl Event {
         self
     }
 
-    /// This event as an append placed it: on `stream`, at the `position` the append's report
-    /// gave it - the two stamps a writer that keeps the event it handed the store takes from
+    /// When the fact became true, for an append at `appended`: then, where its writer set no time.
+    pub fn became_true(&self, appended: SystemTime) -> SystemTime {
+        if self.valid_from == SystemTime::UNIX_EPOCH {
+            appended
+        } else {
+            self.valid_from
+        }
+    }
+
+    /// This event as an append placed it: on `stream`, at the `position` and the time `at` the
+    /// append's report gave it - what a writer that keeps the event it handed the store takes from
     /// that report.
-    pub fn appended_at(mut self, stream: &str, position: Position) -> Self {
+    pub fn appended_at(mut self, stream: &str, position: Position, at: Option<SystemTime>) -> Self {
         self.stream = stream.to_string();
         self.position = position;
+        if let Some(at) = at {
+            self.valid_from = self.became_true(at);
+            self.recorded_at = at;
+        }
         self
     }
 
@@ -348,6 +336,7 @@ pub fn from_rfc3339(text: &str) -> Option<SystemTime> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Appended {
     placements: Vec<Option<Position>>,
+    at: Option<SystemTime>,
 }
 
 impl Appended {
@@ -360,7 +349,23 @@ impl Appended {
     /// The report for an append that wrote only some of the events it was handed:
     /// one slot per handed event, in input order, `None` where the store suppressed.
     pub fn from_placements(placements: Vec<Option<Position>>) -> Self {
-        Appended { placements }
+        Appended {
+            placements,
+            at: None,
+        }
+    }
+
+    /// This report of an append made at `at`.
+    pub fn made_at(self, at: SystemTime) -> Self {
+        Appended {
+            at: Some(at),
+            ..self
+        }
+    }
+
+    /// When the append was made, where the store says so.
+    pub fn at(&self) -> Option<SystemTime> {
+        self.at
     }
 
     /// The per-event slots, in input order - the shape a caller zips against the batch
@@ -823,6 +828,10 @@ pub type EventBatchSink<'s> = dyn FnMut(&[Event], Position) -> Result<(), Error>
 /// `subscribe_*`-from-a-position is exclusive; its adapter normalizes both onto
 /// the convention above.
 pub trait EventStore: Send + Sync {
+    /// An id no event of any store has: for a record that names itself in what it holds, before it is
+    /// appended.
+    fn new_id(&self) -> String;
+
     /// Append events to the end of a stream under an optimistic-concurrency
     /// expectation, reporting what was ACTUALLY written. A failed expectation yields
     /// [`Error::Conflict`] carrying the stream's actual current revision.
@@ -1359,7 +1368,7 @@ mod subscription_map_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::channel;
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// A subscription fed `types` in order, ending in the terminal error `end` once they are
     /// sent - or, with no error, kept open until it is stopped.
@@ -1397,8 +1406,10 @@ mod subscription_map_tests {
             .map(|_| mapped.recv_timeout(Duration::from_secs(10)).unwrap().type_)
             .collect();
         assert_eq!(got, ["a!", "b!", "c!"]);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while mapped.err().is_none() && Instant::now() < deadline {
+        for _ in 0..1000 {
+            if mapped.err().is_some() {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(mapped.err(), Some("gone".to_string()));

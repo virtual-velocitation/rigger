@@ -2668,7 +2668,7 @@ fn fold_recorded_result(
     match res.to_event() {
         Ok(event) => contextgraph::Fold::of(
             loc.graph(selection),
-            &event.appended_at(conductor::STREAM, pos),
+            &event.appended_at(conductor::STREAM, pos, Some(std::time::SystemTime::now())),
         ),
         Err(e) => contextgraph::Fold::NotFolded(e.to_string()),
     }
