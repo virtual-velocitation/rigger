@@ -29,6 +29,9 @@
 //! other's timing assumptions, so this file trades a little wall-clock time for that
 //! guarantee rather than risk a flaky cross-test interaction.
 //!
+//! WHAT THE STREAM TELLS OF ITSELF (spec 325), how often it says that it is open and how its read of the
+//! run went, is held here too; every other test reads past it, by `read_frame`.
+//!
 //! THE RUN'S MATTERS (spec 322) are driven over a provider of their own, which answers what a test
 //! hands it: what the stream sends of them and how often it asks.
 //!
@@ -48,17 +51,18 @@ use std::time::{Duration, Instant, SystemTime};
 use serial_test::serial;
 
 use common::cli::{
-    a_silent_agent, clone_at, corrupt_the_store, dash_with, json_at, poison, rigger_db,
-    rigger_file, run_stream_identity, seed_on_the_run, seed_pre_ledger_events, temp_rigger_project,
-    this_host, write_store_conn,
+    a_silent_agent, clone_at, corrupt_the_store, dash_with, json_at, poison, rewrite_run_stream,
+    rigger_db, rigger_file, run_stream_identity, seed_on_the_run, seed_pre_ledger_events,
+    temp_rigger_project, this_host, write_store_conn,
 };
 use common::fixtures::{
     a_shared_log, dated, ev, put_on_a_server, records_the_server_read, run_started, stamped,
     wait_until, with_kurrentdb,
 };
 use common::served::{
-    http_answer, open_stream, open_stream_with_progress_since, open_stream_with_query,
-    open_stream_with_query_and_headers, read_frame, send_stream_request, Frame,
+    body_of, http_answer, next_frame, open_stream, open_stream_with_progress_since,
+    open_stream_with_query, open_stream_with_query_and_headers, read_any_frame, read_frame,
+    send_stream_request, Frame,
 };
 use rigger::conductor::STREAM;
 use rigger::contextgraph::{CallGraph, Direction, Graph};
@@ -265,8 +269,8 @@ fn a_newly_appended_console_event_arrives_as_an_event_frame_and_a_graph_type_nev
 
 /// A STREAM WITH NOTHING TO SEND IS OPEN AT ONCE (spec 302): a browser tells the page that the
 /// stream opened at the first byte of its body, so one comes with the headers - a comment line, which
-/// is no frame - and not with the first heartbeat, 15 seconds on. The first record after it is still
-/// the first frame.
+/// is no frame - and not with the first heartbeat, 15 seconds on. The first record after it is the first
+/// frame but those in which the stream tells of itself.
 #[test]
 #[serial(dash_console_stream_periphery)]
 fn a_stream_with_nothing_to_send_opens_with_a_comment_that_is_no_frame() {
@@ -1122,6 +1126,74 @@ fn with_no_activity_the_stream_emits_only_prompt_heartbeats_never_a_liveness_fra
     );
 }
 
+/// THE PAGE IS TOLD THE PERIOD OF THE HEARTBEATS (spec 325) as its stream opens, the one in force: rigger's
+/// own, or the one the environment sets, which is a millisecond at the least. It does not wait for the
+/// first read of the run, which may never end.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_stream_opens_with_the_period_of_its_heartbeats_before_it_has_read_the_run() {
+    for (set, told) in [(None, 15_000), (Some("40"), 40), (Some("0"), 1)] {
+        let _heartbeat = set.map(|ms| EnvGuard::set("RIGGER_DASH_STREAM_HEARTBEAT_MS", ms));
+        let addr = serve_dash_with_provider(|_: Option<&str>| loop {
+            std::thread::park();
+        });
+        let frame = read_any_frame(&mut open_stream(addr, 0)).expect("a frame must arrive");
+        let data: Value = serde_json::from_str(&frame.data).unwrap();
+        assert_eq!(
+            (&*frame.event, frame.id, data),
+            ("period", None, json!({"heartbeat_ms": told})),
+            "set to {set:?}"
+        );
+    }
+}
+
+/// EVERY STREAM TELLS HOW ITS READ OF THE RUN WENT (spec 325): the first read whichever way it went, and
+/// each later one that went otherwise, with the reason of one that failed, ahead of the records it found.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_stream_tells_how_its_first_read_of_the_run_went_and_each_change_after() {
+    let _poll = EnvGuard::set("RIGGER_DASH_STREAM_POLL_MS", "5");
+    const GOOD: Option<&str> = None;
+    const LOCKED: Option<&str> = Some("the store is locked");
+    const GONE: Option<&str> = Some("the store\nis gone");
+    // (how each read of the run goes, why one that fails does; what the stream tells by the time a last
+    // one, which goes well, finds a record)
+    let rows = [
+        (vec![GOOD, GOOD], vec![GOOD]),
+        (
+            vec![GOOD, LOCKED, LOCKED, GONE, GOOD, GONE],
+            vec![GOOD, LOCKED, GONE, GOOD, GONE, GOOD],
+        ),
+        (vec![LOCKED, LOCKED], vec![LOCKED, GOOD]),
+    ];
+    for (reads, told) in rows {
+        let (case, next) = (format!("{reads:?}"), Mutex::new(reads.into_iter()));
+        let addr = serve_dash_with_provider(move |_: Option<&str>| {
+            let found = match next.lock().unwrap().next() {
+                Some(Some(why)) => return Err(why.to_string()),
+                Some(None) => vec![],
+                None => vec![common::fixtures::ev_at(
+                    1,
+                    "UnitStarted",
+                    json!({"id": "u1"}),
+                )],
+            };
+            Ok((found, vec![], HashMap::new(), dash::Questions::none(), None))
+        });
+        let mut stream = open_stream(addr, 0);
+        let frames = std::iter::from_fn(|| read_any_frame(&mut stream));
+        let said: Vec<(String, Option<String>, Value)> = frames
+            .take_while(|frame| frame.event != "event")
+            .filter(|frame| frame.event != "period")
+            .map(|Frame { event, id, data }| (event, id, serde_json::from_str(&data).unwrap()))
+            .collect();
+        let told = told
+            .iter()
+            .map(|why| ("read".to_string(), None, json!({"failed": why})));
+        assert_eq!(said, told.collect::<Vec<_>>(), "{case}");
+    }
+}
+
 /// WHAT THE STREAM SAYS OF THE RUN'S MATTERS (spec 322), over a dash whose liveness period is 200 ms and
 /// whose reads each answer the next of `answers` and then its last again: what a page that connects is
 /// sent of them, `count` frames, and how long after it set out to connect each was read.
@@ -1520,6 +1592,46 @@ fn a_second_page_is_served_from_what_the_first_ones_requests_read() {
         let next = recorded_in(&[next.expect("the record comes")]);
         assert_eq!(next, [of(4, "UnitStarted", "u3")]);
     }
+}
+
+/// A RUN THAT CANNOT BE READ IS TOLD THOUGH THE DASH'S OWN LIVENESS IS HEALTHY (spec 325): given a run
+/// whose last record cannot be read while its first can, when a page's stream opens, then it is told that
+/// the read failed, for the reason its snapshot is refused with; and once that record can be read, that
+/// the run is read, ahead of its records.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_run_that_cannot_be_read_past_its_first_record_is_told_with_its_reason_until_it_can() {
+    let (project, state) = (temp_rigger_project(), tempfile::tempdir().unwrap());
+    let root = project.path();
+    let whose = ["r1", &clone_at(root).0, &this_host(), "engine"];
+    let unit = |id: &str| stamped(ev("UnitStarted", &json!({"id": id}).to_string()), whose);
+    seed_on_the_run(root, stamped(run_started("r1", &[]), whose));
+    seed_on_the_run(root, unit("u1"));
+    seed_on_the_run(root, unit("u2"));
+    assert_eq!(poison(root, "position = 3"), 1);
+    let (_dash, served) = quick_dash(root, state.path());
+
+    let mut stream = open_stream(served.parse().unwrap(), 0);
+    let told: Value = serde_json::from_str(&next_frame(&mut stream, "read").data).unwrap();
+    let refused = http_answer(&served, "/api/console/snapshot").unwrap();
+    let why = body_of(&refused).strip_prefix("dash: reading the store failed: ");
+    assert_eq!(told, json!({"failed": why.expect(&refused)}));
+    let liveness = http_answer(&served, "/liveness").unwrap();
+    assert_eq!(body_of(&liveness), "healthy");
+
+    let as_the_one_before = "meta = (SELECT meta FROM events WHERE position = 2)";
+    assert_eq!(
+        rewrite_run_stream(root, as_the_one_before, "position = 3"),
+        1
+    );
+    assert_eq!(next_frame(&mut stream, "read").data, r#"{"failed":null}"#);
+    let of = |position, type_: &str, id: &str| (position, type_.to_string(), id.to_string());
+    let whole = [
+        of(1, "RunStarted", "r1"),
+        of(2, "UnitStarted", "u1"),
+        of(3, "UnitStarted", "u2"),
+    ];
+    assert_eq!(recorded_in(&until_a_heartbeat(&mut stream)), whole);
 }
 
 /// A PAGE OPENED BEFORE ITS CLONE BEGAN A RUN SHOWS THE RUN AS IT STARTS, and goes over to the next as that
