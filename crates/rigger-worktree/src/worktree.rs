@@ -5394,6 +5394,10 @@ impl MainLine for InRepo<'_> {
         (!repo.is_empty()).then(|| touched(repo, base, since).ok())??
     }
 
+    fn last_held(&self, _base: &str, _path: &str) -> Option<String> {
+        None
+    }
+
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
         let InRepo(repo) = self;
         (!repo.is_empty()).then(|| diffed(repo, from, to).map(renames).ok())?
@@ -5729,6 +5733,10 @@ impl MainLine for InTree<'_> {
 
     fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>> {
         InRepo(self.repo).touched(base, since)
+    }
+
+    fn last_held(&self, base: &str, path: &str) -> Option<String> {
+        InRepo(self.repo).last_held(base, path)
     }
 
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>> {
@@ -14591,6 +14599,50 @@ mod tests {
                 assert_eq!(InRepo(p).touched(base, since), None, "{base} {since}");
             }
             assert_eq!(InRepo("").touched("base", &since), None, "no repository");
+        }
+    }
+
+    /// The last commit of a main line that held a file at a path is the one before the last that took it from
+    /// there, by a rename, a deletion or a merge of either; a path that line holds, or never held, has none, and
+    /// nor has any where git cannot tell.
+    #[test]
+    fn the_last_commit_that_held_a_path_is_the_one_before_its_file_left() {
+        // (the history, the path, the step that held it last)
+        let rows = [
+            (
+                "base f=a.b.c; base f=a.b.C; base f- g=a.b.C; base o=1",
+                "f",
+                Some("base f=a.b.C"),
+            ),
+            ("base f=a.b.c; base o=1; base f-", "f", Some("base o=1")),
+            (
+                "base f=a.b.c; item f- g=a.b.c; base o=1; merge",
+                "f",
+                Some("base o=1"),
+            ),
+            (
+                "base f=a.b.c; base f-; base f=a.b.C; base f- o=1",
+                "f",
+                Some("base f=a.b.C"),
+            ),
+            ("base f=a.b.c; base f-; base f=a.b.C", "f", None),
+            ("base f=a.b.c; base f- g=a.b.c", "g", None),
+            ("base f=a.b.c; base f- g=a.b.c", "h", None),
+            ("base f=a.b.c; item f- g=a.b.c", "f", None),
+        ];
+        for (history, path, held) in rows {
+            let (repo, ..) = item_history(&format!("{history}; item z=1"));
+            let p = repo.path().to_str().unwrap();
+            let held = held.map(|step| commit_by(p, step));
+            let in_tree = InTree { repo: p, tree: "" };
+            assert_eq!(InRepo(p).last_held("base", path), held, "{history}: {path}");
+            assert_eq!(in_tree.last_held("base", path), held, "{history}: {path}");
+            assert_eq!(InRepo(p).last_held("gone", path), None, "{history}: {path}");
+            assert_eq!(
+                InRepo("").last_held("base", path),
+                None,
+                "{history}: {path}"
+            );
         }
     }
 

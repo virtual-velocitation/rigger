@@ -3768,6 +3768,132 @@ fn a_clone_that_lacks_the_commit_reads_a_correction_by_the_path_it_names() {
     assert_eq!(read(root, MOVED), expected, "accepted in the other clone");
 }
 
+/// `origin/main` of `root`, the main line a run there records where nothing else is chosen, is at `commit`.
+fn origin_is_at(root: &Path, commit: &str) {
+    git_ok_with_identity(root, &["update-ref", "refs/remotes/origin/main", commit]);
+}
+
+/// GIVEN a checkout that renamed a file its main line has by another name still, WHEN the owner corrects it there
+/// and the main line then gets that rename, THEN the correction stands as it did, by the path he named and by
+/// the one the file had, and is his to accept.
+#[test]
+fn a_correction_outlives_the_landing_of_the_rename_his_checkout_had() {
+    const MOVED: &str = "moved.dat";
+    let (dir, first) = project_with_rates();
+    let root = dir.path();
+    let before = git_out(root, &["rev-parse", "main"]);
+    origin_is_at(root, &before);
+    let renamed = commits(root, "main", || {
+        git_ok_with_identity(root, &["mv", RATES, MOVED]);
+    });
+    let one = owner_says(root, MOVED, "As the owner has it.");
+    let at = |key: &str| data(&one)["account"][key].clone();
+    assert_eq!(
+        (at("base"), at("commit")),
+        (json!("origin/main"), json!(before))
+    );
+    let reads = |since: &[String]| {
+        let stands = correction(PART_STANDS, "As the owner has it.", &one, &[]);
+        [stands, beneath("The rates.", &first, PART_CORRECTED, since)].concat()
+    };
+    let since = changes([0, 1, 0]);
+    let stands = reads(std::slice::from_ref(&since));
+    assert_eq!(read(root, MOVED), stands, "before it lands");
+
+    origin_is_at(root, &renamed);
+    assert_eq!(read(root, MOVED), stands, "once it landed");
+    let gone = reads(&[since, PART_GONE.to_string()]);
+    assert_eq!(read(root, RATES), gone, "by the path it had");
+    let accepted = owner_says(root, MOVED, "--accept");
+    assert_eq!(data(&accepted)["supersedes"], json!(id_of(&one)));
+}
+
+/// GIVEN a file the main line renamed, WHEN the owner corrects it by the path it had, once he had corrected it
+/// before and once no correction stands, or accepts by that path, THEN that is of the file by the name it has
+/// now, and both paths read his newest words; so too in a checkout that has not got the rename. But WHERE his
+/// checkout holds another file at that path beside the renamed one, THEN he corrects that file.
+#[test]
+fn a_file_corrected_by_the_path_it_had_has_the_words_by_the_one_it_has() {
+    const MOVED: &str = "moved.dat";
+    let (dir, first) = project_with_rates();
+    let root = dir.path();
+    let path_of = |record: &Event| data(record)["account"]["files"][0]["path"].clone();
+    let one = owner_says(root, RATES, "One.");
+    commits(root, "main", || {
+        git_ok_with_identity(root, &["mv", RATES, MOVED]);
+    });
+
+    let since = changes([0, 1, 0]);
+    let gone = [since.clone(), PART_GONE.to_string()];
+    let both_read = |stands: &[String], ended: &[Vec<String>], when: &str| {
+        for (path, since) in [(MOVED, &gone[..1]), (RATES, &gone[..])] {
+            let beneath = beneath("The rates.", &first, PART_CORRECTED, since);
+            let expected = [stands, &beneath, &ended.concat()].concat();
+            assert_eq!(read(root, path), expected, "{when}: {path}");
+        }
+    };
+    let two = owner_says(root, RATES, "Two.");
+    assert_eq!(path_of(&two), json!(MOVED));
+    assert_eq!(data(&two)["supersedes"], json!(id_of(&one)));
+    let again = [decided(PART_CORRECTED_AGAIN, &two)];
+    let was_one = correction(PART_REPLACED, "One.", &one, &again);
+    let stands = correction(PART_STANDS, "Two.", &two, &[]);
+    both_read(&stands, std::slice::from_ref(&was_one), "corrected again");
+
+    let accepted = owner_says(root, RATES, "--accept");
+    assert_eq!(data(&accepted)["supersedes"], json!(id_of(&two)));
+    let ended = [decided(PART_ACCEPTED, &accepted)];
+    let ended = [correction(PART_REPLACED, "Two.", &two, &ended), was_one];
+    let three = owner_says(root, RATES, "Three.");
+    assert_eq!(path_of(&three), json!(MOVED));
+    let stands = correction(PART_STANDS, "Three.", &three, &[]);
+    both_read(&stands, &ended, "corrected with none standing");
+
+    origin_is_at(root, "main");
+    commits(root, "main", || put(root, RATES, "another file\n"));
+    let another = owner_says(root, RATES, "Another.");
+    assert_eq!(
+        path_of(&another),
+        json!(RATES),
+        "another file there, not landed"
+    );
+    let beneath_it = beneath("The rates.", &first, PART_CORRECTED, &gone[..1]);
+    let keeps = [stands, beneath_it, ended.concat()].concat();
+    assert_eq!(read(root, MOVED), keeps, "the renamed one keeps its own");
+    origin_is_at(root, "main");
+    let of_another = correction(PART_STANDS, "Another.", &another, &[]);
+    assert_eq!(read(root, RATES), of_another, "another file there, landed");
+}
+
+/// GIVEN a checkout that has not got the rename its main line gave a file, WHEN the owner corrects the file there
+/// by the path that checkout has it at, THEN the file has his words by its new name, there and on the main line.
+#[test]
+fn a_file_corrected_in_a_checkout_behind_its_main_line_has_the_words_by_its_new_name() {
+    const MOVED: &str = "moved.dat";
+    let (dir, _) = project_on_main();
+    let root = dir.path();
+    commits(root, "main", || put(root, RATES, &rates(&[])));
+    origin_is_at(root, "main");
+    let run = Run::on(root, ["first", "here"], "origin/main", judged());
+    let words = ("account", json!("The rates."));
+    let first = run.writes("u", words, &[rates(&[(1, "one")])]);
+    run.reaches_main();
+    let renamed = commits(root, "theirs", || {
+        git_ok_with_identity(root, &["mv", RATES, MOVED]);
+    });
+    origin_is_at(root, &renamed);
+
+    let one = owner_says(root, RATES, "From behind.");
+    assert_eq!(data(&one)["account"]["files"][0]["path"], json!(MOVED));
+    let stands = correction(PART_STANDS, "From behind.", &one, &[]);
+    let since = changes([0, 1, 0]);
+    let beneath = beneath("The rates.", &first, PART_CORRECTED, &[since]);
+    let expected = [stands, beneath].concat();
+    assert_eq!(read(root, MOVED), expected, "before he has the rename");
+    git_ok_with_identity(root, &["merge", "-q", "--ff-only", "origin/main"]);
+    assert_eq!(read(root, MOVED), expected, "once he has it");
+}
+
 /// GIVEN a correction a person recorded by `rigger emit`, which says neither which account existed nor where
 /// the main line was, WHEN its file is asked for, THEN it has his words, by the path he named alone once the
 /// main line renamed the file; and WHEN he records so one of two files, THEN it is refused.

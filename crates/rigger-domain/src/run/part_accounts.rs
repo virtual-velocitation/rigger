@@ -77,6 +77,9 @@ pub trait MainLine {
     /// What each commit of `base`, the main line or the commit a run's branch ends at, after its commit `since`
     /// changed, the oldest first; it cannot tell where this clone lacks `since` or `base` does not hold it.
     fn touched(&self, base: &str, since: &str) -> Option<Vec<Touched>>;
+    /// The last commit of the main line `base` that held a file at `path`, where that line holds none there now;
+    /// none where it does, or never did.
+    fn last_held(&self, base: &str, path: &str) -> Option<String>;
     /// What was renamed between what `from` and `to` hold, each a commit or a branch: each file's path in the
     /// one and in the other. It cannot tell where this clone lacks either.
     fn moved(&self, from: &str, to: &str) -> Option<Vec<(String, String)>>;
@@ -275,6 +278,12 @@ fn names_since(path: &str, steps: &[Touched]) -> Vec<String> {
         now = moved.or(now).filter(|now| names.contains(now));
     }
     names
+}
+
+/// What the main line `base` calls now the file it last held at `path`, where it renamed that away; none where
+/// it holds one there, has the file no more or never had it, and where git cannot tell.
+pub fn called_now(_line: &dyn MainLine, _base: &str, _path: &str) -> Option<String> {
+    None
 }
 
 /// Which account of a file stands.
@@ -2850,7 +2859,7 @@ mod tests {
         // (the case, the path corrected, the commit that was at, what the main line changed, those of `f`, `g`
         // and `h` it is of)
         type Changed<'c> = &'c [(&'static str, &'static [(&'static str, &'static str)])];
-        let cases: [(&str, &str, &str, Changed, &[&str]); 12] = [
+        let cases: [(&str, &str, &str, Changed, &[&str]); 16] = [
             ("as it was", "f", "m0", &[], &["f"]),
             ("changed", "f", "m0", &[("m1", &[("", "f")])], &["f"]),
             ("renamed", "f", "m0", &[("m1", &[("f", "g")])], &["f", "g"]),
@@ -2904,6 +2913,38 @@ mod tests {
                 &["f"],
             ),
             (
+                "another moved to its place once it had left",
+                "f",
+                "m0",
+                &[("m1", &[("f", "g")]), ("m2", &[("h", "f")])],
+                &["g"],
+            ),
+            (
+                "of a file not there yet, which a rename then brings",
+                "f",
+                "m0",
+                &[("m1", &[("", "g")]), ("m2", &[("g", "f")])],
+                &["f"],
+            ),
+            (
+                "of one a rename brings, which is then renamed on",
+                "f",
+                "m0",
+                &[("m1", &[("g", "f")]), ("m2", &[("f", "h")])],
+                &["f", "h"],
+            ),
+            (
+                "of one a rename brings, in whose place another is moved once it was deleted",
+                "f",
+                "m0",
+                &[
+                    ("m1", &[("g", "f")]),
+                    ("m2", &[("", "f")]),
+                    ("m3", &[("h", "f")]),
+                ],
+                &[],
+            ),
+            (
                 "recorded at a commit git does not know",
                 "f",
                 "gone",
@@ -2931,6 +2972,114 @@ mod tests {
         let expected = (Some("2"), &[("1", PART_CORRECTED_AGAIN, "2")][..]);
         let [told, expected] = told_and(events, &line, "f", expected);
         assert_eq!(told, expected, "of one file by two names");
+    }
+
+    /// WHAT A PATH NOW IS: the name the main line gave the file it renamed away from there, through each rename
+    /// since; none of a path it holds, of a file it deleted or gave another's place, or of a base that is none.
+    #[test]
+    fn a_path_a_file_left_is_that_file_by_the_name_it_has_now() {
+        let base = "main";
+        let item = "rigger/item/x";
+        // (the case, the base, the path, the last commit that held it, what the main line changed, its name now)
+        type Changed<'c> = &'c [(&'static str, &'c [(&'static str, &'static str)])];
+        let cases: [(&str, &str, &str, Option<&str>, Changed, Option<&str>); 8] = [
+            ("there", base, "f", None, &[("m1", &[("", "f")])], None),
+            (
+                "renamed",
+                base,
+                "f",
+                Some("m1"),
+                &[("m1", &[("h", "f")]), ("m2", &[("f", "g")])],
+                Some("g"),
+            ),
+            (
+                "renamed twice",
+                base,
+                "f",
+                Some("m0"),
+                &[("m1", &[("f", "g")]), ("m2", &[("g", "h")])],
+                Some("h"),
+            ),
+            (
+                "renamed, and another written where it was between",
+                base,
+                "f",
+                Some("m0"),
+                &[("m1", &[("f", "g")]), ("m2", &[("g", "h"), ("", "g")])],
+                Some("h"),
+            ),
+            (
+                "deleted",
+                base,
+                "f",
+                Some("m0"),
+                &[("m1", &[("", "f")])],
+                None,
+            ),
+            (
+                "renamed, and another moved to its place since",
+                base,
+                "f",
+                Some("m0"),
+                &[
+                    ("m1", &[("f", "g")]),
+                    ("m2", &[("", "g")]),
+                    ("m3", &[("h", "g")]),
+                ],
+                None,
+            ),
+            (
+                "last held by a commit git does not know",
+                base,
+                "f",
+                Some("gone"),
+                &[("m1", &[("f", "g")])],
+                None,
+            ),
+            (
+                "on no main line",
+                item,
+                "f",
+                Some("m0"),
+                &[("m1", &[("f", "g")])],
+                None,
+            ),
+        ];
+        for (case, base, path, held, touched, now) in cases {
+            let line = LineSeen {
+                history: vec!["m0", "m1", "m2", "m3"],
+                touched: (touched.iter())
+                    .map(|(by, files)| (*by, files.to_vec()))
+                    .collect(),
+                held: held.map(|held| ("f", held)).into_iter().collect(),
+                ..LineSeen::default()
+            };
+            assert_eq!(called_now(&line, base, path).as_deref(), now, "{case}");
+        }
+    }
+
+    /// A READ BY A PATH ITS FILE LEFT is of the file's corrections by whatever name each was recorded: the last of
+    /// them stands there as it does by the name the file has now.
+    #[test]
+    fn a_path_a_file_left_reads_the_corrections_of_that_file() {
+        let line = LineSeen {
+            history: vec!["m0", "m1", "m2"],
+            touched: vec![("m1", vec![("f", "g")]), ("m2", vec![("g", "h")])],
+            held: vec![("f", "m0"), ("g", "m1")],
+            ..LineSeen::default()
+        };
+        let events = vec![
+            corrects("1", "f", "m0"),
+            ending(corrects("2", "g", "m1"), "1"),
+            accepts("a", "2"),
+            corrects("3", "h", "m2"),
+            corrects("x", "k", "m2"),
+        ];
+        let ended = [("2", PART_ACCEPTED, "a"), ("1", PART_CORRECTED_AGAIN, "2")];
+        for asked in ["f", "g", "h"] {
+            let [told, expected] = told_and(events.clone(), &line, asked, (Some("3"), &ended));
+            assert_eq!(told, expected, "{asked}");
+        }
     }
 
     /// The account beside a correction says that it is the one the owner corrected, or that it was written
