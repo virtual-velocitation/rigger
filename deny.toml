@@ -1,0 +1,25 @@
+# What the dependency tree may hold, checked by `cargo deny check advisories bans`.
+
+[graph]
+# A test is its own composition root, as in tests/boundary_audit.rs.
+exclude-dev = true
+
+[advisories]
+# A known vulnerability fails the check too, wherever it sits in the tree: it is patched, not deferred.
+yanked = "deny"
+
+[bans]
+multiple-versions = "allow"
+# Each of these is one adapter's, reached through the interface that adapter implements. What
+# tests/boundary_audit.rs holds for a direct dependency, this holds for an indirect one too.
+# `libc`, `rustix`, `windows-sys` and `grep-matcher` are not here: outside crates depend on them.
+deny = [
+    { crate = "fst", wrappers = ["rigger-grounder"] },
+    { crate = "grep-regex", wrappers = ["rigger-grounder"] },
+    { crate = "grep-searcher", wrappers = ["rigger-grounder"] },
+    { crate = "kurrentdb", wrappers = ["rigger-persistence"] },
+    { crate = "rusqlite", wrappers = ["rigger-graph", "rigger-persistence"] },
+    { crate = "tantivy", wrappers = ["rigger-grounder"] },
+    { crate = "tree-sitter", wrappers = ["rigger-grounder"] },
+    { crate = "zbus", wrappers = ["rigger-os"] },
+]
