@@ -192,8 +192,8 @@ record). Ingestion is idempotent by (spawn, turn index): a turn is recorded once
 **What it closes.** The Theater card's "what" is the
 latest transcript turn when no progress line is newer (a tool call reads as `running cargo
 test --test all cli::`, an edit as `editing crates/rigger-servers/src/dash.rs`), so a silent agent is never blank. Token
-burn per unit is the cumulative usage of its spawns over time; the budget chip is the run's
-total; the Fleet's "tokens today" sums instances. The transcript is also the evidence a
+burn per unit is the cumulative usage of its spawns over time; the budget chip sums what
+the run's ended agents reported (6.8); the Fleet's "tokens today" sums instances. The transcript is also the evidence a
 review finding can link to (a finding's `about` naming a spawn turn opens it).
 
 ### 4. The core runs in the browser as WebAssembly
@@ -973,12 +973,15 @@ pill, in this order:
 - `frontier <age> ago`: the time since the newest record that says the run moved, by the same list of
   signs the matters go by. Amber exactly while a "Nothing moving" matter stands, else green.
 - `churn <N> awaiting audit`: the pieces that await a finding audit. Amber at one or more.
-- `dash`: green while the page is being updated, amber once it has stopped: the stream is not open,
-  or no frame has come by the time a second heartbeat is due, by the period the server tells.
+- `dash`: grey before the stream first opens. Amber if that opening fails, until the page is loaded
+  again. Once a stream has opened, green while the page is being updated and amber once it has
+  stopped: the stream is not open, or no frame has come by the time a second heartbeat is due, by the
+  period the server tells.
 - `store`: red with the reason while the latest word of any read of the record is that it failed
-  (`/liveness`, the stream's read of the run or the page's opening read); else grey while the page
-  is not being updated, or, with the reason, where `/liveness` could not be asked; else green.
-- `budget <tokens> tok`: the tokens the run's agents reported, as the sum, as "at least" the sum with
+  (`/liveness`, the stream's read of the run or the page's opening read); else grey before the
+  stream first opens, while the page is not being updated, or, with the reason, where `/liveness`
+  could not be asked; else green.
+- `budget <tokens> tok`: the tokens the run's ended agents reported, as the sum, as "at least" the sum with
   how many of the ended agents reported, or as no tokens recorded. It has no state, and says under
   the pointer that no cap is set.
 
