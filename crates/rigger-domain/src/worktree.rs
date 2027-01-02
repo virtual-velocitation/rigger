@@ -1,4 +1,4 @@
-//! The worktree adapter's error values (workspace split): plain data, which `rigger-worktree-git`
+//! The worktree adapter's error values (workspace split): plain data, which `rigger-worktree`
 //! re-exports under its historical `worktree::Error` and `worktree::StepError` paths. The agent
 //! interface's `Error` has no conversion from either: a worktree result reaches a conductor error
 //! only through the conductor's one git step, which halts on a step git did not answer and passes

@@ -3,7 +3,7 @@
 //! given, so no test waits for an allowed time to run out.
 //!
 //! NOT OWNED HERE: the table of when each kind stands and ends over records made by hand
-//! (`rigger-driver`'s `matters.rs` tests), and any surface that shows a matter (spec 322's other
+//! (`rigger-agent-host`'s `matters.rs` tests), and any surface that shows a matter (spec 322's other
 //! criteria).
 
 use std::collections::BTreeMap;

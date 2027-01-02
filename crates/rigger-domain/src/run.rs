@@ -233,7 +233,7 @@ impl RunStarted {
     /// [`META_WORKFLOW`] likewise, and with [`accounts::META_ACCOUNTS`], which says the run records
     /// its accounts (spec 218). `pub` because its one caller
     /// outside this module, the impure mint path (`run_store::begin`), lives in the
-    /// `rigger-store-sqlite` adapter crate.
+    /// `rigger-persistence` adapter crate.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the *_store sibling under core-only
     pub fn to_event(&self) -> Result<Event, serde_json::Error> {
         let mut ev = Event::new(TYPE_RUN_STARTED, serde_json::to_vec(self)?)
@@ -729,7 +729,7 @@ pub fn graph_node_id(e: &Event) -> Option<String> {
 
 impl RunHeld {
     /// Build the appendable [`TYPE_RUN_HELD`] event carrying this body. `pub` because its writers
-    /// outside this module, the hold writers of `run_store`, live in the `rigger-store-sqlite`
+    /// outside this module, the hold writers of `run_store`, live in the `rigger-persistence`
     /// adapter crate.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the *_store sibling under core-only
     pub fn to_event(&self) -> Result<Event, serde_json::Error> {

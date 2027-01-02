@@ -78,7 +78,7 @@ use rigger_domain::run::part_accounts::MainLine;
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
-use rigger_store_sqlite::message_store;
+use rigger_persistence::message_store;
 
 /// The run's event stream name. Defined in [`crate::run`] (spec 93, criterion 1) rather
 /// than here: `run.rs` is a `core` module and needs this constant, while `conductor` is
@@ -7281,7 +7281,7 @@ impl RunCtx<'_> {
     /// of liveness.
     fn gc_integrated_branches(&self, rs: &ledger::RunState, events: &[Event]) {
         self.gc_integrated_branches_logged(rs, events, &mut |line| {
-            rigger_process::whole_line::say(format_args!("{line}"))
+            rigger_os::whole_line::say(format_args!("{line}"))
         });
     }
 

@@ -30,7 +30,7 @@ struct Unit(PathBuf);
 impl Unit {
     /// A fresh unit, or why this host lets the test make none.
     fn new() -> Result<Unit, String> {
-        let file = rigger_process::os_process::cgroup(std::process::id());
+        let file = rigger_os::os_process::cgroup(std::process::id());
         let own = (file.as_deref())
             .and_then(|file| file.trim_end().strip_prefix("0::/"))
             .ok_or_else(|| format!("this process's cgroup file reads {file:?}"))?;

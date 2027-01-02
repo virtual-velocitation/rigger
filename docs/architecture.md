@@ -1190,7 +1190,7 @@ The owner's word is a message too (`--owner`), one that passes on a line he type
 sender's clone (`messages::Act::Passes`). Its words come from the host and never from the caller: the
 interface `messages::TypedLines` answers the lines a person typed in the session, each with its host's id
 for it, its words and when it was typed, and `messages::chosen` picks the newest, or the one a time of day
-names. Its one implementation, `rigger_driver::claude_typed`, reads the log Claude Code keeps of the
+names. Its one implementation, `rigger_agent_host::claude_typed`, reads the log Claude Code keeps of the
 session, in which a line a person typed has an `origin` of the kind `human`. A command finds its session by
 the id the host put in its environment. The server of `rigger mcp` outlives a session its host leaves, by
 `/clear` say, with the old id still in its environment, so it reads which session its host is in now from
@@ -1225,7 +1225,7 @@ yet (`message_store::take`), and `rigger watch` prints each as it arrives, or wi
 orchestrator's session takes a push, `rigger mcp` sends the same notice into the session, which wakes it
 while it is idle. What that needs of a host is the interface `messages::HostPush`: what the server declares to
 a client by the name it gives itself, and the notification. Its one implementation is
-`rigger_driver::claude_push`. The server declares the push as it is initialized and has it begun once the
+`rigger_agent_host::claude_push`. The server declares the push as it is initialized and has it begun once the
 client says it is ready; the look is the watch's own (`say::Bell`), less each message the clone was given by
 then, and it marks nothing given, since no host says whether it took one. A client of any other name is
 answered as it always was, and a server bound to a spawn or inside a run pushes nothing. `rigger_say` and
@@ -1374,7 +1374,7 @@ worktrees cannot conflict and an agent cannot fan out.
 
 An observer wants ONE place to watch every run on their machine. If each observation point
 bound its own address, that view would scatter across an unpredictable set of addresses and
-force the observer to hunt for the right one. So `rigger dash` (`crates/rigger-dash/src/dash.rs`) binds a
+force the observer to hunt for the right one. So `rigger dash` (`crates/rigger-servers/src/dash.rs`) binds a
 **machine-level singleton at a fixed, stable address**: `http://127.0.0.1:7420/`
 (`dash::DEFAULT_PORT`) - a second `rigger dash` recognizes the running singleton and exits
 without binding a second one, never searching upward. Whether a dash is there and well is asked at
@@ -1392,7 +1392,7 @@ run gets a private view for its own lifetime, reaped when that run ends. The fix
 point an operator starts with `rigger dash`; the port-searching per-run dash is `rigger run`'s
 private view, not the machine singleton.
 
-- **An instance registry** (`crates/rigger-store-sqlite/src/registry.rs`) makes discovery a lookup, not a protocol.
+- **An instance registry** (`crates/rigger-persistence/src/registry.rs`) makes discovery a lookup, not a protocol.
   Every `rigger` invocation that starts or advances a run registers its instance - the
   project identity, the project root, a **credential-free** store identity, and a heartbeat
   it refreshes while it works - as pure discovery metadata under the machine's state
@@ -1520,13 +1520,13 @@ depends only on crates in its own ring or an inner one, pinned by `tests/boundar
   interfaces, and knows no file, process, network, clock, store or agent host.
 - Ring 2, application: `rigger-conductor` is the conductor use case that walks the stage DAG,
   runs each stage's agent and gates and emits the event stream.
-- Ring 3, adapters: `rigger-store-sqlite` (the event stores), `rigger-graph-sqlite` (the
-  context-graph projector), `rigger-process` (process spawn, the reaper and the build budget),
-  `rigger-worktree-git` (per-unit worktrees and landing), `rigger-gates-shell` (the gate
-  runner), `rigger-driver` (the agent hosts), `rigger-grounder` (the grounders and the source
-  ingest) and `rigger-config-files` (the operator's `.rigger/` tree) implement the interfaces.
+- Ring 3, adapters: `rigger-persistence` (the event stores), `rigger-graph` (the
+  context-graph projector), `rigger-os` (process spawn, the reaper and the build budget),
+  `rigger-worktree` (per-unit worktrees and landing), `rigger-gates` (the gate
+  runner), `rigger-agent-host` (the agent hosts), `rigger-grounder` (the grounders and the source
+  ingest) and `rigger-config` (the operator's `.rigger/` tree) implement the interfaces.
 - Ring 4, delivery: `rigger-console` (the console fold shared by `rigger status` and the
-  console page), `rigger-dash` (the HTTP dashboard and the MCP server) and `console-core` (the
+  console page), `rigger-servers` (the HTTP dashboard and the MCP server) and `rigger-console-wasm` (the
   console's WebAssembly ABI) present the run.
 - Ring 5, composition root: the root `rigger` crate is the binary (`src/main.rs` and its
   `src/cli/` handlers) that wires every adapter, plus a library facade the integration tests

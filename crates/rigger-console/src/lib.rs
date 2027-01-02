@@ -3,7 +3,7 @@
 //! dock and the statusline from a recorded event stream - and the code map, shared by
 //! `rigger status` and the Mission Control console page. Always compiled (`core`): no `rusqlite`,
 //! `tokio`, `std::fs`, `std::process`, `std::net` or clock read. The root `rigger` crate
-//! re-exports it under its historical `rigger::console` path, and `console-core` compiles it to
+//! re-exports it under its historical `rigger::console` path, and `rigger-console-wasm` compiles it to
 //! WebAssembly.
 
 pub mod console;

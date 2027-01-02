@@ -1,5 +1,5 @@
 use super::*;
-use rigger_worktree_git::discover::{discover, Location};
+use rigger_worktree::discover::{discover, Location};
 
 /// The build environment every gate and spawn of `cfg` carries: the workflow's declared
 /// `build.env`, checked by [`gate::BuildEnv::declared`], with `run_base` as
@@ -84,7 +84,7 @@ pub(super) fn scratch_root_of(cfg: &Config, repo: &str) -> String {
         Ok(key) => key,
         // A repository that broke keys on the caller's spelling, as no repository does.
         Err(line) => {
-            rigger_process::whole_line::say(format_args!("{line}"));
+            rigger_os::whole_line::say(format_args!("{line}"));
             repo.to_string()
         }
     };

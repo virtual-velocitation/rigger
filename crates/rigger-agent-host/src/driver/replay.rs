@@ -1,0 +1,1645 @@
+//! The replay AgentDriver (§4, spec 04). `conductor::run`'s imperative control flow stays
+//! intact, but every `spawn` call is answered from the event log instead of running an agent
+//! in-process:
+//!
+//! - If the log already holds the RESULT for this spawn's deterministic id, return it
+//!   immediately (replay) - so a pass re-running the conductor over recorded history
+//!   reconstructs the same state without re-running the agent.
+//! - If not, PARK the call: persist the spawn request as a [`TYPE_SPAWN_REQUESTED`]
+//!   event and signal the parked frontier. The conductor unwinds the unit CLEANLY (no
+//!   `UnitFailed`, no remediation - see [`parked_spawn`]/[`is_parked`]), so when every
+//!   in-flight spawn in the wave is parked the run loop finds no newly-ready unit and
+//!   returns: the pass's state is entirely in the log, so the process simply ends.
+//!
+//! This extends `ledger::RunState::apply`'s pure-fold principle to the conductor's
+//! control flow. Parking is IDEMPOTENT: a pass that re-runs the conductor over recorded
+//! history appends no duplicate spawn request (it parks only an id that is not already
+//! recorded), so the same run stream can be replayed any number of times.
+//!
+//! The blocking drivers read the [`SpawnOpts`] id, never its unit/stage: `cli` never parks, and
+//! the headless host records an unrecorded request through `read_or_park` and then launches
+//! it rather than signalling a park.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::agent::{parked_spawn, spawn_request, AgentDriver, AgentResult, Error, SpawnOpts};
+use crate::config::AgentDef;
+#[cfg(test)]
+use crate::eventstore::Direction;
+use crate::eventstore::EventStore;
+use crate::run::STREAM;
+use crate::spawn;
+use crate::spawn_store;
+
+/// The scratch subdirectory a spawn's dedicated per-spawn scratch lives under, a sibling of
+/// the worktrees and the `agent-live` liveness markers. It is the SAME `agent-scratch` tree
+/// the clean-fixpoint reclaim clears (the shared scratch parent a worker parks build/verify
+/// output under); a per-spawn dir nests one level deeper under it, keyed by run and spawn id.
+/// Public so a command that runs a host outside a loop run (`rigger critique`, whose spawn
+/// writes its system-prompt file here) removes the run directories it leaves.
+pub const SPAWN_SCRATCH_SUBDIR: &str = "agent-scratch";
+
+/// The dedicated scratch dir rigger assigns spawn `spawn_id` under `scratch_root`:
+/// `<scratch_root>/agent-scratch/<sanitized run_id>/<sanitized spawn_id>` (an EMPTY `run_id`
+/// omits the run subdir, mirroring [`crate::liveness::marker_path`]).
+///
+/// The SINGLE authority for where a spawn's build/verify scratch lives, so the park that
+/// ASSIGNS it ([`ReplayDriver::spawn`]) and `rigger result`'s reclaim-on-completion
+/// (`cmd_result`) derive the SAME path (spec 34, criterion 1: per-spawn reclamation on
+/// completion) - a re-hardcoded layout on either side could never make the assign and the
+/// reclaim diverge. It nests UNDER `agent-scratch` (the scratch parent the clean-fixpoint
+/// reclaim already clears) so per-spawn reclaim composes with it instead of introducing a
+/// second scratch tree. The `run_id` component
+/// gives the scratch RUN IDENTITY: a re-run that reuses a unit-title slug computes the same
+/// spawn id, but a different run gets a different subdir, so one run never reclaims another's
+/// scratch. Both id components are made filesystem-safe by the ONE such rule,
+/// [`crate::liveness::marker_filename`] - an INJECTIVE byte-hex encoding (spec 77 Design,
+/// decision `d77-injective-scratch-naming`) so distinct ids can never alias onto the same
+/// directory name (a spawn id is `{unit}/{role}#{n}`; `/` becomes `_2f`, `#` becomes `_23`).
+///
+/// Returns `None` when `scratch_root` is EMPTY (no scratch root configured; without this,
+/// `Path::new("").join(SPAWN_SCRATCH_SUBDIR)` would yield a RELATIVE path scattering the
+/// scratch dir into the caller's current directory instead of no-op-ing - spec 104
+/// round-4 REQUIRED FIX 3, the one guard [`crate::liveness::marker_path`] and
+/// `driver::claude_code::stream_path` already carried that this function had silently
+/// gone without), or when `spawn_id` is EMPTY - [`crate::liveness::marker_filename`]'s
+/// own doc comment, the one degenerate shape the injective encoding does not close
+/// structurally (an empty input encodes to the empty string). This path is a REMOVAL
+/// target (`reap_then_remove_dir`), so the caller skips a `None` rather than joining a
+/// no-op onto the registered root. An empty `run_id` folds into the no-subdir path
+/// instead (mirroring the established no-run convention).
+///
+/// A thin [`crate::liveness::scratch_subpath`] call under [`SPAWN_SCRATCH_SUBDIR`] - the
+/// SAME shared layout [`crate::liveness::marker_path`] and
+/// `driver::claude_code::stream_path` build on, so the empty-root guard and the
+/// run/spawn nesting rule live in exactly one place across all three.
+pub fn spawn_scratch_path(scratch_root: &str, run_id: &str, spawn_id: &str) -> Option<PathBuf> {
+    crate::liveness::scratch_subpath(scratch_root, SPAWN_SCRATCH_SUBDIR, run_id, spawn_id)
+}
+
+/// The scratch root a spawn's assigned worktree sits in: the PARENT of `opts.dir`, since the
+/// conductor places every unit worktree at `<scratch_root>/rigger-wt-<slug>`
+/// (`conductor::unit_worktree_dir`). `None` for a worktree-less spawn (`isolation: none`,
+/// empty `dir`), which has no per-spawn scratch. The ONE derivation the park that ASSIGNS a
+/// spawn its scratch ([`ReplayDriver::spawn`]) and a blocking host's terminus that RECLAIMS it
+/// ([`reclaim_finished_spawn_scratch`]) share, so the two can never resolve different roots.
+fn spawn_scratch_root(opts: &SpawnOpts) -> Option<String> {
+    if opts.dir.is_empty() {
+        return None;
+    }
+    Path::new(&opts.dir)
+        .parent()
+        .map(|root| root.to_string_lossy().into_owned())
+}
+
+/// The reclaim ACTION itself: given an already-resolved `scratch_root`/`run_id`, reap spawn
+/// `spawn_id`'s per-spawn `agent-scratch` dir (spec 34, criterion 1) through the one
+/// reap-then-remove ([`crate::reap::reap_then_remove_dir`]), authorized under `scratch_root`.
+///
+/// The ONE reap authority every production site that ends a spawn converges on, so none can
+/// diverge on what "reclaim a spawn's scratch" means: the `rigger result` courier (success,
+/// reject, `--error`) and `rigger critique` in the binary, and the terminus of each blocking
+/// host that records or returns a result without that courier
+/// ([`reclaim_finished_spawn_scratch`] for the cli host, the headless host's own scratch root
+/// for `claude_code`). Lives beside [`spawn_scratch_path`] so assign and reclaim share one file.
+///
+/// Keyed on the SAME raw `spawn_id` at every call site - no unit/attempt extraction, so none
+/// can ever diverge from how `spawn::spawn_id` mints it. A DEGENERATE id
+/// ([`spawn_scratch_path`] returning `None`) is a no-op, never a fabricated path to reap.
+///
+/// A leaf an agent registered a git worktree inside is still removed whole: the nested
+/// worktree is not the leaf itself, so a `git worktree remove` of the leaf would fail and fall
+/// back to this same removal; the dangling admin entry it leaves is pruned by the next `git
+/// worktree prune` the worktree lifecycle runs (every unit-worktree clear on any host).
+pub fn reclaim_spawn_registered_scratch(scratch_root: &str, run_id: &str, spawn_id: &str) {
+    if let Some(path) = spawn_scratch_path(scratch_root, run_id, spawn_id) {
+        crate::reap::reap_then_remove_dir(&path, Path::new(scratch_root));
+    }
+}
+
+/// The scratch directory a blocking host's spawn `opts` owns: [`spawn_scratch_path`] under the
+/// scratch root its worktree sits in ([`spawn_scratch_root`]), the directory
+/// [`reclaim_finished_spawn_scratch`] removes at the spawn's terminus. `None` for a
+/// worktree-less spawn or a degenerate spawn id.
+pub(crate) fn blocking_spawn_scratch_dir(opts: &SpawnOpts) -> Option<PathBuf> {
+    spawn_scratch_path(&spawn_scratch_root(opts)?, &opts.run_id, &opts.id)
+}
+
+/// A blocking host's terminus reclaim: once the spawn `opts` names has finished (its process
+/// exited, whatever its outcome), reclaim the scratch rigger names for it under the scratch
+/// root its worktree sits in ([`spawn_scratch_root`]). A blocking host hands its result
+/// straight back to the conductor in-process, never through the `rigger result` courier that
+/// reclaims the scratch of a spawn it records, so without this every leaf would live for the
+/// life of the clone. A worktree-less spawn has nothing to reclaim. Best-effort, like every
+/// reclaim.
+pub fn reclaim_finished_spawn_scratch(opts: &SpawnOpts) {
+    if let Some(root) = spawn_scratch_root(opts) {
+        reclaim_spawn_registered_scratch(&root, &opts.run_id, &opts.id);
+    }
+}
+
+/// The variable that names the user cache home ([`cache_home_from`]'s `xdg`).
+pub const CACHE_HOME_ENV: &str = "XDG_CACHE_HOME";
+
+/// The user cache home: `$XDG_CACHE_HOME` when set and non-empty, else `.cache` under the home
+/// directory, else `None` in a homeless environment ([`rigger_os::home::xdg_or_home`], the
+/// rule the state home follows too). Takes the `XDG_CACHE_HOME` value and the home directory
+/// ([`rigger_os::home_dir`]) as plain arguments (never reading `std::env` itself) so it is a
+/// pure function a unit test can drive without depending on - or mutating - the real process
+/// environment.
+pub fn cache_home_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    rigger_os::home::xdg_or_home(xdg, home, &[".cache"])
+}
+
+/// What the current run's log holds for one spawn, read by [`read_or_park`].
+pub(crate) enum Logged {
+    /// The run ended the spawn: its standing result, which is no liveness fault
+    /// ([`spawn::ended_by`]).
+    Ended(spawn::SpawnResult),
+    /// No request of the spawn stood in the run, so this read parked one.
+    Parked,
+    /// The spawn's request stands in the run and nothing ended it.
+    Requested,
+}
+
+/// Read the CURRENT run's log for spawn `opts.id`, answering an ended spawn and parking one
+/// whose request does not stand. The one log read every driver that consults the log before
+/// it runs a spawn shares: the replay driver, which never runs one, and the headless host,
+/// which launches whatever this does not answer.
+///
+/// The read is fresh on every call: the whole run's state lives in the log, and a concurrent
+/// sibling spawn in the same wave may have appended a park since the call started. It is
+/// scoped to the current run (completes Gap 11): spawn ids for the fixed stages (`plan/...`,
+/// `plan-critique/adjudicator#N`, `plan/replan#N`) are spec-INDEPENDENT, so without
+/// run-scoping a fresh run would answer with a prior run's recorded result for the same id -
+/// e.g. a stale plan-critique REJECT - instead of running the new reviewer (observed: a
+/// spec-12 run replayed the spec-10 plan-critique reject).
+///
+/// A recorded result ANSWERS: the agent already ran, so its outcome is returned without
+/// running it again, a recorded failure as that failure (never a fabricated success). EXCEPT a
+/// LIVENESS fault (spec 10, unit 3): the agent hung or died and its host recorded an infra
+/// fault on its id to make that visible, which is not the spawn ending, so it answers nothing
+/// and the spawn is run again; a real result recorded later (last-write-wins) is a genuine
+/// answer and supersedes it.
+///
+/// A spawn with no request in the run PARKS: its request is persisted stamped with the run
+/// `opts` names and with `marker_root`, the scratch root its liveness marker is stamped under
+/// (spec 101; empty records none). IDEMPOTENT (finding adv-park-not-idempotent): a re-read over
+/// recorded history appends no duplicate `SpawnRequested`, since only an id not already
+/// recorded is parked.
+pub(crate) fn read_or_park(
+    store: &dyn EventStore,
+    agent: &AgentDef,
+    prompt: &str,
+    opts: &SpawnOpts,
+    marker_root: &str,
+) -> Result<Logged, Error> {
+    let (events, _) =
+        crate::run::read::read_current_run(store, STREAM).map_err(|e| Error(e.to_string()))?;
+    if let Some(res) = spawn::ended_by(&events, &opts.id).map_err(|e| Error(e.to_string()))? {
+        return Ok(Logged::Ended(res));
+    }
+    if spawn::is_recorded(&events, &opts.id) {
+        return Ok(Logged::Requested);
+    }
+    let req = spawn_request(agent, prompt, opts);
+    spawn_store::park_in_run(store, &req, &opts.run_id, marker_root)
+        .map_err(|e| Error(e.to_string()))?;
+    Ok(Logged::Parked)
+}
+
+/// The answer an ended spawn's result gives: a recorded failure as that failure, so the
+/// conductor sees the identical outcome the run that recorded it saw; otherwise its output,
+/// with the RESOLVED model its run reported ([`spawn::META_RESOLVED_MODEL`], spec 05 line 52)
+/// for the conductor to copy onto the spawn's unit events.
+pub(crate) fn answered(res: spawn::SpawnResult) -> Result<AgentResult, Error> {
+    if res.is_error() {
+        return Err(Error(res.error));
+    }
+    let resolved_model = res.meta_str(spawn::META_RESOLVED_MODEL);
+    Ok(AgentResult {
+        output: res.output,
+        resolved_model,
+        ..Default::default()
+    })
+}
+
+/// A replay driver answers each `spawn` from the run's event log: it replays an
+/// already-recorded spawn or parks an unrecorded one.
+///
+/// It holds the SAME event store the conductor drives (`Deps::store`), so a spawn it
+/// parks is visible to a concurrent sibling spawn in the same wave the moment it is appended.
+/// It drives `rigger replay`'s offline re-fold, where no worker touches a liveness marker, so
+/// it records no marker root on a request it parks.
+pub struct ReplayDriver<'a> {
+    store: &'a dyn EventStore,
+}
+
+impl<'a> ReplayDriver<'a> {
+    /// Build a replay driver over `store` - the run's event log, the single source of
+    /// truth for whether a spawn is already recorded (replay) or not (park).
+    pub fn new(store: &'a dyn EventStore) -> ReplayDriver<'a> {
+        ReplayDriver { store }
+    }
+}
+
+impl AgentDriver for ReplayDriver<'_> {
+    fn spawn(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        // A replayed spawn's decisions were already emitted (and recorded) when the
+        // agent ran out-of-process, so this driver never calls `emit`: the events it
+        // would replay are already in the log.
+        _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        match read_or_park(self.store, agent, prompt, opts, "")? {
+            Logged::Ended(res) => return answered(res),
+            // ASSIGN this spawn its dedicated scratch dir (spec 34, criterion 1): the moment
+            // rigger REQUESTS a spawn it allocates a rigger-owned per-spawn scratch location
+            // under the run's scratch root, so a verify/build lands there (not an ad-hoc
+            // top-level target) and `rigger result` reclaims exactly it on completion. The
+            // scratch root is the PARENT of the assigned worktree (`opts.dir` =
+            // `<scratch_root>/rigger-wt-<slug>`, the conductor's `unit_worktree_dir`), so
+            // assignment and reclaim resolve the same root; a worktree-less spawn
+            // (`isolation: none`, empty `dir`) has no per-spawn scratch to assign. Assigned
+            // once (only the call that parked the request reaches here, so it never re-runs
+            // after the request lands) and best-effort - a create failure never blocks parking.
+            Logged::Parked => {
+                if let Some(path) = spawn_scratch_root(opts)
+                    .and_then(|root| spawn_scratch_path(&root, &opts.run_id, &opts.id))
+                {
+                    let _ = std::fs::create_dir_all(path);
+                }
+            }
+            Logged::Requested => {}
+        }
+
+        // Signal the parked frontier. The conductor unwinds this unit cleanly (no
+        // UnitFailed) and the pass ends once every in-flight spawn is parked.
+        Err(parked_spawn(&opts.id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conductor::{is_parked, Deps};
+    use crate::config::{Config, Stage};
+    use crate::eventstore::sqlite::Store;
+    use crate::gate::ExecRunner;
+    use crate::spawn::{lens_role, spawn_id, spawn_retry_id, ROLE_ADJUDICATOR, ROLE_IMPLEMENTER};
+    use crate::test_support::{no_emit, run_isolated, test_spawn_host};
+
+    /// An agent `id` on `sonnet` granted `tools`.
+    fn sonnet_agent(id: &str, tools: &[&str]) -> AgentDef {
+        AgentDef {
+            id: id.into(),
+            model: "sonnet".into(),
+            tools: tools.iter().map(|t| (*t).into()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn worker() -> AgentDef {
+        sonnet_agent("worker", &["Read", "Edit"])
+    }
+
+    fn opts_for(id: &str) -> SpawnOpts {
+        SpawnOpts {
+            id: id.to_string(),
+            unit: "u".into(),
+            stage: "u".into(),
+            ..SpawnOpts::new(test_spawn_host())
+        }
+    }
+
+    /// The cache home is `.cache` under the home when `XDG_CACHE_HOME` is unset (the XDG-then-home
+    /// precedence is [`rigger_os::home::xdg_or_home`]'s, pinned there).
+    #[test]
+    fn the_cache_home_defaults_to_dot_cache_under_the_home() {
+        assert_eq!(
+            cache_home_from(None, Some("/home/u".into())),
+            Some(PathBuf::from("/home/u/.cache"))
+        );
+    }
+
+    #[test]
+    fn spawn_scratch_path_hex_escapes_a_dotdot_id_so_it_can_never_escape() {
+        // Regression for the spec-77 review reject: `cmd_result`'s positional spawn id carries
+        // NO format validation beyond non-empty, so a spawn id can itself be ".."
+        // (`rigger result ".." "<text>"`). `spawn_scratch_path` routes the raw id through
+        // `liveness::marker_filename`, which hex-escapes `.` (spec 77 Design
+        // `d77-injective-scratch-naming`) - prove it resolves to an ordinary, unique,
+        // non-traversal leaf rather than a fabricated no-op or a walk past its registered root.
+        assert_eq!(
+            spawn_scratch_path("/scratch", "r1", ".."),
+            Some(PathBuf::from("/scratch/agent-scratch/r1/_2e_2e"))
+        );
+    }
+
+    #[test]
+    fn spawn_scratch_path_is_none_rather_than_relative_for_an_empty_scratch_root() {
+        // Spec 104 round-4 REQUIRED FIX 3 regression: this call site went un-fixed while
+        // its two siblings (`liveness::marker_path`, `driver::claude_code::stream_path`)
+        // each hand-gained an identical empty-scratch_root guard in the same round - now
+        // all three delegate to the one shared `liveness::scratch_subpath`, so an empty
+        // root can never again collapse `Path::new("").join(SPAWN_SCRATCH_SUBDIR)` into a
+        // RELATIVE path under the caller's own current directory.
+        assert_eq!(spawn_scratch_path("", "r1", "u/implementer#0"), None);
+    }
+
+    #[test]
+    fn parking_a_spawn_assigns_its_dedicated_scratch_dir() {
+        // Spec 34, criterion 1: rigger ASSIGNS each spawn a dedicated scratch dir under the
+        // run's scratch root the moment it requests (parks) the spawn - so a verify/build
+        // lands in a rigger-owned per-spawn location that `rigger result` reclaims on
+        // completion, not an ad-hoc top-level target the reclaim can never find.
+        let store = Store::open(":memory:").unwrap();
+        let driver = ReplayDriver::new(&store);
+        let scratch = tempfile::tempdir().unwrap();
+        // The conductor assigns an isolated spawn a worktree `<scratch_root>/rigger-wt-<slug>`
+        // (`unit_worktree_dir`); its parent is the run's scratch root.
+        let worktree = scratch.path().join("rigger-wt-u");
+        let opts = SpawnOpts {
+            id: "u/implementer#0".into(),
+            unit: "u".into(),
+            stage: "u".into(),
+            dir: worktree.to_string_lossy().into_owned(),
+            run_id: "r1".into(),
+            ..SpawnOpts::new(test_spawn_host())
+        };
+        // An unrecorded spawn parks (and signals the parked frontier)...
+        let err = driver
+            .spawn(&worker(), "do it", &opts, &no_emit)
+            .unwrap_err();
+        assert!(is_parked(&err), "an unrecorded spawn must park");
+        // ...and rigger has assigned (created) its dedicated per-spawn scratch dir at the
+        // single-authority path `rigger result`'s reclaim later removes, run-scoped under
+        // `agent-scratch` and keyed by the filesystem-safe spawn id.
+        let assigned =
+            spawn_scratch_path(&scratch.path().to_string_lossy(), "r1", "u/implementer#0")
+                .expect("a well-formed spawn id must never map to a degenerate scratch path");
+        assert!(
+            assigned.is_dir(),
+            "parking must assign (create) the spawn's dedicated scratch dir at {}",
+            assigned.display()
+        );
+        assert_eq!(
+            assigned,
+            scratch
+                .path()
+                .join("agent-scratch")
+                .join("r1")
+                .join("u_2fimplementer_230"),
+            "the assigned scratch is run-scoped under agent-scratch, keyed by the encoded id"
+        );
+    }
+
+    #[test]
+    fn a_worktree_less_spawn_parks_without_assigning_scratch() {
+        // An `isolation: none` spawn runs in the run's checkout and gets no worktree (empty
+        // `dir`), so there is no run scratch root to key a per-spawn dir on: parking must
+        // still succeed and must not panic deriving a parent of the empty path.
+        let store = Store::open(":memory:").unwrap();
+        let driver = ReplayDriver::new(&store);
+        let opts = SpawnOpts {
+            run_id: "r1".into(),
+            ..opts_for("u/implementer#0")
+        };
+        assert!(
+            opts.dir.is_empty(),
+            "an isolation:none spawn has an empty dir"
+        );
+        let err = driver
+            .spawn(&worker(), "do it", &opts, &no_emit)
+            .unwrap_err();
+        assert!(
+            is_parked(&err),
+            "a worktree-less spawn must still park cleanly"
+        );
+    }
+
+    #[test]
+    fn a_parked_spawn_carries_the_model_ladder_rung_for_its_attempt() {
+        // Spec 10 unit 4: the ACTUAL model a spawn runs on is the cascade rung its attempt
+        // resolves, so the parked SpawnRequest names that rung - not a fixed `model`. A
+        // laddered agent parked at attempt 0 carries rung 0; parked at a later remediation
+        // attempt it carries the higher rung it escalated to, clamped at the last.
+        let agent = AgentDef {
+            id: "worker".into(),
+            model_ladder: vec!["haiku".into(), "sonnet".into(), "opus".into()],
+            ..Default::default()
+        };
+        let parked_model = |attempt: u32, id: &str| -> String {
+            let store = Store::open(":memory:").unwrap();
+            let driver = ReplayDriver::new(&store);
+            let opts = SpawnOpts {
+                id: id.to_string(),
+                unit: "u".into(),
+                stage: "u".into(),
+                attempt,
+                ..SpawnOpts::new(test_spawn_host())
+            };
+            // An unrecorded spawn parks (and signals the parked frontier).
+            let err = driver.spawn(&agent, "do it", &opts, &no_emit).unwrap_err();
+            assert!(is_parked(&err), "an unrecorded spawn must park");
+            let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            spawn::recorded(&events).unwrap()[id].model.clone()
+        };
+        assert_eq!(
+            parked_model(0, "u/implementer#0"),
+            "haiku",
+            "attempt 0 parks on the cheap first rung"
+        );
+        assert_eq!(
+            parked_model(1, "u/implementer#1"),
+            "sonnet",
+            "the first remediation parks one rung higher"
+        );
+        assert_eq!(
+            parked_model(9, "u/implementer#9"),
+            "opus",
+            "past the top clamps at the strongest rung"
+        );
+    }
+
+    #[test]
+    fn answers_an_already_recorded_success_from_the_log() {
+        let store = Store::open(":memory:").unwrap();
+        spawn_store::record_result(
+            &store,
+            &spawn::SpawnResult::ok("u/implementer#0", "the diff"),
+        )
+        .unwrap();
+
+        let driver = ReplayDriver::new(&store);
+        let got = driver
+            .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+            .expect("a recorded success is answered, not parked");
+        assert_eq!(got.output, "the diff");
+
+        // Answering must NOT append anything: no new spawn request is parked.
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert!(
+            spawn::recorded(&events).unwrap().is_empty(),
+            "a replayed spawn parks nothing"
+        );
+    }
+
+    #[test]
+    fn answers_a_recorded_failure_as_an_error_not_a_fake_success() {
+        let store = Store::open(":memory:").unwrap();
+        spawn_store::record_result(
+            &store,
+            &spawn::SpawnResult::failed("u/implementer#0", "agent crashed: non-zero exit"),
+        )
+        .unwrap();
+
+        let driver = ReplayDriver::new(&store);
+        let err = driver
+            .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+            .expect_err("a recorded failure replays AS a failure");
+        assert_eq!(err.0, "agent crashed: non-zero exit");
+        // A recorded failure is a real failure, NOT a park - so the conductor remediates
+        // it exactly as it did live.
+        assert!(!is_parked(&err));
+    }
+
+    #[test]
+    fn re_parks_a_liveness_fault_instead_of_charging_it_as_a_failure() {
+        // The host recorded a liveness fault on a hung spawn (spec 10, unit 3). Unlike a
+        // worker-reported failure, this must NOT replay as a charged error - the agent's
+        // process hung, not the unit's code. The driver RE-PARKS it (a clean unwind, no
+        // remediation), and appends no duplicate request.
+        let store = Store::open(":memory:").unwrap();
+        // The spawn was parked, then a liveness fault was recorded on it.
+        park(&store, "u", ROLE_IMPLEMENTER, "task");
+        spawn_store::record_result(
+            &store,
+            &spawn::SpawnResult::liveness_fault("u/implementer#0", "the agent hung", "infra"),
+        )
+        .unwrap();
+
+        let driver = ReplayDriver::new(&store);
+        let err = driver
+            .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+            .expect_err("a liveness fault re-parks (a clean unwind), never a charged error");
+        assert!(
+            is_parked(&err),
+            "it re-parks, so the conductor charges no attempt"
+        );
+
+        // Re-parking is idempotent: no DUPLICATE spawn request is appended (the request
+        // was already recorded when it first parked).
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let requested = spawn::recorded(&events).unwrap();
+        assert_eq!(requested.len(), 1, "no duplicate spawn request is parked");
+
+        // A real result recorded LATER (last-write-wins) IS a terminal answer again.
+        spawn_store::record_result(
+            &store,
+            &spawn::SpawnResult::ok("u/implementer#0", "recovered output"),
+        )
+        .unwrap();
+        let got = driver
+            .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+            .expect("a real result superseding the liveness fault is answered normally");
+        assert_eq!(got.output, "recovered output");
+    }
+
+    #[test]
+    fn a_non_infra_labeled_liveness_fault_is_still_re_parked_no_charge() {
+        // Follow-up (b) / sdet-u3-classify-hung-reclassification-cosmetic: the taxonomy class
+        // on a liveness fault is a DISPLAY LABEL only; the no-charge re-park is UNIFORM. A
+        // liveness fault carrying a non-infra label (here "product", not the infra class the
+        // host records) must STILL re-park (a clean unwind), never replay as a charged error - a
+        // hung agent PROCESS is infrastructure regardless of the label, so the unit is never
+        // charged. This pins the corrected module doc (class is a label, treatment is uniform).
+        let store = Store::open(":memory:").unwrap();
+        park(&store, "u", ROLE_IMPLEMENTER, "task");
+        spawn_store::record_result(
+            &store,
+            &spawn::SpawnResult::liveness_fault("u/implementer#0", "the agent hung", "product"),
+        )
+        .unwrap();
+
+        let driver = ReplayDriver::new(&store);
+        let err = driver
+            .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+            .expect_err("a liveness fault re-parks whatever class labels it, never a charge");
+        assert!(
+            is_parked(&err),
+            "a 'product'-labeled liveness fault re-parks no-charge, exactly like infra"
+        );
+        // The label still rides the recorded fault for the operator (display/audit).
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert_eq!(
+            spawn::result_of(&events, "u/implementer#0")
+                .unwrap()
+                .unwrap()
+                .meta_str(crate::spawn::META_LIVENESS_CLASS),
+            "product",
+            "the class rides the fault as a display label even though treatment ignores it"
+        );
+    }
+
+    #[test]
+    fn a_liveness_fault_re_parks_no_charge_across_run_boundaries_then_recovers() {
+        // sdet-u3-nocharge-repark-secondstep-and-recovery-untested (follow-up c): drive the
+        // no-charge re-park through conductor::run ACROSS the replay boundary (several run()
+        // over one store, as successive passes over one log do) AND the recovery - not the
+        // isolated single-driver.spawn the other test covers. A liveness fault (as the headless
+        // host records for a silent session) must, on EVERY subsequent run, re-park the spawn
+        // (a clean unwind) and append NO UnitFailed - a hung agent never charges the unit - and
+        // append no duplicate SpawnRequested; then a real result recorded later supersedes it and
+        // the unit advances.
+        let store = Store::open(":memory:").unwrap();
+        let cfg = config_with(vec![stage("u", "worker")]);
+        let id = spawn_id("u", ROLE_IMPLEMENTER, 0);
+
+        // Step 1: conductor::run parks the implementer frontier.
+        replay_pass(&store, &cfg).expect("a parked frontier is not a run failure");
+        assert!(spawn::is_recorded(
+            &store.read_stream(STREAM, 0, Direction::Forward).unwrap(),
+            &id
+        ));
+
+        // A liveness fault is recorded on the hung spawn (a SpawnResult, never a UnitFailed) -
+        // what the headless host records for a session silent past `max_wall_clock`.
+        spawn_store::record_result(
+            &store,
+            &spawn::SpawnResult::liveness_fault(&id, "the agent hung", "infra"),
+        )
+        .unwrap();
+
+        // Steps 2 and 3: each run REPLAYS the fault, re-parks (no UnitFailed, no duplicate
+        // SpawnRequested), and the unit never advances past implement to `verified`.
+        for _ in 0..2 {
+            replay_pass(&store, &cfg).expect("re-parking a liveness fault is a clean unwind");
+            let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| e.type_ == crate::ledger::TYPE_UNIT_FAILED),
+                "a hung spawn charges no remediation attempt across the boundary (no UnitFailed)"
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.type_ == spawn::TYPE_SPAWN_REQUESTED)
+                    .count(),
+                1,
+                "re-parking the same id appends no duplicate SpawnRequested"
+            );
+            assert!(
+                !events.iter().any(|e| {
+                    e.type_ == crate::ledger::TYPE_UNIT_STATUS
+                        && String::from_utf8_lossy(&e.data).contains("\"status\":\"verified\"")
+                }),
+                "the unit stays parked at the hung spawn, never advancing while it is hung"
+            );
+        }
+
+        // Recovery: a real result recorded later (last-write-wins) supersedes the fault.
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok(&id, "implemented")).unwrap();
+        replay_pass(&store, &cfg).expect("a recovered spawn replays and the run advances");
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert!(
+            events.iter().any(|e| {
+                e.type_ == crate::ledger::TYPE_UNIT_STATUS
+                    && String::from_utf8_lossy(&e.data).contains("\"status\":\"verified\"")
+            }),
+            "the real result supersedes the fault and the unit advances past implement"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.type_ == crate::ledger::TYPE_UNIT_FAILED),
+            "no UnitFailed is ever appended - the hung spawn charged nothing, even on recovery"
+        );
+    }
+
+    #[test]
+    fn parks_an_unrecorded_spawn_and_signals_the_frontier() {
+        let store = Store::open(":memory:").unwrap();
+        let driver = ReplayDriver::new(&store);
+
+        let err = driver
+            .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+            .expect_err("an unrecorded spawn parks and signals the frontier");
+        assert!(is_parked(&err), "the park signal is recognizable as a park");
+
+        // The request became a durable fact a later pass reads back, carrying everything a
+        // host needs to launch it.
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let parked = spawn::recorded(&events).unwrap();
+        assert_eq!(parked.len(), 1);
+        let req = &parked["u/implementer#0"];
+        assert_eq!(req.unit, "u");
+        assert_eq!(req.stage, "u");
+        assert_eq!(req.prompt, "do it");
+        assert_eq!(req.model, "sonnet");
+        assert_eq!(req.tools, ["Read", "Edit"]);
+    }
+
+    #[test]
+    fn parking_is_idempotent_across_replayed_steps() {
+        // A step re-running the conductor over recorded history must append no duplicate
+        // SpawnRequested for the same id (finding adv-park-not-idempotent).
+        let store = Store::open(":memory:").unwrap();
+        let driver = ReplayDriver::new(&store);
+
+        for _ in 0..3 {
+            let err = driver
+                .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+                .expect_err("still parked until a result is recorded");
+            assert!(is_parked(&err));
+        }
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let spawn_requests = events
+            .iter()
+            .filter(|e| e.type_ == spawn::TYPE_SPAWN_REQUESTED)
+            .count();
+        assert_eq!(
+            spawn_requests, 1,
+            "re-parking the same id writes no duplicate"
+        );
+    }
+
+    #[test]
+    fn recording_a_result_flips_a_parked_spawn_to_replayed() {
+        let store = Store::open(":memory:").unwrap();
+        let driver = ReplayDriver::new(&store);
+
+        // First: parked (no result yet).
+        let first = driver.spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit);
+        assert!(is_parked(&first.unwrap_err()));
+
+        // `rigger result` records the outcome; now the same spawn is answered from the log.
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok("u/implementer#0", "done"))
+            .unwrap();
+        let answered = driver
+            .spawn(&worker(), "do it", &opts_for("u/implementer#0"), &no_emit)
+            .expect("a recorded result replays instead of parking again");
+        assert_eq!(answered.output, "done");
+    }
+
+    #[test]
+    fn a_prior_runs_recorded_result_never_answers_a_fresh_runs_same_id_spawn() {
+        // Gap 11 completion: the fixed-stage spawn ids (`plan/...`, `plan-critique/
+        // adjudicator#N`, `plan/replan#N`) are spec-INDEPENDENT, so the SAME id recurs
+        // across runs over one store. The replay lookup is scoped to the CURRENT run, so a
+        // fresh run NEVER replays a prior run's recorded result for that id - the observed
+        // bug was a spec-12 run answering its plan-critique adjudicator with a spec-10 run's
+        // stale REJECT, escalating the gate on an old verdict instead of running the new
+        // reviewer. Scoping keeps the prior decision OVERTURNABLE: the new adjudicator must
+        // actually run (park) and emit a NEW verdict event, not be short-circuited by the
+        // old answer. (Cross-run decision CONTEXT is unaffected - it flows whole-stream
+        // through grounding/peers; only this execution-replay lookup is run-scoped.)
+        let store = Store::open(":memory:").unwrap();
+        let id = "plan-critique/adjudicator#1";
+
+        // Run 1 recorded a REJECT for the spec-independent adjudicator id.
+        crate::run_store::ensure_started(&store, &["spec-10-crit".into()]).unwrap();
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok(id, "reject")).unwrap();
+
+        // A FRESH run begins over the SAME store (distinct criteria => a new RunStarted
+        // boundary, so the prior REJECT falls before the current run's slice).
+        crate::run_store::ensure_started(&store, &["spec-12-crit".into()]).unwrap();
+
+        // The same-id adjudicator spawn in the new run PARKS (runs its new reviewer), it
+        // does NOT replay run 1's stale "reject".
+        let driver = ReplayDriver::new(&store);
+        let err = driver
+            .spawn(&worker(), "critique the dag", &opts_for(id), &no_emit)
+            .expect_err("a prior run's result must not answer a fresh run's same-id spawn");
+        assert!(
+            is_parked(&err),
+            "the fresh run's adjudicator parks (runs anew), never replays the prior verdict"
+        );
+
+        // And once the fresh run records its OWN verdict, THAT answers within the run: the
+        // new event overturns the old, and within-run replay is unbroken by the scoping.
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok(id, "approve")).unwrap();
+        let answered = driver
+            .spawn(&worker(), "critique the dag", &opts_for(id), &no_emit)
+            .expect("the fresh run's own recorded verdict answers within the run");
+        assert_eq!(
+            answered.output, "approve",
+            "the new run is answered by its OWN verdict, never the prior run's"
+        );
+    }
+
+    #[test]
+    fn replaying_a_recorded_result_appends_no_duplicate_lifecycle_events() {
+        // spec 04, criterion 4: once the implementer's result is recorded, re-running the
+        // conductor over that history any number of times appends no UnitStarted / green
+        // / verified twice - the unit-lifecycle events are replay-keyed, so the append-
+        // only log stays free of the duplicates a naive re-run would manufacture every
+        // step (finding adv-replay-dup-lifecycle).
+        let store = Store::open(":memory:").unwrap();
+        let cfg = config_with(vec![stage("u", "worker")]);
+        let id = spawn_id("u", ROLE_IMPLEMENTER, 0);
+        // Begin the run BEFORE recording the result, exactly as production does (`run`
+        // calls `ensure_started` before any spawn is parked): the run-scoped replay lookup
+        // only answers results INSIDE the current run's slice, so a recorded result must
+        // sit after the RunStarted boundary - which it always does live.
+        crate::run_store::ensure_started(&store, &[]).unwrap();
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok(&id, "implemented")).unwrap();
+
+        // Three consecutive steps replay the SAME recorded history (the implementer is
+        // answered from the log every time; the unit reaches `verified` and, on_pass
+        // being `none`, stays there without integrating).
+        for _ in 0..3 {
+            let driver = ReplayDriver::new(&store);
+            let deps = Deps {
+                store: &store,
+                driver: &driver,
+                gates: &ExecRunner,
+                run_branch: None,
+                repo: String::new(),
+                grounder: None,
+                graph: None,
+                criteria: Vec::new(),
+                log: &|_| {},
+                check_emit: &crate::contextgraph::check_emit,
+                spawn_host: test_spawn_host(),
+                code_store: None,
+                context: None,
+            };
+            run_isolated(&cfg, &deps).unwrap();
+        }
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let started = events
+            .iter()
+            .filter(|e| e.type_ == crate::ledger::TYPE_UNIT_STARTED)
+            .count();
+        let count_status = |status: &str| {
+            events
+                .iter()
+                .filter(|e| {
+                    e.type_ == crate::ledger::TYPE_UNIT_STATUS
+                        && String::from_utf8_lossy(&e.data)
+                            .contains(&format!("\"status\":\"{status}\""))
+                })
+                .count()
+        };
+        assert_eq!(
+            started, 1,
+            "UnitStarted is appended once across three replay steps"
+        );
+        assert_eq!(
+            count_status("green"),
+            1,
+            "green is appended once across three replay steps"
+        );
+        assert_eq!(
+            count_status("verified"),
+            1,
+            "verified is appended once across three replay steps"
+        );
+    }
+
+    #[test]
+    fn a_replayed_spawn_stamps_the_model_alias_and_resolved_id_on_its_unit_events() {
+        // spec 05 line 52: every spawn's recorded events carry the requested model ALIAS
+        // and the RESOLVED model id it started on - the latter recorded on the spawn's result and
+        // COPIED by the conductor onto the spawn's unit events. Here the implementer's
+        // success is recorded together with its resolved id; replaying the recorded spawn
+        // must stamp
+        // BOTH the requested alias and the resolved id onto the unit events the conductor
+        // emits for that spawn.
+        use crate::conductor::{META_MODEL_ALIAS, META_MODEL_RESOLVED};
+
+        let store = Store::open(":memory:").unwrap();
+        let cfg = config_with(vec![stage("u", "worker")]);
+        let id = spawn_id("u", ROLE_IMPLEMENTER, 0);
+        // Begin the run before recording (production ordering): the run-scoped replay lookup
+        // answers only results inside the current run's slice - see the sibling replay test.
+        crate::run_store::ensure_started(&store, &[]).unwrap();
+        spawn_store::record_result(
+            &store,
+            &spawn::SpawnResult::ok(&id, "implemented")
+                .with_meta(serde_json::json!({ "resolved_model": "claude-opus-4-8-20260101" })),
+        )
+        .unwrap();
+
+        let driver = ReplayDriver::new(&store);
+        let deps = Deps {
+            store: &store,
+            driver: &driver,
+            gates: &ExecRunner,
+            run_branch: None,
+            repo: String::new(),
+            grounder: None,
+            graph: None,
+            criteria: Vec::new(),
+            log: &|_| {},
+            check_emit: &crate::contextgraph::check_emit,
+            spawn_host: test_spawn_host(),
+            code_store: None,
+            context: None,
+        };
+        run_isolated(&cfg, &deps).unwrap();
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let status = |want: &str| {
+            events
+                .iter()
+                .find(|e| {
+                    e.type_ == crate::ledger::TYPE_UNIT_STATUS
+                        && String::from_utf8_lossy(&e.data)
+                            .contains(&format!("\"status\":\"{want}\""))
+                })
+                .unwrap_or_else(|| panic!("the replayed spawn emits a {want} status"))
+        };
+
+        // The green status is the implementer spawn's unit event: it carries the requested
+        // alias ("sonnet", the worker's configured model) AND the worker-reported resolved id.
+        let green = status("green");
+        assert_eq!(
+            green.meta.get(META_MODEL_ALIAS).map(String::as_str),
+            Some("sonnet"),
+            "green carries the requested model alias"
+        );
+        assert_eq!(
+            green.meta.get(META_MODEL_RESOLVED).map(String::as_str),
+            Some("claude-opus-4-8-20260101"),
+            "green carries the resolved model id the worker reported in its result meta"
+        );
+
+        // The verified status (emitted after the gates, still for the same spawn) carries
+        // both too.
+        let verified = status("verified");
+        assert_eq!(
+            verified.meta.get(META_MODEL_ALIAS).map(String::as_str),
+            Some("sonnet")
+        );
+        assert_eq!(
+            verified.meta.get(META_MODEL_RESOLVED).map(String::as_str),
+            Some("claude-opus-4-8-20260101")
+        );
+
+        // UnitStarted carries the requested alias (known at spawn time, before any result).
+        let started = events
+            .iter()
+            .find(|e| e.type_ == crate::ledger::TYPE_UNIT_STARTED)
+            .expect("the unit started");
+        assert_eq!(
+            started.meta.get(META_MODEL_ALIAS).map(String::as_str),
+            Some("sonnet"),
+            "UnitStarted carries the requested model alias"
+        );
+    }
+
+    fn stage(name: &str, agent: &str) -> Stage {
+        Stage {
+            name: name.into(),
+            agent: agent.into(),
+            // A review-less stage that never merges: it exercises the park/replay of a
+            // real conductor spawn without needing a git repo to integrate into.
+            on_pass: "none".into(),
+            ..Default::default()
+        }
+    }
+
+    fn config_with(stages: Vec<Stage>) -> Config {
+        let mut cfg = Config::default();
+        cfg.agents.insert("worker".into(), worker());
+        for st in stages {
+            cfg.workflow.stages.insert(st.name.clone(), st);
+        }
+        cfg
+    }
+
+    #[test]
+    fn a_step_parks_the_first_frontier_and_the_run_ends_cleanly() {
+        // Driving conductor::run with the replay driver over an EMPTY log parks the
+        // frontier and returns cleanly: the step's whole state is in the log.
+        let store = Store::open(":memory:").unwrap();
+        let driver = ReplayDriver::new(&store);
+        let cfg = config_with(vec![stage("u", "worker")]);
+        let deps = Deps {
+            store: &store,
+            driver: &driver,
+            gates: &ExecRunner,
+            run_branch: None,
+            repo: String::new(),
+            grounder: None,
+            graph: None,
+            criteria: Vec::new(),
+            log: &|_| {},
+            check_emit: &crate::contextgraph::check_emit,
+            spawn_host: test_spawn_host(),
+            code_store: None,
+            context: None,
+        };
+
+        let rs = run_isolated(&cfg, &deps).expect("a parked frontier is not a run failure");
+
+        // The unit's implementer spawn was parked under its deterministic id, carrying
+        // the labels the conductor threaded through SpawnOpts.
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let id = spawn_id("u", ROLE_IMPLEMENTER, 0);
+        assert!(spawn::is_recorded(&events, &id), "the frontier is parked");
+        let parked = spawn::recorded(&events).unwrap();
+        assert_eq!(parked[&id].unit, "u");
+
+        // A parked unit is neither integrated nor failed - it is waiting for its result.
+        let unit = rs.units.get("u").expect("the unit started");
+        assert_ne!(unit.status, crate::ledger::Status::Integrated);
+    }
+
+    #[test]
+    fn a_recorded_result_replays_and_the_next_step_advances_past_it() {
+        let store = Store::open(":memory:").unwrap();
+        let cfg = config_with(vec![stage("u", "worker")]);
+
+        // Step 1: park the implementer frontier.
+        {
+            let driver = ReplayDriver::new(&store);
+            let deps = Deps {
+                store: &store,
+                driver: &driver,
+                gates: &ExecRunner,
+                run_branch: None,
+                repo: String::new(),
+                grounder: None,
+                graph: None,
+                criteria: Vec::new(),
+                log: &|_| {},
+                check_emit: &crate::contextgraph::check_emit,
+                spawn_host: test_spawn_host(),
+                code_store: None,
+                context: None,
+            };
+            run_isolated(&cfg, &deps).unwrap();
+        }
+        let id = spawn_id("u", ROLE_IMPLEMENTER, 0);
+        assert!(spawn::is_recorded(
+            &store.read_stream(STREAM, 0, Direction::Forward).unwrap(),
+            &id
+        ));
+
+        // The implementer's result is recorded.
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok(&id, "implemented")).unwrap();
+
+        // Step 2: the same conductor run REPLAYS the recorded implementer and advances
+        // past it (through gates + the empty review) to `verified`.
+        {
+            let driver = ReplayDriver::new(&store);
+            let deps = Deps {
+                store: &store,
+                driver: &driver,
+                gates: &ExecRunner,
+                run_branch: None,
+                repo: String::new(),
+                grounder: None,
+                graph: None,
+                criteria: Vec::new(),
+                log: &|_| {},
+                check_emit: &crate::contextgraph::check_emit,
+                spawn_host: test_spawn_host(),
+                code_store: None,
+                context: None,
+            };
+            run_isolated(&cfg, &deps).unwrap();
+        }
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        // Replaying advanced the unit past implement: it reached `verified`.
+        let reached_verified = events.iter().any(|e| {
+            e.type_ == crate::ledger::TYPE_UNIT_STATUS
+                && String::from_utf8_lossy(&e.data).contains("\"status\":\"verified\"")
+        });
+        assert!(
+            reached_verified,
+            "the recorded spawn was replayed, not re-parked"
+        );
+        // And the implementer spawn was NOT parked a second time.
+        let parks = events
+            .iter()
+            .filter(|e| e.type_ == spawn::TYPE_SPAWN_REQUESTED)
+            .count();
+        assert_eq!(parks, 1, "a replayed spawn is never re-parked");
+    }
+
+    #[test]
+    fn disjoint_ready_units_park_their_spawns_in_one_step() {
+        // Two independent units (no dependency between them) are ready in the same wave;
+        // both park their spawns in one step, so fan-out falls out of the structure.
+        let store = Store::open(":memory:").unwrap();
+        let driver = ReplayDriver::new(&store);
+        let cfg = config_with(vec![stage("a", "worker"), stage("b", "worker")]);
+        let deps = Deps {
+            store: &store,
+            driver: &driver,
+            gates: &ExecRunner,
+            run_branch: None,
+            repo: String::new(),
+            grounder: None,
+            graph: None,
+            criteria: Vec::new(),
+            log: &|_| {},
+            check_emit: &crate::contextgraph::check_emit,
+            spawn_host: test_spawn_host(),
+            code_store: None,
+            context: None,
+        };
+
+        run_isolated(&cfg, &deps).expect("parking a whole wave is not a run failure");
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert!(spawn::is_recorded(
+            &events,
+            &spawn_id("a", ROLE_IMPLEMENTER, 0)
+        ));
+        assert!(spawn::is_recorded(
+            &events,
+            &spawn_id("b", ROLE_IMPLEMENTER, 0)
+        ));
+        assert_eq!(
+            spawn::recorded(&events).unwrap().len(),
+            2,
+            "both disjoint units parked in the same step"
+        );
+    }
+
+    /// A read-only reviewer agent with its own id (so its spawn ids are distinct from the
+    /// implementer's).
+    fn named(id: &str) -> AgentDef {
+        AgentDef {
+            id: id.into(),
+            model: "sonnet".into(),
+            tools: vec!["Read".into()],
+            ..Default::default()
+        }
+    }
+
+    /// A single-unit config with a lens + adjudicator review panel and `on_pass: none` (so
+    /// an approved review folds without a git repo to integrate into). The Gap-18 replay
+    /// tests below drive its reviewers across the park/replay boundary.
+    fn reviewed_unit_cfg() -> Config {
+        let mut cfg = Config::default();
+        cfg.agents.insert("worker".into(), worker());
+        cfg.agents.insert("sdet".into(), named("sdet"));
+        cfg.agents.insert("judge".into(), named("judge"));
+        cfg.workflow.stages.insert(
+            "u".into(),
+            Stage {
+                name: "u".into(),
+                agent: "worker".into(),
+                on_pass: "none".into(),
+                review: crate::config::ReviewPanel {
+                    lenses: vec!["sdet".into()],
+                    adjudicator: "judge".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        cfg
+    }
+
+    /// One replay pass: a fresh ReplayDriver over `store`, driving `conductor::run` to its
+    /// parked frontier (or its loud halt).
+    fn replay_pass(store: &Store, cfg: &Config) -> Result<(), Error> {
+        let driver = ReplayDriver::new(store);
+        let deps = Deps {
+            store,
+            driver: &driver,
+            gates: &ExecRunner,
+            run_branch: None,
+            repo: String::new(),
+            grounder: None,
+            graph: None,
+            criteria: Vec::new(),
+            log: &|_| {},
+            check_emit: &crate::contextgraph::check_emit,
+            spawn_host: test_spawn_host(),
+            code_store: None,
+            context: None,
+        };
+        run_isolated(cfg, &deps).map(|_| ())
+    }
+
+    /// A worker answering a parked spawn: record its result. An empty `output` is the
+    /// degenerate infrastructure answer an empty reviewer leaves.
+    fn answer_spawn(store: &Store, id: &str, output: &str) {
+        spawn_store::record_result(store, &spawn::SpawnResult::ok(id, output)).unwrap();
+    }
+
+    /// Records unit `u`'s implementer and `sdet` lens as answered substantively.
+    fn u_implemented_and_lens_answered(store: &Store) {
+        answer_spawn(store, &spawn_id("u", ROLE_IMPLEMENTER, 0), "implemented");
+        answer_spawn(
+            store,
+            &spawn_id("u", &lens_role("sdet"), 0),
+            "lens: no blocker",
+        );
+    }
+
+    /// Parks unit `unit`'s first `role` spawn in the current run, as the replay driver does.
+    fn park(store: &Store, unit: &str, role: &str, prompt: &str) {
+        spawn_store::park_in_run(
+            store,
+            &crate::spawn::test_request(unit, unit, role, 0, prompt),
+            "",
+            "",
+        )
+        .unwrap();
+    }
+
+    /// Appends an approve-shaped verdict straight to the store, stamped with `spawn`'s id - the
+    /// native courier's `rigger emit --spawn <id>`.
+    fn emit_stamped_approve(store: &Store, spawn: &str) {
+        let approve = crate::eventstore::Event::new(
+            crate::contextgraph::TYPE_DECISION_MADE,
+            serde_json::to_vec(&serde_json::json!({"id": "verdict", "verdict": "approve"}))
+                .unwrap(),
+        )
+        .with_meta(crate::conductor::META_SPAWN, spawn);
+        store
+            .append(
+                STREAM,
+                crate::eventstore::ExpectedRevision::Any,
+                std::slice::from_ref(&approve),
+            )
+            .unwrap();
+    }
+
+    /// Replays the recorded results and asserts the unit HARD-ERRORS as a verdict-channel
+    /// mismatch (`why` naming the case) carrying the result-channel fix message with the internal
+    /// recognition sentinel stripped - and is NOT folded as a reject and remediated: the persona
+    /// fault charges the unit no attempt (no `UnitFailed`) and does not escalate it, exactly like
+    /// the degenerate halt. Returns the stream afterward.
+    fn assert_replay_halts_on_a_verdict_channel_mismatch(
+        store: &Store,
+        cfg: &Config,
+        why: &str,
+    ) -> Vec<crate::eventstore::Event> {
+        let err = replay_pass(store, cfg).expect_err(why);
+        assert!(
+            err.0
+                .contains("the gate reads the result channel, not emitted events")
+                && err.0.contains("end your output with the verdict line"),
+            "the hard error carries the result-channel fix message: {err:?}"
+        );
+        assert!(
+            !err.0.contains('\u{1}'),
+            "the internal mismatch marker is stripped from the surfaced message: {err:?}"
+        );
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.type_ == crate::ledger::TYPE_UNIT_FAILED),
+            "a verdict-channel mismatch must not charge the unit a remediation attempt"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.type_ == crate::ledger::TYPE_UNIT_ESCALATED),
+            "a verdict-channel mismatch must not escalate the unit"
+        );
+        events
+    }
+
+    /// Whether `events` folded a `reviewed` unit status.
+    fn folded_reviewed(events: &[crate::eventstore::Event]) -> bool {
+        events.iter().any(|e| {
+            e.type_ == crate::ledger::TYPE_UNIT_STATUS
+                && String::from_utf8_lossy(&e.data).contains("\"status\":\"reviewed\"")
+        })
+    }
+
+    #[test]
+    fn a_degenerate_adjudicator_halts_across_replay_steps_then_recovers_when_healthy() {
+        // Gap 18 / adj-u2gap18 fixes 2+3, driven on the replay driver across the park/replay
+        // boundary - the untested wedge the reject named (done-when line 37 requires a test
+        // INCLUDING replay):
+        //  - the adjudicator's ORIGINAL spawn and both respawns are each answered EMPTY by a
+        //    courier (`build_result` records an empty success), so the run replays them to
+        //    the respawn bound and HALTS loudly, naming the dead adjudicator;
+        //  - the retry ids are DETERMINISTIC across separate passes over the log (each
+        //    respawn parks under its `~retry{n}` id and is answered independently);
+        //  - the halt charges the unit no attempt and emits no misattributing lesson;
+        //  - RECOVERY is real, not the dead "just re-run": results are last-write-wins, so
+        //    re-driving the now-healthy adjudicator and recording a SUBSTANTIVE result for a
+        //    retry id lets the next step replay it and fold the review normally.
+        let store = Store::open(":memory:").unwrap();
+        let cfg = reviewed_unit_cfg();
+
+        let impl_id = spawn_id("u", ROLE_IMPLEMENTER, 0);
+        let lens_id = spawn_id("u", &lens_role("sdet"), 0);
+        let adj0 = spawn_retry_id("u", ROLE_ADJUDICATOR, 0, 0);
+        let adj1 = spawn_retry_id("u", ROLE_ADJUDICATOR, 0, 1);
+        let adj2 = spawn_retry_id("u", ROLE_ADJUDICATOR, 0, 2);
+
+        let parked = |id: &str| {
+            let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+            spawn::is_recorded(&events, id)
+        };
+
+        // Step 1: the implementer parks; a recorded result answers it.
+        replay_pass(&store, &cfg).expect("a parked frontier is not a run failure");
+        assert!(parked(&impl_id), "step 1 parks the implementer");
+        answer_spawn(&store, &impl_id, "implemented");
+
+        // Step 2: the implementer replays to `verified`, then the LENS parks. A recorded
+        // result answers it with a substantive review, so the halt below is provably the
+        // ADJUDICATOR's, not the lens's.
+        replay_pass(&store, &cfg).unwrap();
+        assert!(parked(&lens_id), "step 2 parks the lens");
+        answer_spawn(&store, &lens_id, "lens: reviewed, no blocker");
+
+        // Step 3: the adjudicator's ORIGINAL spawn parks; `rigger result` answers it EMPTY.
+        replay_pass(&store, &cfg).unwrap();
+        assert!(
+            parked(&adj0),
+            "step 3 parks the adjudicator's original spawn"
+        );
+        answer_spawn(&store, &adj0, "");
+
+        // Step 4: retry0 replays EMPTY -> degenerate -> the `~retry1` respawn parks.
+        replay_pass(&store, &cfg).unwrap();
+        assert!(
+            parked(&adj1),
+            "step 4 parks the deterministic ~retry1 respawn"
+        );
+        answer_spawn(&store, &adj1, "  \n ");
+
+        // Step 5: retry0+retry1 replay EMPTY -> the `~retry2` respawn parks.
+        replay_pass(&store, &cfg).unwrap();
+        assert!(
+            parked(&adj2),
+            "step 5 parks the deterministic ~retry2 respawn"
+        );
+        answer_spawn(&store, &adj2, "");
+
+        // Step 6: retry0+retry1+retry2 ALL replay EMPTY -> the respawn bound is exhausted
+        // and the run HALTS loudly, naming the dead adjudicator.
+        let err = replay_pass(&store, &cfg)
+            .expect_err("an all-degenerate adjudicator halts the run across replay steps");
+        assert!(
+            err.0.contains("\"judge\"") && err.0.contains("adjudicator"),
+            "the loud halt names the dead reviewer: {}",
+            err.0
+        );
+        // The bound holds WITHIN the run: no fresh retry3 is minted this run.
+        assert!(
+            !parked(&spawn_retry_id("u", ROLE_ADJUDICATOR, 0, 3)),
+            "the respawn bound holds - no retry3 is parked this run"
+        );
+        // The halt charges the unit no attempt and emits NO misattributing lesson.
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.type_ == crate::ledger::TYPE_UNIT_FAILED),
+            "the halt charges the unit no attempt (no UnitFailed)"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.type_ == crate::ledger::TYPE_UNIT_ESCALATED),
+            "the halt does not escalate the unit (no UnitEscalated)"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.type_ == crate::contextgraph::TYPE_LESSON_LEARNED),
+            "the halt emits no per-unit lesson (no misattribution of the broken reviewer)"
+        );
+
+        // RECOVERY: the operator's adjudicator is healthy now. Re-drive it and record a
+        // SUBSTANTIVE approve for the latest retry id; results are last-write-wins, so this
+        // supersedes the recorded empty - the honest recovery the halt message names.
+        answer_spawn(&store, &adj2, r#"{"verdict":"approve"}"#);
+
+        // Step 7: the run replays retry0+retry1 (empty, degenerate) then retry2 (now the
+        // SUBSTANTIVE approve) -> the review folds normally, NO halt.
+        replay_pass(&store, &cfg).expect("a corrected retry result recovers the run - no halt");
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        assert!(
+            folded_reviewed(&events),
+            "the corrected adjudicator verdict folds and the unit reaches reviewed"
+        );
+    }
+
+    #[test]
+    fn a_recorded_empty_lens_result_is_valid_on_replay_not_degenerate() {
+        // adj-u2gap18 fix 1 on the replay driver: the misclassification is
+        // reachable WITHOUT any broken reviewer. A healthy lens emits its findings to the
+        // graph and self-reports an EMPTY success; on the replay driver that empty recorded
+        // result must fold as VALID (the graph is the channel), never a degenerate respawn
+        // that could eventually halt. Every spawn's result is pre-recorded (as `rigger
+        // result` records them across steps): the lens answered EMPTY, the adjudicator
+        // approved. The single replay step must reach `reviewed` with NO lens respawn and NO halt.
+        let store = Store::open(":memory:").unwrap();
+        let cfg = reviewed_unit_cfg();
+        // Begin the run before any result is recorded (production ordering): the run-scoped
+        // replay lookup answers only results inside the current run's slice.
+        crate::run_store::ensure_started(&store, &[]).unwrap();
+        answer_spawn(&store, &spawn_id("u", ROLE_IMPLEMENTER, 0), "implemented");
+        answer_spawn(&store, &spawn_id("u", &lens_role("sdet"), 0), "");
+        answer_spawn(
+            &store,
+            &spawn_id("u", ROLE_ADJUDICATOR, 0),
+            r#"{"verdict":"approve"}"#,
+        );
+
+        replay_pass(&store, &cfg)
+            .expect("an empty lens result is valid on the replay driver, not a halt");
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        // No lens respawn was parked - the empty stdout was not misread as degenerate.
+        assert!(
+            !spawn::is_recorded(&events, &spawn_retry_id("u", &lens_role("sdet"), 0, 1)),
+            "a healthy empty-stdout lens is not respawned on the replay driver"
+        );
+        // The review folded and the unit reached `reviewed`.
+        assert!(
+            folded_reviewed(&events),
+            "the review folds and the unit reaches reviewed"
+        );
+    }
+
+    #[test]
+    fn an_emit_only_approve_gating_persona_hard_errors_on_the_replay_driver() {
+        // Spec 18, unit 3 done-when (line 43) on the replay driver -
+        // the REAL failure path the in-process Stub fixtures cannot reach (the reject the
+        // prior attempt earned: the backstop was captured SOLELY from the in-process emit
+        // callback, so it was RUNTIME-DEAD here). A gating adjudicator that ran OUT OF
+        // PROCESS recorded its approve-shaped verdict via rigger_emit straight to the STORE
+        // (never the callback the replay driver leaves `_emit` unused) and reported a
+        // substantive result carrying NO parseable verdict line. Replaying that recorded
+        // result, the conductor must HARD-ERROR the unit with the result-channel fix
+        // message - sourcing the emitted approve from the store, correlated to this spawn by
+        // its [`META_SPAWN`] stamp (the native courier's `rigger emit --spawn <id>` records it
+        // at emit time) - instead of folding the empty verdict as a reject and remediating.
+        // The couriers seed the store EXACTLY as a run records it: each spawn parked then
+        // answered, the adjudicator's STAMPED emit landing between its own SpawnRequested and
+        // SpawnResult.
+        let store = Store::open(":memory:").unwrap();
+        let cfg = reviewed_unit_cfg();
+        // Production ordering: the run starts before any result is recorded (the run-scoped
+        // replay lookup answers only results inside the current run's slice).
+        crate::run_store::ensure_started(&store, &[]).unwrap();
+
+        // The implementer and the lens ran and were answered substantively.
+        u_implemented_and_lens_answered(&store);
+
+        // The adjudicator was PARKED, then - while it ran out-of-process - it emitted an
+        // approve-shaped verdict straight to the store STAMPED with its own spawn id (the
+        // native courier's `rigger emit --spawn <id>`), then reported a substantive result
+        // with NO verdict line. Seeded in that exact order (park < emit < result).
+        let adj_id = spawn_id("u", ROLE_ADJUDICATOR, 0);
+        park(&store, "u", ROLE_ADJUDICATOR, "adjudicate");
+        emit_stamped_approve(&store, &adj_id);
+        answer_spawn(
+            &store,
+            &adj_id,
+            "I have reviewed the unit and it looks good to me.",
+        );
+
+        // Replaying the recorded adjudicator result HARD-ERRORS with the result-channel fix.
+        let events = assert_replay_halts_on_a_verdict_channel_mismatch(
+            &store,
+            &cfg,
+            "an emit-only-approve gating persona must hard-error on the replay driver, \
+             not fold as a silent reject",
+        );
+        assert!(
+            !folded_reviewed(&events),
+            "nothing was approved on the result channel, so no `reviewed` status is folded"
+        );
+    }
+
+    #[test]
+    fn a_concurrent_sibling_approve_does_not_hard_error_a_units_genuine_empty_verdict_reject() {
+        // Reject-fix guard (spec 18, unit 3): the store-sourced backstop must correlate the
+        // emitted approve to THIS spawn's OWN emit by its [`META_SPAWN`] stamp, NEVER to a
+        // shared-stream position window a CONCURRENT sibling can fall inside. `run_wave` runs
+        // sibling units in parallel, all emitting to the ONE store, so a
+        // sibling adjudicator's approve can be recorded BETWEEN this unit's own adjudicator park
+        // and result. This promotes the differential repro the adversary proved
+        // (adv-u18-3r-cross-unit-approve-pollutes-window): a unit `u` whose adjudicator returned
+        // a GENUINE empty-verdict reject (a non-degenerate result with NO verdict line, having
+        // emitted NO approve of its own) must NOT be hard-errored as a verdict-channel mismatch
+        // just because a concurrent sibling unit `v` emitted an approve whose position lands
+        // between `u`'s park and result. The sibling's native emit is STAMPED with the SIBLING's
+        // spawn id, so it is UNAMBIGUOUSLY the sibling's - it can never be attributed to `u`,
+        // whatever their positions. `u`'s verdict-less result takes the verdict-less re-drive (a
+        // fresh attempt of the same review re-parks, the unit charged nothing), never the
+        // run-halting mismatch halt that would blame the innocent unit.
+        let store = Store::open(":memory:").unwrap();
+        let cfg = reviewed_unit_cfg();
+        crate::run_store::ensure_started(&store, &[]).unwrap();
+
+        // Unit `u`'s implementer and lens ran and were answered substantively.
+        u_implemented_and_lens_answered(&store);
+
+        // `u`'s adjudicator PARKS - the LOWER bracket of its window.
+        let u_adj = spawn_id("u", ROLE_ADJUDICATOR, 0);
+        park(&store, "u", ROLE_ADJUDICATOR, "adjudicate");
+
+        // A CONCURRENT SIBLING unit `v`'s adjudicator (a DIFFERENT spawn id) runs INSIDE `u`'s
+        // position span: it parks, emits an approve-shaped verdict straight to the store STAMPED
+        // with its OWN spawn id, then results - the sibling's approve positioned within (u_adj
+        // park, u_adj result]. This is exactly the interleaving the shared store produces under
+        // the parallel fan-out; the stamp is what keeps it the sibling's, not the position.
+        let v_adj = spawn_id("v", ROLE_ADJUDICATOR, 0);
+        park(&store, "v", ROLE_ADJUDICATOR, "adjudicate");
+        emit_stamped_approve(&store, &v_adj);
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok(&v_adj, "sibling approved"))
+            .unwrap();
+
+        // `u`'s adjudicator reports a substantive result with NO verdict line, having emitted
+        // NO approve of its own - a GENUINE verdict-less result. The sibling's approve lands at
+        // a position within `u`'s (park, result] span, so a position window WOULD misattribute
+        // it; the stamp is what keeps it the sibling's.
+        answer_spawn(
+            &store,
+            &u_adj,
+            "I reviewed the unit; it is not acceptable as-is.",
+        );
+
+        // Replaying `u`'s recorded result must NOT hard-error: the sibling's approve is stamped
+        // with the SIBLING's id, so it is never attributed to `u`, whose verdict-less result
+        // re-parks its review, not the verdict-channel-mismatch halt.
+        replay_pass(&store, &cfg).expect(
+            "a concurrent sibling's approve must not turn a unit's genuine verdict-less \
+             result into a run-halting verdict-channel mismatch",
+        );
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        // The verdict-less re-drive, the opposite of the mismatch halt (which returns an Err
+        // and never re-drives): a fresh attempt of `u`'s review is parked.
+        assert!(
+            spawn::is_recorded(&events, &spawn_retry_id("u", ROLE_ADJUDICATOR, 0, 1)),
+            "the verdict-less result re-parks a fresh attempt of the same review"
+        );
+        // Nothing was approved on `u`'s result channel, so no `reviewed` status is folded - the
+        // sibling's approve never leaked into `u`'s gate.
+        assert!(
+            !folded_reviewed(&events),
+            "a sibling's approve must not approve this unit"
+        );
+    }
+
+    #[test]
+    fn a_parked_unanswered_sibling_does_not_suppress_this_units_own_approve_backstop() {
+        // Reject-fix guard (spec 18, unit 3, adv-u18-3r3-parked-sibling-open-window-suppresses-
+        // backstop-on-replay): the emit-only-approve backstop must STILL fire when a concurrent
+        // sibling spawn is parked-but-UNANSWERED (no recorded result) below this adjudicator's
+        // own approve. `run_wave` runs units in parallel, so an earlier-parked sibling with no
+        // result yet is the COMMON case under fan-out, not a corner. This unit `u`'s adjudicator
+        // emitted its OWN approve-shaped verdict STAMPED with its spawn id and reported a
+        // substantive result with NO verdict line - the exact emit-only-approve persona the
+        // backstop exists to catch. A sibling `v`'s implementer merely PARKED below that approve
+        // and emitted NOTHING. Because attribution is by the stamp, no sibling window - open or
+        // closed - can suppress `u`'s own stamped approve; the backstop fires regardless.
+        let store = Store::open(":memory:").unwrap();
+        let cfg = reviewed_unit_cfg();
+        crate::run_store::ensure_started(&store, &[]).unwrap();
+
+        // `u`'s implementer and lens ran and were answered substantively.
+        u_implemented_and_lens_answered(&store);
+
+        // `u`'s adjudicator PARKS.
+        let u_adj = spawn_id("u", ROLE_ADJUDICATOR, 0);
+        park(&store, "u", ROLE_ADJUDICATOR, "adjudicate");
+
+        // A CONCURRENT SIBLING unit `v`'s implementer PARKS below the approve and is never
+        // answered (result=None) - it emitted NOTHING. This is the parked-unanswered sibling
+        // the adversary proved suppressed the backstop under the old is_none_or bracket; under
+        // stamp attribution its window is simply irrelevant.
+        park(&store, "v", ROLE_IMPLEMENTER, "implement");
+
+        // `u`'s adjudicator emits its OWN approve-shaped verdict straight to the store STAMPED
+        // with its own spawn id (the native courier's `rigger emit --spawn <id>`), ABOVE the
+        // sibling's park.
+        emit_stamped_approve(&store, &u_adj);
+
+        // `u`'s adjudicator reports a substantive result with NO verdict line - the emit-only
+        // persona.
+        answer_spawn(
+            &store,
+            &u_adj,
+            "I have reviewed the unit and it looks good to me.",
+        );
+
+        // Replaying `u`'s recorded result must STILL HARD-ERROR: `u`'s approve is stamped with
+        // `u`'s own id, so the parked-unanswered sibling's window cannot suppress it.
+        assert_replay_halts_on_a_verdict_channel_mismatch(
+            &store,
+            &cfg,
+            "a parked-unanswered sibling must not suppress this unit's own emit-only-approve \
+             backstop on the replay driver",
+        );
+    }
+
+    #[test]
+    fn a_closed_sibling_window_overlapping_this_units_own_approve_still_hard_errors() {
+        // Reject-fix guard (spec 18, unit 3, adj-u18-3r4 + sdet-u18-3r4-closed-sibling-window-
+        // overlap-suppresses-own-approve-on-replay): the emit-only-approve backstop must STILL
+        // fire when a WELL-BEHAVED concurrent sibling RECORDED a result - a CLOSED (park, result]
+        // window - whose span merely OVERLAPS this adjudicator's own approve position. Under the
+        // retired position-window logic this was the COMMON fan-out false-NEGATIVE (a sibling
+        // that parks before `u`'s adjudicator emits and finishes after made other_window_brackets
+        // TRUE, silently EXCLUDING `u`'s own emit-only approve). With attribution by the
+        // [`META_SPAWN`] stamp, `u`'s approve carries `u`'s id and is matched EXACTLY, so the
+        // overlapping sibling window is irrelevant and the backstop fires. Seeds the exact
+        // interleaving the prior fix missed: v_impl park < u approve < v_impl result < u result.
+        let store = Store::open(":memory:").unwrap();
+        let cfg = reviewed_unit_cfg();
+        crate::run_store::ensure_started(&store, &[]).unwrap();
+
+        // `u`'s implementer and lens ran and were answered substantively.
+        u_implemented_and_lens_answered(&store);
+
+        // `u`'s adjudicator PARKS.
+        let u_adj = spawn_id("u", ROLE_ADJUDICATOR, 0);
+        park(&store, "u", ROLE_ADJUDICATOR, "adjudicate");
+
+        // A CONCURRENT SIBLING unit `v`'s implementer PARKS below `u`'s coming approve (the LOWER
+        // edge of a window that will OVERLAP it).
+        let v_impl = spawn_id("v", ROLE_IMPLEMENTER, 0);
+        park(&store, "v", ROLE_IMPLEMENTER, "implement");
+
+        // `u`'s adjudicator emits its OWN approve-shaped verdict STAMPED with its spawn id,
+        // positioned INSIDE the sibling's (soon-to-close) window.
+        emit_stamped_approve(&store, &u_adj);
+
+        // The sibling RECORDS its result ABOVE `u`'s approve - CLOSING its window so (v_impl
+        // park, v_impl result] brackets `u`'s approve position. This is the overlap the retired
+        // bracket rule turned into a silent false-negative.
+        spawn_store::record_result(&store, &spawn::SpawnResult::ok(&v_impl, "implemented"))
+            .unwrap();
+
+        // `u`'s adjudicator reports a substantive result with NO verdict line - the emit-only
+        // persona.
+        answer_spawn(
+            &store,
+            &u_adj,
+            "I have reviewed the unit and it looks good to me.",
+        );
+
+        // Replaying `u`'s recorded result must STILL HARD-ERROR: the overlapping CLOSED sibling
+        // window does not suppress `u`'s own STAMPED approve.
+        assert_replay_halts_on_a_verdict_channel_mismatch(
+            &store,
+            &cfg,
+            "a closed sibling window overlapping this unit's own approve must not suppress the \
+             emit-only-approve backstop on the replay driver",
+        );
+    }
+}

@@ -92,7 +92,7 @@ hand-over is a switch to that base and a merge of the item, not a push and a pul
 
 _Code:_ `DEFAULT_BASE_REF`, `recorded_run_base` and `hand_over` (`src/cli/mod.rs`), `parse_step_args`, `ensure_item`
 (`src/cli/run.rs`), `Worktree::planned_run_branch_setup` and `Worktree::create_branch_at`
-(`crates/rigger-worktree-git/src/worktree.rs`).
+(`crates/rigger-worktree/src/worktree.rs`).
 
 ### 2.2 The context graph spans runs
 
@@ -190,7 +190,7 @@ a reject and remediating. This is the diagnostic use of events from §2.3. It ba
 a persona that passed the static lint but still failed to return a verdict (e.g. the
 agent ignored its instructions).
 
-_Code:_ `config::load`, `ReviewPanel::validate_depth` (`crates/rigger-config-files/src/config_store.rs`, `crates/rigger-domain/src/config.rs`); `cmd_validate`
+_Code:_ `config::load`, `ReviewPanel::validate_depth` (`crates/rigger-config/src/config_store.rs`, `crates/rigger-domain/src/config.rs`); `cmd_validate`
 (`src/cli/validate.rs`); the gate site in `run_adjudicator` (`crates/rigger-conductor/src/conductor.rs`).
 
 ### 3.2 Spec-shape lint
@@ -275,7 +275,7 @@ a run anchored on the wrong ref produces doomed units instead of a refusal.
    counted absent.
 
 _Code:_ `cmd_workflow`, `parse_run_args`, `load_criteria` (`src/cli/run.rs`, `src/cli/mod.rs`);
-`Worktree::planned_run_branch_setup` / `ref_resolves` (`crates/rigger-worktree-git/src/worktree.rs`).
+`Worktree::planned_run_branch_setup` / `ref_resolves` (`crates/rigger-worktree/src/worktree.rs`).
 
 ### 3.5 Version + build provenance an agent can self-serve
 
@@ -321,7 +321,7 @@ computes; the verdict-channel diagnostic that today only appears in stats become
 the blocker kinds.
 
 _Code:_ `cmd_status` (`src/cli/observe.rs`); the stats attribution in `append_review_quality`
-(`src/cli/mod.rs`); `crates/rigger-dash/src/dash.rs`.
+(`src/cli/mod.rs`); `crates/rigger-servers/src/dash.rs`.
 
 ### 4.2 Setup + run discoverability + always-on dash
 
@@ -347,7 +347,7 @@ addendum exists to remove: **an active harness must always have a dash.**
   hiding the dash.
 
 _Code:_ `cmd_setup` (`src/cli/setup.rs`); the run entry points `run_workflow` / `run_cli`;
-`dash::DEFAULT_PORT`, the dash lifecycle (`crates/rigger-dash/src/dash.rs`).
+`dash::DEFAULT_PORT`, the dash lifecycle (`crates/rigger-servers/src/dash.rs`).
 
 ### 4.3 Workflow tagline + live work-line
 
@@ -405,8 +405,8 @@ unwinding panic alike, so a normally-finishing or crashing run leaves no orphan.
 that must not outlive a run that ends without unwinding is also bound to it by a pipe: the
 dash runs with `--exit-on-stdin-close` on a stdin pipe the run's guard holds.
 
-_Code:_ `ReapedChild` (`crates/rigger-driver/src/reaped_child.rs`), `spawn_run_dashboard`
-and `RunDash` (`src/cli/run.rs`), the agent host (`crates/rigger-driver/src/driver/claude_code.rs`).
+_Code:_ `ReapedChild` (`crates/rigger-agent-host/src/reaped_child.rs`), `spawn_run_dashboard`
+and `RunDash` (`src/cli/run.rs`), the agent host (`crates/rigger-agent-host/src/driver/claude_code.rs`).
 
 ### 4.6 A wedged run surfaces as a loud error
 
@@ -438,7 +438,7 @@ default. A hung agent surfaces
 within a bounded time.
 
 _Code:_ the driver heartbeat framing (`workflows/rigger.js`), the wall-clock default +
-validate (`crates/rigger-config-files/src/config_store.rs`, `src/cli/validate.rs`).
+validate (`crates/rigger-config/src/config_store.rs`, `src/cli/validate.rs`).
 
 ---
 
@@ -547,7 +547,7 @@ record outranks an earlier run's **live** decision. Grounding still includes cro
 decisions by default (§2.2); the label makes their standing legible instead of alarming.
 
 _Code:_ the label, the evidence it reads and the rank
-(`crates/rigger-driver/src/sidecar.rs`).
+(`crates/rigger-agent-host/src/sidecar.rs`).
 
 ---
 

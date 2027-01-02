@@ -1,5 +1,5 @@
 #!/bin/sh
-# A stand-in for the Linux keeper (`crates/rigger-process/src/child_tree/linux.rs`), run as one in
+# A stand-in for the Linux keeper (`crates/rigger-os/src/child_tree/linux.rs`), run as one in
 # its place with the keeper's arguments: its status descriptor, its control descriptor, then the
 # program it would spawn, which it never spawns; no test process hands a keeper the file
 # `--left-running` names, so that flag never leads them. It writes the spawn record naming itself

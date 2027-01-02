@@ -2,7 +2,7 @@
 //! `.rigger/workflow.yml` declares the keys passes the built `rigger validate`, and the whole
 //! configuration loaded from it answers the times.
 //!
-//! NOT OWNED HERE: the table of the cases of one time (`rigger-config-files`' `config_store.rs`
+//! NOT OWNED HERE: the table of the cases of one time (`rigger-config`'s `config_store.rs`
 //! tests), and any reader of the times (spec 322's other criteria).
 
 use std::time::Duration;

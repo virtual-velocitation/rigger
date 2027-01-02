@@ -1,5 +1,5 @@
 //! PERIPHERY (contract / API / integration) tests for spec 107, criterion 14 - RECLAMATION
-//! STAGES IN MEMORY - driven from OUTSIDE the store crate, through the surface a caller of
+//! STAGES IN MEMORY - driven from OUTSIDE the persistence crate, through the surface a caller of
 //! `rigger::eventstore::sqlite` is handed: `Store::bytes_on_disk`, `Store::reclaim_space` and the
 //! `Reclamation` it answers with.
 //!

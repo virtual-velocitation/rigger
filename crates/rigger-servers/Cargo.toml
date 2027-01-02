@@ -1,0 +1,69 @@
+[package]
+name = "rigger-servers"
+# The root package's version: the dashboard stamps `CARGO_PKG_VERSION` into every response's
+# `X-Rigger-Dash` header, so this crate carries the version the root crate did.
+version = "0.3.0"
+edition = "2021"
+publish = false
+description = "Rigger's delivery ring: the HTTP dashboard (the Mission Control console page with its embedded WebAssembly core, and the read-only JSON routes) and the MCP server agents talk to."
+build = "build.rs"
+
+[lib]
+name = "rigger_servers"
+path = "src/lib.rs"
+
+[features]
+# Mirrors the root crate's lane features (see the root manifest): a module gated
+# `any(feature = "store", not(feature = "core"))` there carries the same gate here (and the build
+# script reads the same predicate to decide whether to embed the console core), and the root
+# forwards both features, so every lane compiles exactly the surface it did before.
+default = ["store"]
+store = [
+    "rigger-domain/store",
+    "rigger-persistence/store",
+    "rigger-graph/store",
+    "rigger-os/store",
+    "rigger-agent-host/store",
+    "rigger-worktree/store",
+    "rigger-grounder/store",
+    "rigger-conductor/store",
+    "rigger-console/store",
+    "rigger-code-store/store",
+]
+core = [
+    "rigger-domain/core",
+    "rigger-persistence/core",
+    "rigger-graph/core",
+    "rigger-os/core",
+    "rigger-agent-host/core",
+    "rigger-worktree/core",
+    "rigger-grounder/core",
+    "rigger-conductor/core",
+    "rigger-console/core",
+    "rigger-code-store/core",
+]
+
+[dependencies]
+rigger-domain = { path = "../rigger-domain", default-features = false }
+rigger-persistence = { path = "../rigger-persistence", default-features = false }
+rigger-graph = { path = "../rigger-graph", default-features = false }
+rigger-os = { path = "../rigger-os", default-features = false }
+rigger-agent-host = { path = "../rigger-agent-host", default-features = false }
+rigger-grounder = { path = "../rigger-grounder", default-features = false }
+rigger-conductor = { path = "../rigger-conductor", default-features = false }
+rigger-console = { path = "../rigger-console", default-features = false }
+# The code store the composed view opens, and the git tree source it reads the tree through.
+rigger-code-store = { path = "../rigger-code-store", default-features = false }
+rigger-worktree = { path = "../rigger-worktree", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Compresses what a saved copy of the console page holds, which the page decompresses with what the
+# browser itself provides. Written in Rust alone.
+miniz_oxide = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+serial_test = "3"
+
+[lints]
+workspace = true

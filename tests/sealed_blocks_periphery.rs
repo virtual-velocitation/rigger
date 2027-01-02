@@ -1,4 +1,4 @@
-//! PERIPHERY (API / integration) test for spec 237's blocks, driven from OUTSIDE the store crate
+//! PERIPHERY (API / integration) test for spec 237's blocks, driven from OUTSIDE the persistence crate
 //! through `rigger::eventstore::blocks`, over files.
 //!
 //! The tests beside the blocks' code seal records built by hand into a database in memory. This file

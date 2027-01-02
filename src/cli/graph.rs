@@ -733,7 +733,7 @@ fn cmd_graph_build(_args: &[String]) -> Res {
     let (loc, selection) = store_to_write_in(&site)?;
     resolve_store(&selection, &loc.record())?;
     open_graph(&loc, &loc.identity_in(&site)?, &selection, "graph build")?;
-    let opened = open_project_code_store(rigger_store::code::Mode::Write)?;
+    let opened = open_project_code_store(rigger_code_store::code::Mode::Write)?;
     println!("graph build: {}", opened.line());
     opened.warn_if_behind();
     Ok(())

@@ -2,7 +2,7 @@
 //!
 //! Criterion 3 says: "the existing KurrentDB contract test compiles and runs (or
 //! gracefully skips without a container runtime) in BOTH lanes." That test,
-//! `passes_the_contract` in `crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs`, starts its
+//! `passes_the_contract` in `crates/rigger-persistence/src/eventstore/kurrentdb.rs`, starts its
 //! server through the shared fixture `with_kurrentdb` (tests/common/fixtures/kurrentdb.rs), and
 //! this file pins three properties of that fixture:
 //!

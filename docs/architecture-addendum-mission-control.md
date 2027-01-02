@@ -24,7 +24,7 @@ finding, stance and ruling, every merge. Two things it does not record, and five
 lacks, stand between that record and the four questions a person asks while a run is live.
 
 - **No surface answers the operator's questions.** `rigger status` prints the frontier and the
-  blocker lines; the dashboard (`crates/rigger-dash/src/dash.rs`, 11,240 lines, and its page, 2,398 lines)
+  blocker lines; the dashboard (`crates/rigger-servers/src/dash.rs`, 11,240 lines, and its page, 2,398 lines)
   renders a run tree, gate metrics and a graph panel. Both are snapshots of *state*. Neither
   says what an agent is doing at this second, what the next three steps of the run are, what
   needs a human and with which command, or why round 4 was rejected when round 3 fixed the
@@ -191,7 +191,7 @@ record). Ingestion is idempotent by (spawn, turn index): a turn is recorded once
 
 **What it closes.** The Agents transcript is the real one. The Theater card's "what" is the
 latest transcript turn when no progress line is newer (a tool call reads as `running cargo
-test --test all cli::`, an edit as `editing crates/rigger-dash/src/dash.rs`), so a silent agent is never blank. Token
+test --test all cli::`, an edit as `editing crates/rigger-servers/src/dash.rs`), so a silent agent is never blank. Token
 burn per unit is the cumulative usage of its spawns over time; the budget chip is the run's
 total; the Fleet's "tokens today" sums instances. The transcript is also the evidence a
 review finding can link to (a finding's `about` naming a spawn turn opens it).
@@ -242,7 +242,7 @@ single-threaded, so the state needs no lock). Every request and reply is JSON th
 `serde_json`, which the crate already depends on. No binding-generator crate is added and no
 JavaScript is generated: the whole page-side ABI is thirty lines of loader.
 
-**The build.** A workspace member `crates/console-core` is a `cdylib` that depends on the
+**The build.** A workspace member `crates/rigger-console-wasm` is a `cdylib` that depends on the
 library with `default-features = false, features = ["core"]`. The library's I/O dependencies
 (the SQLite and server event-store backends, the async runtime, process and filesystem
 helpers) move behind a `store` feature that stays in `default`, so the default lane builds
@@ -574,7 +574,7 @@ the selected agent's transcript, the session itself, in order:
 1. **Prompt** - the spawn's task text and persona name from `SpawnRequested` (the full prompt
    behind a disclosure, the same text `rigger prompt <id>` prints).
 2. **Turns** - each transcript turn: the agent's text as paragraphs; a tool call as the mock's
-   tool chip (`rigger graph --around crates/rigger-worktree-git/src/worktree.rs`, `cargo test --test all cli::`); a tool result
+   tool chip (`rigger graph --around crates/rigger-worktree/src/worktree.rs`, `cargo test --test all cli::`); a tool result
    as a terminal block (a test run's lines with pass and fail coloured, a command's output
    verbatim, a truncated block carrying its omitted byte count); an edit as a diff block (the
    old text as removed lines, the new text as added lines, under the file's header); a
@@ -1054,7 +1054,7 @@ once and moves into the Knowledge tab unchanged; it therefore follows spec 93.
 
 | Spec | Scope |
 |------|-------|
-| 93 | The console core compiles to WebAssembly: the `store`/`core` feature split of the library, the `crates/console-core` member, the build-time embedding, the three-function ABI, the fold exports proven equal to `rigger status`, the graph query exports |
+| 93 | The console core compiles to WebAssembly: the `store`/`core` feature split of the library, the `crates/rigger-console-wasm` member, the build-time embedding, the three-function ABI, the fold exports proven equal to `rigger status`, the graph query exports |
 | 84 (amended) | The labelled map, built on the core: districts, semantic zoom, label placement and hit testing as core functions returning draw lists; the page draws |
 | 94 | The console shell and the live data plane: the served page (shell, tabs, dock frame, health strip, statusline, scrubber, palette, theme, embedded fonts), the snapshot and stream endpoints, the position-addressed fold in the page, replay and the shareable URL, the statusline command and its editor registration |
 | 99 | The agent's session is in the log: transcript sources, the turn records and usage in the progress store, the live tailer, ingestion at result and step time, usage on `SpawnResult`, `StepTaken` recorded by every step |

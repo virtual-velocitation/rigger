@@ -1145,9 +1145,9 @@ mod tests {
     use super::*;
     use crate::facts::FactsExtractor;
     use crate::grounder::Grounder;
+    use rigger_code_store::code::Overlay;
     use rigger_domain::code_facts::{Def, FileFacts, Mention, Scope, Stamp, Tip};
     use rigger_domain::code_view::{Entry, Extract, Head, Tests, WorktreeDiff};
-    use rigger_store::code::Overlay;
 
     /// The `symbols` grounder is STRUCTURAL, so its radius stamp (unit 3's audit provenance +
     /// the structural-active signal the conductor keys the `BlastRadiusComputed` audit off) is

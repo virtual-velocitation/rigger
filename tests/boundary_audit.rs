@@ -14,7 +14,7 @@
 //!    graph opener the audit names: a new site fails the suite until it is listed, and a listed
 //!    site that vanished fails it until it is deleted. An appender that holds the stream by
 //!    reference is reached through its graph open instead: the MCP server's emit
-//!    (`crates/rigger-dash/src/mcpserver.rs:449`), handed `conductor::STREAM` at
+//!    (`crates/rigger-servers/src/mcpserver.rs:449`), handed `conductor::STREAM` at
 //!    `src/cli/dashboard.rs:852`, is reached through `cmd_mcp`'s graph open. THE SPAWN AUDIT
 //!    lists, the same way, every production `Command::new`, which only the base constructor
 //!    calls, and THE SCRATCH-ROOT AUDIT lists every site under `crates/rigger-conductor/src`
@@ -65,20 +65,20 @@ const RINGS: &[(&str, u8)] = &[
     ("rigger-domain", 1),
     ("rigger-interfaces", 1),
     ("rigger-conductor", 2),
-    ("rigger-store-sqlite", 3),
-    ("rigger-graph-sqlite", 3),
+    ("rigger-persistence", 3),
+    ("rigger-graph", 3),
     ("rigger-store-segments", 3),
     ("rigger-graph-mmap", 3),
-    ("rigger-driver", 3),
-    ("rigger-worktree-git", 3),
-    ("rigger-process", 3),
-    ("rigger-gates-shell", 3),
+    ("rigger-agent-host", 3),
+    ("rigger-worktree", 3),
+    ("rigger-os", 3),
+    ("rigger-gates", 3),
     ("rigger-grounder", 3),
-    ("rigger-store", 3),
-    ("rigger-config-files", 3),
-    ("rigger-dash", 4),
+    ("rigger-code-store", 3),
+    ("rigger-config", 3),
+    ("rigger-servers", 4),
     ("rigger-console", 4),
-    ("console-core", 4),
+    ("rigger-console-wasm", 4),
     ("rigger", 5),
 ];
 
@@ -87,13 +87,13 @@ const RINGS: &[(&str, u8)] = &[
 const EDGE_ALLOWLIST: &[(&str, &str)] = &[
     // The conductor still calls these adapters directly; each edge goes when the interface its lesson
     // names is introduced and the composition root injects the adapter.
-    ("rigger-conductor", "rigger-store-sqlite"), // lesson-split-conductor-store-sqlite-edge
-    ("rigger-conductor", "rigger-process"),      // lesson-split-conductor-process-edge
-    ("rigger-conductor", "rigger-worktree-git"), // lesson-split-conductor-worktree-git-edge
-    ("rigger-conductor", "rigger-gates-shell"),  // lesson-split-conductor-gates-shell-edge
-    ("rigger-conductor", "rigger-driver"),       // lesson-split-conductor-driver-edge
-    ("rigger-conductor", "rigger-grounder"),     // lesson-split-conductor-grounder-edge
-    ("rigger-conductor", "rigger-config-files"), // lesson-split-conductor-config-files-edge
+    ("rigger-conductor", "rigger-persistence"), // lesson-split-conductor-store-sqlite-edge
+    ("rigger-conductor", "rigger-os"),          // lesson-split-conductor-process-edge
+    ("rigger-conductor", "rigger-worktree"),    // lesson-split-conductor-worktree-git-edge
+    ("rigger-conductor", "rigger-gates"),       // lesson-split-conductor-gates-shell-edge
+    ("rigger-conductor", "rigger-agent-host"),  // lesson-split-conductor-driver-edge
+    ("rigger-conductor", "rigger-grounder"),    // lesson-split-conductor-grounder-edge
+    ("rigger-conductor", "rigger-config"),      // lesson-split-conductor-config-files-edge
 ];
 
 /// One workspace crate: its package name and the workspace crates it depends on (normal and
@@ -305,17 +305,17 @@ fn an_outward_edge_and_an_unknown_crate_are_reported() {
 /// adapter move that lets it join `rigger-domain`.
 const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[
     (
-        "crates/rigger-config-files/src/config.rs",
+        "crates/rigger-config/src/config.rs",
         "Config",
         "lesson-split-domain-config-validate",
     ),
     (
-        "crates/rigger-config-files/src/config.rs",
+        "crates/rigger-config/src/config.rs",
         "lint_gating_verdict_lines",
         "lesson-split-domain-config-validate",
     ),
     (
-        "crates/rigger-config-files/src/config.rs",
+        "crates/rigger-config/src/config.rs",
         "unbounded_wall_clock_advisory",
         "lesson-split-domain-config-validate",
     ),
@@ -335,7 +335,7 @@ const DEFERRED_DOMAIN_ITEMS: &[(&str, &str, &str)] = &[
         "lesson-split-domain-conductor-error",
     ),
     (
-        "crates/rigger-gates-shell/src/gate.rs",
+        "crates/rigger-gates/src/gate.rs",
         "Runner",
         "lesson-split-domain-gate-runner-port",
     ),
@@ -861,14 +861,14 @@ fn a_leaf_region_outside_its_own_module_is_reported() {
 
 /// The adapter crates' sources.
 const ADAPTER_SRCS: &[&str] = &[
-    "crates/rigger-store-sqlite/src",
-    "crates/rigger-graph-sqlite/src",
-    "crates/rigger-process/src",
-    "crates/rigger-worktree-git/src",
-    "crates/rigger-gates-shell/src",
-    "crates/rigger-driver/src",
+    "crates/rigger-persistence/src",
+    "crates/rigger-graph/src",
+    "crates/rigger-os/src",
+    "crates/rigger-worktree/src",
+    "crates/rigger-gates/src",
+    "crates/rigger-agent-host/src",
     "crates/rigger-grounder/src",
-    "crates/rigger-config-files/src",
+    "crates/rigger-config/src",
 ];
 
 /// Items the workspace plan assigns to an adapter crate that still live in the root crate,
@@ -884,41 +884,41 @@ const DEFERRED_ADAPTER_ITEMS: &[(&str, &str, &str)] = &[];
 /// reach; the entry goes when the item stops declaring it at that location.
 const ADAPTER_VIOLATIONS: &[(&str, &str, &str, &str)] = &[
     (
-        "crates/rigger-graph-sqlite/src/contextgraph/sqlite.rs",
+        "crates/rigger-graph/src/contextgraph/sqlite.rs",
         "a_blast_radius_computed_event_folds_to_nothing_idempotently",
         "metrics' TYPE_BLAST_RADIUS_COMPUTED, named through the conductor, through a \
          dev-dependency on the root crate",
         "lesson-split-graph-sqlite-test-blast-radius-type",
     ),
     (
-        "crates/rigger-graph-sqlite/src/contextgraph/sqlite.rs",
+        "crates/rigger-graph/src/contextgraph/sqlite.rs",
         "consumers_read_the_log_not_the_dropped_machinery_nodes",
         "metrics::project, through a dev-dependency on the root crate",
         "lesson-split-graph-sqlite-test-metrics-project",
     ),
     (
-        "crates/rigger-driver/src/driver/replay.rs",
+        "crates/rigger-agent-host/src/driver/replay.rs",
         "tests",
         "the conductor's run loop, Deps, park recognition and meta/event keys, the root Config and \
          the gate runner, through a dev-dependency on the root crate",
         "lesson-split-driver-replay-tests-drive-the-conductor",
     ),
     (
-        "crates/rigger-driver/src/lib.rs",
+        "crates/rigger-agent-host/src/lib.rs",
         "conductor_fixtures",
         "the shared conductor and config fixtures' conductor, Config and gate vocabulary, through a \
          dev-dependency on the root crate",
         "lesson-split-driver-fixtures-name-the-conductor",
     ),
     (
-        "crates/rigger-worktree-git/src/worktree.rs",
+        "crates/rigger-worktree/src/worktree.rs",
         "tests",
         "the conductor's run STREAM and the SQLite store it reads the run log from, through a \
          dev-dependency on the root crate",
         "lesson-split-worktree-git-tests-reach-the-root",
     ),
     (
-        "crates/rigger-worktree-git/src/lib.rs",
+        "crates/rigger-worktree/src/lib.rs",
         "conductor_fixtures",
         "the shared conductor, config, store and registry fixtures' conductor, Config, gate, \
          ingest and registry vocabulary, through a dev-dependency on the root crate",
@@ -946,27 +946,27 @@ const ADAPTERS: &[Adapter] = &[
     Adapter {
         family: "sqlite opener",
         constructor: r"\bopen_connection\b",
-        home: &["crates/rigger-store-sqlite/", "crates/rigger-graph-sqlite/"],
+        home: &["crates/rigger-persistence/", "crates/rigger-graph/"],
     },
     Adapter {
         family: "event store",
         constructor: r"\bStore::open\b",
-        home: &["crates/rigger-store-sqlite/"],
+        home: &["crates/rigger-persistence/"],
     },
     Adapter {
         family: "graph projection",
         constructor: r"\bProjector::open\b",
-        home: &["crates/rigger-graph-sqlite/"],
+        home: &["crates/rigger-graph/"],
     },
     Adapter {
         family: "agent driver",
         constructor: r"\b(ReplayDriver::new|Driver::new|Driver::default)\(|\bDriver \{",
-        home: &["crates/rigger-driver/"],
+        home: &["crates/rigger-agent-host/"],
     },
     Adapter {
         family: "keep-awake",
         constructor: r"\bOsSleepHold\b",
-        home: &["crates/rigger-process/"],
+        home: &["crates/rigger-os/"],
     },
 ];
 
@@ -1136,27 +1136,27 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
     );
     write_file(
         root,
-        "crates/rigger-store-sqlite/src/eventstore/sqlite.rs",
+        "crates/rigger-persistence/src/eventstore/sqlite.rs",
         "fn open() {\n    let c = open_connection(path);\n}\n",
     );
     write_file(
         root,
-        "crates/rigger-dash/src/lib.rs",
+        "crates/rigger-servers/src/lib.rs",
         "fn serve() {\n    let g = Projector::open(p, q);\n}\n",
     );
     write_file(
         root,
-        "crates/rigger-dash/src/pass.rs",
+        "crates/rigger-servers/src/pass.rs",
         "fn passes() {\n    let g = read(p, q, Projector::open);\n    \
          let s = read(p, Store::open);\n    let c = read(p, open_connection);\n}\n",
     );
     let constructors = misplaced_constructors(root);
-    let passes = || "crates/rigger-dash/src/pass.rs:passes".to_string();
+    let passes = || "crates/rigger-servers/src/pass.rs:passes".to_string();
     assert_eq!(
         constructors,
         vec![
             (
-                "crates/rigger-dash/src/lib.rs:serve".to_string(),
+                "crates/rigger-servers/src/lib.rs:serve".to_string(),
                 "graph projection"
             ),
             (passes(), "event store"),
@@ -1189,17 +1189,17 @@ fn a_constructor_outside_the_root_is_reported_by_file_and_item() {
 /// read to its matching `)`, holds `STREAM` right after a [`STREAM_MODULES`] segment
 /// (`run::STREAM`, `conductor::STREAM`) or a bare `STREAM` in a file that imports it from one of
 /// them. An appender that holds the stream by reference is no entry: the MCP server's emit
-/// (`crates/rigger-dash/src/mcpserver.rs:449`), handed `conductor::STREAM` at
+/// (`crates/rigger-servers/src/mcpserver.rs:449`), handed `conductor::STREAM` at
 /// `src/cli/dashboard.rs:852`, is reached through its graph open, `src/cli/dashboard.rs:cmd_mcp`
 /// in [`GRAPH_OPENS`]. Spec 124's THE APPENDER AUDIT names the store each one's call reaches.
 const PROJECT_STREAM_APPENDS: &[&str] = &[
     "crates/rigger-conductor/src/conductor/events.rs:append_and_fold_batch",
-    "crates/rigger-store-sqlite/src/listening_store.rs:record",
-    "crates/rigger-store-sqlite/src/message_store.rs:say",
-    "crates/rigger-store-sqlite/src/run_store.rs:append_at_head",
-    "crates/rigger-store-sqlite/src/run_store.rs:record_rebase",
-    "crates/rigger-store-sqlite/src/run_store.rs:tell",
-    "crates/rigger-store-sqlite/src/spawn_store.rs:one_position",
+    "crates/rigger-persistence/src/listening_store.rs:record",
+    "crates/rigger-persistence/src/message_store.rs:say",
+    "crates/rigger-persistence/src/run_store.rs:append_at_head",
+    "crates/rigger-persistence/src/run_store.rs:record_rebase",
+    "crates/rigger-persistence/src/run_store.rs:tell",
+    "crates/rigger-persistence/src/spawn_store.rs:one_position",
     "src/cli/graph.rs:cmd_emit",
     "src/cli/hygiene.rs:close_landed_units",
     "src/cli/mod.rs:cmd_replay",
@@ -1617,9 +1617,9 @@ fn each_append_and_open_token_is_reported_by_file_and_item() {
 /// a `Command::new` called or named as a value, under `Command`'s own name or one a `use` renames
 /// it to. Every other site reaches past the base constructor and the rules it owns, the agents'
 /// login token no child inherits among them, so it fails the suite until it is built through
-/// `rigger_process::subprocess::command`; a listed site that vanished fails it until it is deleted.
+/// `rigger_os::subprocess::command`; a listed site that vanished fails it until it is deleted.
 const SPAWN_SITES: &[(&str, &str)] = &[(
-    "crates/rigger-process/src/subprocess.rs:command",
+    "crates/rigger-os/src/subprocess.rs:command",
     "the base constructor every child is built through, which removes the agents' login token",
 )];
 
@@ -1658,7 +1658,7 @@ fn every_production_child_is_built_by_the_base_constructor() {
         list_drift(&listed, &spawn_sites(&repo_root())),
         (vec![], vec![]),
         "SPAWN_SITES differs from the tree: build each new site (the first set) through \
-         rigger_process::subprocess::command, and delete each vanished site (the second set)"
+         rigger_os::subprocess::command, and delete each vanished site (the second set)"
     );
 }
 
@@ -2206,7 +2206,7 @@ fn the_real_core_tree_with_injected_gate_names_reports_exactly_the_banned_lines(
 
 /// THE STREAMS A MOVE COPIES ARE THE STREAMS THERE ARE (spec 217): a stream's name is declared as a
 /// `STREAM` constant, and these are all of them. The run's and the canary's are what `streams_of` in
-/// `crates/rigger-store-sqlite/src/record_move.rs` copies, beside a critique's, a run's in a namespace
+/// `crates/rigger-persistence/src/record_move.rs` copies, beside a critique's, a run's in a namespace
 /// of its own; the progress stream is of the clone's `progress.db`, which a move starts afresh.
 #[test]
 fn each_stream_of_a_projects_record_is_one_a_move_copies() {

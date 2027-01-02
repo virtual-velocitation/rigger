@@ -37,21 +37,21 @@ the engine itself, and the engine is wrong in three ways that no read discipline
 - **It is a foreign engine under a log-shaped workload.** Across 10,135 lines of store code
   behind two interfaces of five and six methods (`EventStore`, `crates/rigger-domain/src/eventstore.rs:499`;
   `Projection`, `crates/rigger-domain/src/contextgraph.rs:531`), the relational surface in use is four joins
-  and no trigger, view or full-text index; the log is one table (`crates/rigger-store-sqlite/src/eventstore/sqlite.rs:21`)
+  and no trigger, view or full-text index; the log is one table (`crates/rigger-persistence/src/eventstore/sqlite.rs:21`)
   and the progress side-store is a second instance of the same engine over the same schema.
   SQL is being used as a B-tree with transactions and a file format. Its bundled C library
   (`Cargo.toml:150`) is the one C dependency in the build and the one reason the `store` lane
   cannot follow the pure `core` lane. Two of its indexes work only when a query is phrased
-  with the exact expression they were built on (`crates/rigger-graph-sqlite/src/contextgraph/sqlite.rs:787-792`), and
+  with the exact expression they were built on (`crates/rigger-graph/src/contextgraph/sqlite.rs:787-792`), and
   `reset --derived` can leave per-stream revision holes that a documented two-phase operator
   procedure repairs (`docs/architecture.md:580-617`).
 - **It has no notion of a project's lifecycle.** A store is open whenever any process wants
   it: every command opens up to three engine handles at its composition root
   (`src/cli/run.rs:1684-3928`), the dashboard, which is already the machine's multi-project
-  reader (`?instance=<id>`, `crates/rigger-dash/src/dash.rs:3425`), reopens each attached project's files on
+  reader (`?instance=<id>`, `crates/rigger-servers/src/dash.rs:3425`), reopens each attached project's files on
   every HTTP request (`src/cli/dashboard.rs:473-7377`), and every subscription is a thread waking
   every 25 ms to poll through the store's single mutexed connection
-  (`crates/rigger-store-sqlite/src/eventstore/sqlite.rs:42`, `:1001`). Nothing distinguishes a project running three
+  (`crates/rigger-persistence/src/eventstore/sqlite.rs:42`, `:1001`). Nothing distinguishes a project running three
   agents from a project nobody has touched in a month; both are reached the same way and cost
   the same to read. With two projects on one machine, the memory a courier spends is set by
   the largest project it happens to open. The MCP server even resolves its log through the
@@ -331,7 +331,7 @@ root (`require_store_dir`, `src/cli/mod.rs:1388`). `.rigger/project.id` holds th
 two projects with two roots and one id only if they share the tracked file, exactly as the
 namespace treats them today; a project moved to a new root keeps its id, and its slot row's
 recorded root is overwritten on the next mount. The instance registry
-(`crates/rigger-store-sqlite/src/registry.rs`, discovery metadata, never truth) keeps its role; the slot substrate is
+(`crates/rigger-persistence/src/registry.rs`, discovery metadata, never truth) keeps its role; the slot substrate is
 the held-lock authority the world authority asks for and the registry is not.
 
 ### 6.2 The mount lifecycle

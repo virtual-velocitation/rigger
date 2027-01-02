@@ -7,7 +7,7 @@
 //! node it folds into the on-disk graph, the guard's refusal on stderr, and what
 //! `rigger::obligations::is_obligation` reads off the event as the store hands it back.
 //!
-//! NOT OWNED HERE: the emit core's own table over an in-memory store (`rigger-dash`'s
+//! NOT OWNED HERE: the emit core's own table over an in-memory store (`rigger-servers`'s
 //! `mcpserver.rs` tests, which share [`owed_rows`] with this suite), `is_obligation` over
 //! hand-built events (`rigger-domain`'s `obligations.rs` tests), and a stamped writer's emit
 //! (spec 138's ONLY THE OPERATOR WRITES THE LEDGER, `obligation_writer_periphery`).
