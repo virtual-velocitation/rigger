@@ -1000,6 +1000,13 @@ fn each_record_of_a_seat_leads_to_the_turn_that_was_under_way_as_it_was_made() {
         let judged = [of_the_judge(Some("ruling")), ruled(true, ""), ended()];
         with(judged.to_vec())
     };
+    // The question tells the answer given once its meeting is over, which is no entry of it.
+    let answered_since = || {
+        let mut told = ruled_on();
+        let question = told.iter_mut().find(|entry| entry["kind"] == "question");
+        question.unwrap()["answered"] = json!({"question": "q-1", "says": "wait"});
+        told
+    };
     // (the case, what is recorded and whose, all that is told then)
     type Step<'a> = (&'a str, Event, Vec<Value>);
     let steps: [Step; 23] = [
@@ -1108,7 +1115,7 @@ fn each_record_of_a_seat_leads_to_the_turn_that_was_under_way_as_it_was_made() {
         (
             "an answer after it",
             at_a_terminal(answering("a-4", "q-1", "wait")),
-            ruled_on(),
+            answered_since(),
         ),
     ];
     let url = asked_for("r-1", 0);

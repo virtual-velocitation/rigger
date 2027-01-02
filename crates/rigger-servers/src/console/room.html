@@ -539,7 +539,9 @@ view("room", function (page) {
       case "message":
         return [entry.text];
       case "question":
-        return page.questionWords(entry);
+        return page
+          .questionWords(entry)
+          .concat(entry.answered ? "Answered outside this meeting: " + page.answerWords(entry.answered) : []);
       default:
         return [entry.summary, entry.request, answered].filter(Boolean);
     }

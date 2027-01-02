@@ -1715,6 +1715,9 @@ pub enum EntryOf {
         recommends: String,
         is_open: bool,
         the_owners_since: Option<String>,
+        /// The answer that stands, where no entry of the meeting tells it, as one given after the meeting ended.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answered: Option<Answered>,
     },
     /// The account of the piece, which its builder told again. It decides nothing.
     Account { id: String, summary: String },
@@ -1738,8 +1741,20 @@ fn words_of_ruling(output: &str) -> String {
 }
 
 /// `shown`, each thing the room shows of one meeting, in the order of the log: an end stands after the record
-/// that made it, and a change of text before what was asked there.
+/// that made it, and a change of text before what was asked there. A question keeps its answer only where no
+/// other entry tells it.
 fn in_log_order(mut shown: Vec<Entry>) -> Vec<Entry> {
+    let told = shown.iter().filter_map(|entry| match &entry.of {
+        EntryOf::Answer { answers, .. } => Some(answers),
+        EntryOf::Decision { answers, .. } => answers.as_ref(),
+        _ => None,
+    });
+    let told: Vec<Answered> = told.cloned().collect();
+    for entry in &mut shown {
+        if let EntryOf::Question { answered, .. } = &mut entry.of {
+            answered.take_if(|answer| told.contains(answer));
+        }
+    }
     shown.sort_by_key(|entry| {
         let rank = match entry.of {
             EntryOf::TextChanged { .. } => 0,
@@ -1766,6 +1781,7 @@ impl EntryOf {
             recommends: question.recommends,
             is_open: now.is_open(),
             the_owners_since: now.the_owners_since().map(utc),
+            answered: now.standing().map(|answer| Answered::of(&now.id, answer)),
         })
     }
 
@@ -6284,6 +6300,7 @@ mod tests {
                 recommends,
                 is_open,
                 the_owners_since,
+                answered: _,
             } => {
                 let choices = choices
                     .iter()

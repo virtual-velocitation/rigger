@@ -697,7 +697,7 @@ The transcript holds, in the order they were recorded, each turn with its seat, 
 and each request, decision, question and answer the seats are given, with who recorded it or that this is not
 recorded. A question that is open says whose it is to answer, the owner's with since when or the
 orchestrator's, by all that was recorded by the moment shown, also after the meeting ended; a settled one is
-nobody's. One handed over to the owner is told where that was recorded, with the reason. An answer of the
+nobody's, and tells its answer where that was given outside the meeting. One handed over to the owner is told where that was recorded, with the reason. An answer of the
 owner's is told as his, whether an orchestrator passed on a line he typed or it was recorded under his name.
 Between them stand
 where the text changed and where the meeting ended. A turn made on an earlier text, or asked for before an end
@@ -709,7 +709,8 @@ While a meeting is open, a seat whose last request has no result reads as asked 
 A piece's meeting holds its turns in the same way, a reviewer's and the builder's answer, and two kinds of message
 more. A change of the builder's stands where its checks began: its commit, and each gate that ran on it with its
 verdict, a red one with what the gate said. The lines it changed are not on record there. The decider reads as
-asked until it has ruled, and its ruling, approved or sent back, is among the decisions. What a seat decided or
+asked until it has ruled, and its ruling, approved or sent back, is among the decisions, in
+its words without the line its verdict is read from. What a seat decided or
 asked in a turn leads to that turn, and its line among the decisions leads there too. The account its builder
 gives is drawn and is no decision.
 
