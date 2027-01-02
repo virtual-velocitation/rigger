@@ -1,9 +1,9 @@
 //! Periphery tests for spec 326: what a person reads in the console's Plan tab. The served page's own
 //! script is run under node, over the stand-in browser of `console_page`, for the boxes and the arrows
 //! it draws of an answer of the core, what each box says of its piece and in which colour, the words that
-//! stand there at each moment of a run, and that all of it follows the slider. What the core answers the page there is its own reading
-//! (`rigger::console::plan`) of the records each case names; one test has the records from the built dash
-//! and the answer from the core it serves.
+//! stand there at each moment of a run, and that all of it follows the slider. What the core answers the
+//! page there is its own reading (`rigger::console::plan`) of the records each case names; the tests of the
+//! built dash have the records from it and the answer from the core it serves.
 //!
 //! NOT OWNED HERE: which pieces, needs, columns and rows a run has, and how each of its pieces stands
 //! (`rigger-console`'s `plan.rs` tests).
