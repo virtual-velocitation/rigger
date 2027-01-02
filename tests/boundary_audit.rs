@@ -24,8 +24,8 @@
 //!    included, or a string literal holding `{RUN_BRANCH`), which only its definition,
 //!    `run_branch_at`, the start's refusal while the shared branch still exists and any caller
 //!    still handing it to a reader hold.
-//! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. No item opts out of a lint the root manifest
-//!    denies.
+//! 3. THE PRINCIPLE LINTS CARRY NO EXEMPTION. Every workspace crate inherits the root manifest's
+//!    lints, and no item opts out of one it denies.
 //! 4. THE CORE NAMES NO GATE. A gate is a command a project's workflow wires into a stage, so no
 //!    file under `src/` or `crates/` names the one gate the core once knew, or its tool.
 //!
@@ -1939,22 +1939,34 @@ fn each_run_branch_naming_is_reported_by_file_and_item() {
 // Rule 3: the principle lints carry no exemption
 // ---------------------------------------------------------------------------------------------
 
-/// The lints the root manifest's `[workspace.lints.clippy]` denies. Clippy is their gate; this
-/// rule only keeps an item from opting out of one with an `allow` or `expect` attribute.
-const PRINCIPLE_LINTS: &[&str] = &["large_enum_variant", "module_inception"];
+/// Every lint the manifest at `root` sets in its `[workspace.lints.*]` tables, as an attribute
+/// names it (`clippy::module_inception`, `unused_lifetimes`).
+fn principle_lints(root: &Path) -> Vec<String> {
+    let manifest = common::fixtures::read_text(&manifest_at(root));
+    [("clippy", "clippy::"), ("rust", "")]
+        .iter()
+        .flat_map(|(tool, prefix)| {
+            table_lines(&manifest, &format!("workspace.lints.{tool}"))
+                .iter()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .filter_map(|line| line.split_once('='))
+                .map(|(lint, _)| format!("{prefix}{}", lint.trim()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
-/// Every `allow`/`expect` of a [`PRINCIPLE_LINTS`] lint over every `.rs` file under `root`'s
+/// Every `allow`/`expect`/`warn` attribute of one of `lints` over every `.rs` file under `root`'s
 /// `src/`, `crates/` and `tests/`, as `file:line: lint`.
-fn lint_exemptions(root: &Path) -> Vec<String> {
+fn lint_exemptions(root: &Path, lints: &[String]) -> Vec<String> {
+    let attribute = regex::Regex::new(r"\b(?:allow|expect|warn)\(([^()]*)\)").unwrap();
     let mut out = Vec::new();
     for (rel, text) in rs_sources_under(root, &["src", "crates", "tests"]) {
-        for (i, line) in text.lines().enumerate() {
-            for lint in PRINCIPLE_LINTS {
-                if ["allow", "expect"]
-                    .iter()
-                    .any(|attr| line.contains(&format!("{attr}(clippy::{lint})")))
-                {
-                    out.push(format!("{rel}:{}: exempts `{lint}`; fix the item", i + 1));
+        for found in attribute.captures_iter(&text) {
+            let line = text[..found.get(0).unwrap().start()].matches('\n').count() + 1;
+            for lint in found[1].split(',').map(str::trim) {
+                if lints.iter().any(|l| l == lint) {
+                    out.push(format!("{rel}:{line}: exempts `{lint}`; fix the item"));
                 }
             }
         }
@@ -1962,10 +1974,71 @@ fn lint_exemptions(root: &Path) -> Vec<String> {
     out
 }
 
+/// Every member of the workspace at `root` whose manifest does not inherit the workspace's lints,
+/// so none of them holds its code.
+fn members_without_the_lints(root: &Path) -> Vec<String> {
+    member_dirs(root)
+        .iter()
+        .filter(|dir| {
+            !table_lines(&common::fixtures::read_text(&manifest_at(dir)), "lints")
+                .iter()
+                .any(|line| line.replace(' ', "") == "workspace=true")
+        })
+        .map(|dir| read_member(dir).0)
+        .collect()
+}
+
 #[test]
 fn principle_lints_carry_no_exemption() {
-    let problems = lint_exemptions(&repo_root());
+    let root = repo_root();
+    let lints = principle_lints(&root);
+    assert!(lints.contains(&"clippy::module_inception".to_string()));
+    let problems = lint_exemptions(&root, &lints);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn every_workspace_crate_inherits_the_principle_lints() {
+    assert_eq!(
+        members_without_the_lints(&repo_root()),
+        Vec::<String>::new(),
+        "add `[lints]` with `workspace = true` to each of these crates' manifests"
+    );
+}
+
+#[test]
+fn an_exempted_lint_and_a_member_without_the_lints_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_file(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"rigger\"\n\n[workspace]\nmembers = [\".\", \"crates/*\"]\n\n\
+         [workspace.lints.rust]\nheld = \"deny\"\n\n[workspace.lints.clippy]\n# a comment = none\n\
+         held_too = \"deny\"\n\n[lints]\nworkspace = true\n",
+    );
+    write_file(
+        root,
+        "crates/stray/Cargo.toml",
+        "[package]\nname = \"rigger-stray\"\n",
+    );
+    // Assembled, so the attribute is no exemption this file carries.
+    let attribute = |lints: &str| format!("#[{}({lints})]\nfn f() {{}}\n", "allow");
+    write_file(
+        root,
+        "src/one.rs",
+        &attribute("dead_code, clippy::held_too"),
+    );
+    write_file(root, "src/other.rs", &attribute("clippy::other, held_too"));
+    write_file(root, "tests/split.rs", &attribute("\n    held,\n"));
+    assert_eq!(
+        lint_exemptions(root, &principle_lints(root)),
+        [
+            "src/one.rs:1: exempts `clippy::held_too`; fix the item",
+            "tests/split.rs:1: exempts `held`; fix the item",
+        ]
+    );
+    assert_eq!(members_without_the_lints(root), ["rigger-stray"]);
 }
 
 // ---------------------------------------------------------------------------------------------
