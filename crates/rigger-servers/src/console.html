@@ -1051,13 +1051,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return STORE.opening ?? STORE.stream ?? STORE.liveness;
   }
 
+  // What a chip says before the page has read what it tells.
+  var IS_LOADING = "Not known yet: the page is loading.";
+
   // The strip's dots for the page and the record, which tell the present at every position. The store is
   // told by the last word of each read of it before all else, and of a page that is not updated is not known.
   // Whatever changes either comes here, so the frontier, which stands still by them, is drawn here too.
   function sayDots() {
-    var isLoading = ["stale", "Not known yet: the page is loading."];
-    var dash = isLoading;
-    var store = isLoading;
+    var dash = ["stale", IS_LOADING];
+    var store = ["stale", IS_LOADING];
     if (NEEDS.stopped || (STREAM.failed && !STREAM.isOpen)) {
       dash = ["warn", NEEDS.stopped || "The page could not be read and is not being updated. Reload it."];
       store = ["stale", "Not known: the page is not being updated."];
@@ -1094,7 +1096,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function sayFrontier() {
     if (!NEEDS.stopped && storeFailure() === null) updatedAt = Date.now();
     var now = NOW.figures;
-    var untold = now ? whyUntold(now, "Cannot tell when the run last moved: ") : "Not known yet: the page is loading.";
+    var untold = now ? whyUntold(now, "Cannot tell when the run last moved: ") : IS_LOADING;
     if (untold) return sayChip("frontier", "stale", "frontier", untold);
     var state = ["good", "It is not reported that nothing moves."];
     var until = updatedAt / 1000;
