@@ -814,6 +814,13 @@ pub const STATUS_REVIEW_TIER: &str = "review-tier";
 /// The `cause` of a `UnitFailed` whose attempt a review rejected, or the emit guard refused a record
 /// of ([`Unit::cause`]).
 pub const CAUSE_REJECT: &str = "reject";
+/// The `cause` of a `UnitFailed` whose attempt's builder changed files in the unit's meeting and had no ask
+/// left to answer for them in (spec 221), so no gate and no reviewer judged them. A lane lost so ends on it
+/// too, as its mark says ([`MISSING`]).
+pub const CAUSE_UNANSWERED: &str = "unanswered";
+/// The field of a mark that says what a hand-back, or a lane nobody ruled on
+/// ([`STATUS_SPECULATION_UNJUDGED`]), lacked: its `files` are those left with no answer that fits.
+pub const MISSING: &str = "missing";
 
 // Run-event types the conductor emits (folded here into run state).
 pub const TYPE_UNIT_STARTED: &str = "UnitStarted";
@@ -862,7 +869,8 @@ pub const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 pub const STATUS_DOOR_CHECKS_START: &str = "door-checks-start";
 /// The `UnitStatus.status` token of the mark that a group counts the lane at its `attempt` lost with
 /// its meeting ended and nobody having ruled on it (spec 234): on a gate its builder had no ask left to
-/// mend, or on a change of its builder's that git refused. Its review is over for the claims made in it
+/// mend, on files it had none left to answer for, which the mark names ([`MISSING`]), or on a change of
+/// its builder's that git refused. Its review is over for the claims made in it
 /// ([`crate::questions::asked`]), and it is no reject, so no fold counts one. Not a [`Status`]: it leaves
 /// the unit's as it was.
 pub const STATUS_SPECULATION_UNJUDGED: &str = "speculation-unjudged";

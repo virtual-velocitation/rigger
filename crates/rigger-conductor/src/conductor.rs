@@ -25,8 +25,8 @@ use crate::gate::{self, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
 use crate::ledger::{
-    self, deferred_gate_verdict_key, gate_key_attempt, RequiredItem, RunState, REVERIFY_INFIX,
-    STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
+    self, deferred_gate_verdict_key, gate_key_attempt, RequiredItem, RunState, MISSING,
+    REVERIFY_INFIX, STATUS_CHECKS_START, STATUS_DOOR_CHECKS_START, STATUS_INTEGRATE_LANDED,
     STATUS_REVIEW_ROUND_START,
 };
 use crate::liveness;
@@ -11977,7 +11977,8 @@ struct HandBack<'h> {
 
 /// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account it owes, an answer that fits for each
 /// of `files`, by path, or several of them. A record of one says what its writer is told, whatever its tree
-/// holds by then ([`Missing::on`]).
+/// holds by then ([`Missing::on`]), and how a lane's meeting ended is read from its `files`
+/// ([`crate::metrics::MeetingEnd::Failed`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Missing {
@@ -12003,9 +12004,6 @@ impl Missing {
         serde_json::from_value(mark[MISSING].clone()).unwrap_or_default()
     }
 }
-
-/// The field of a mark that says what a hand-back lacked ([`Missing`]).
-const MISSING: &str = "missing";
 
 /// That a writer changed `files` and its account has no answer that fits for them, each named.
 fn no_answer(files: &[String]) -> String {

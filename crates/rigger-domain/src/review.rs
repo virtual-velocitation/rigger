@@ -2166,9 +2166,9 @@ pub enum MeetingStands {
     Approved,
     /// The decider sent the piece back.
     SentBack,
-    /// The attempt failed with no ruling, on `cause`: the one its failure names, or, where a lane's mark ended
-    /// it, which names none, the gates red on its last change ([`Change::cause`]). `None` where the record
-    /// gives neither.
+    /// The attempt failed with no ruling, on `cause`: the one its end gives ([`MeetingEnd::Failed`]), or,
+    /// where a lane's mark ended it and gives none, the gates red on its last change ([`Change::cause`]).
+    /// `None` where the record gives neither.
     Failed { cause: Option<String> },
 }
 

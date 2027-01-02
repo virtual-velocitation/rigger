@@ -113,9 +113,9 @@ use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{META_ACTOR, TYPE_GATE_VERDICT, TYPE_REVIEW_FINDING};
 use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    CAUSE_REJECT, STATUS_ANSWERED, STATUS_CHECKS_START, STATUS_SPECULATION_UNJUDGED,
-    TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
-    TYPE_UNIT_STATUS,
+    CAUSE_REJECT, CAUSE_UNANSWERED, MISSING, STATUS_ANSWERED, STATUS_CHECKS_START,
+    STATUS_SPECULATION_UNJUDGED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::run::accounts::settlers;
 use crate::run::live::run_of_each;
@@ -728,8 +728,9 @@ pub enum MeetingEnd {
     Approved,
     /// The decider sent the piece back.
     SentBack,
-    /// The attempt failed with no ruling: on the cause its failure names, or on none where a lane's mark
-    /// ([`loses_a_lane`]) ended it, which names none.
+    /// The attempt failed with no ruling: on the cause its failure names, or, where a lane's mark
+    /// ([`loses_a_lane`]) ended it, on [`CAUSE_UNANSWERED`] if the mark names files left unanswered for and
+    /// else on none.
     Failed(Option<String>),
 }
 
@@ -796,7 +797,11 @@ fn recorded_end(e: &Event) -> Option<Ended> {
         Some(STATUS_MEETING_SETTLED) => MeetingEnd::Settled,
         Some("reviewed") if settlers(&said).is_some() => MeetingEnd::Settled,
         Some("reviewed") => MeetingEnd::Approved,
-        _ if loses_a_lane(&said) => MeetingEnd::Failed(None),
+        _ if loses_a_lane(&said) => {
+            let files = said[MISSING]["files"].as_array();
+            let unanswered = files.filter(|files| !files.is_empty());
+            MeetingEnd::Failed(unanswered.map(|_| CAUSE_UNANSWERED.to_string()))
+        }
         _ => return None,
     };
     let keyed = || (e.meta.get(META_REPLAY_KEY)).map(|key| attempt_of(key));
