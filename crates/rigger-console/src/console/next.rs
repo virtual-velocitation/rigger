@@ -1,6 +1,7 @@
 //! What is next in a run (spec 323): its state where one holds, a line for each unit that has one, in
 //! the Theater's order, then one for the run, and which of them is at hand. The console's rail and a
-//! run's brief draw this one answer. `core`, like the module above it.
+//! run's brief draw this one answer, and the Plan says by it what is next of a piece that has not
+//! started. `core`, like the module above it.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -454,7 +455,7 @@ pub(super) mod tests {
         of_unit(TYPE_UNIT_ESCALATED, unit)
     }
 
-    fn paused(unit: &str) -> Event {
+    pub(in crate::console) fn paused(unit: &str) -> Event {
         of_unit(TYPE_MANUAL_REVIEW, unit)
     }
 
@@ -469,11 +470,11 @@ pub(super) mod tests {
         ev_value(TYPE_UNIT_STATUS, mark)
     }
 
-    fn asked(id: &str) -> Event {
+    pub(in crate::console) fn asked(id: &str) -> Event {
         requested_spawn(id)
     }
 
-    fn answered(id: &str) -> Event {
+    pub(in crate::console) fn answered(id: &str) -> Event {
         SpawnResult::ok(id, "done").to_event().unwrap()
     }
 
@@ -485,7 +486,7 @@ pub(super) mod tests {
         held.to_event().unwrap()
     }
 
-    fn defect() -> Event {
+    pub(in crate::console) fn defect() -> Event {
         ev_value(TYPE_SPEC_DEFECT, json!({"reason": "no stage covers it"}))
     }
 
@@ -523,7 +524,7 @@ pub(super) mod tests {
     }
 
     /// [`run`], its plan made and approved.
-    fn planned(rest: Vec<Event>) -> Vec<Event> {
+    pub(in crate::console) fn planned(rest: Vec<Event>) -> Vec<Event> {
         run([vec![landed("plan"), landed("critique")], rest].concat())
     }
 
@@ -560,7 +561,7 @@ pub(super) mod tests {
         Entry::GoesBack { unit, attempt }
     }
 
-    fn waits(unit: &str, needs: &[&str]) -> Entry {
+    pub(in crate::console) fn waits(unit: &str, needs: &[&str]) -> Entry {
         let (unit, needs) = (unit.to_string(), names(needs));
         Entry::Waits { unit, needs }
     }
@@ -570,7 +571,7 @@ pub(super) mod tests {
         Entry::MergeNext { unit, attempt }
     }
 
-    fn ready(unit: &str) -> Entry {
+    pub(in crate::console) fn ready(unit: &str) -> Entry {
         let unit = unit.to_string();
         Entry::ReadyToBuild { unit }
     }

@@ -133,8 +133,9 @@ impl Blocker {
         format!("{}: {}", self.subject(), self.line())
     }
 
-    /// A short, stable kind tag for grouping and styling (the dashboard uses it as a CSS
-    /// class suffix; it is not shown as prose).
+    /// A short, stable kind tag. A person reads it: the console's Plan shows it on a piece's box,
+    /// as the short text of the piece's state. The dashboard groups and styles by it too, and uses
+    /// it as a CSS class suffix.
     pub fn kind_tag(&self) -> &'static str {
         match &self.kind {
             Kind::Building { .. } => "building",

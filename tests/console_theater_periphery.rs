@@ -333,7 +333,7 @@ fn the_views_say_nothing_of_the_projects_workflow_where_the_run_recorded_its_own
         json!({
             "theater": answered(theater, read, stages.clone()),
             "next": answered(|read, max, stages| next(read, &[], max, stages), read, stages.clone()),
-            "plan": answered(plan, read, stages),
+            "plan": answered(|read, max, stages| plan(read, &[], max, stages), read, stages),
         })
     };
     let recorded = [marked(start(), &own()), planned()];
@@ -460,7 +460,7 @@ fn the_built_dash_draws_a_run_in_the_workflow_it_recorded() {
           same(lines, rail, when + ": the rail");
           tab("plan"); await settle();
           const pieces = document.getElementById("planPieces").kids.filter(function(kid){{ return kid.tagName === "foreignObject"; }});
-          same(pieces.map(function(kid){{ return kid.textContent; }}), plan, when + ": the Plan"); }};
+          same(pieces.map(function(kid){{ return kid.kids[0].kids[0].textContent; }}), plan, when + ": the Plan"); }};
         const asStarted = [PLAN.concat(FANS_OUT, [[HEAD, [U]], "wrap-up", "After implement.", [HEAD, [WRAP_UP]]]),
           [READY, "wrap-up runs once every piece lands: 0 of 1 landed"], ["u"]];
         const asPinned = [[CHANGED].concat(PLAN, FANS_OUT, [[HEAD, [U, WRAP_UP]]]), [READY, "wrap-up waits for these to land: u"], ["u", "wrap-up"]];

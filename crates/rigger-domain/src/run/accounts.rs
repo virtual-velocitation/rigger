@@ -1065,8 +1065,13 @@ fn has_ended(run: &[Event], state: &RunState) -> bool {
 /// its answer ([`waiting`](crate::questions::waiting)), until it is handed back: its work never lands,
 /// so no answer changes the tree the gate judges.
 pub fn is_settled(run: &[Event]) -> bool {
-    let over = |unit: &Unit| unit.status != Status::Escalated && is_done_unmerged(run, unit);
-    each_landed_or_over(&state_of(run), over)
+    each_landed_or_over(&state_of(run), |unit| never_lands(run, unit))
+}
+
+/// Whether the work of `unit`, of the run whose records are `run`, never lands: it is done with it
+/// unmerged ([`is_done_unmerged`]), and was not handed back, by which it may still.
+pub fn never_lands(run: &[Event], unit: &Unit) -> bool {
+    unit.status != Status::Escalated && is_done_unmerged(run, unit)
 }
 
 /// Whether each unit of the run that folds to `state` has landed, is `over`, or never started and

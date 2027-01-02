@@ -2,12 +2,23 @@
     /* The pieces of the run (spec 326), at the size they are drawn at: where they have no room they scroll
        in a box of their own. */
     #planHead{font-size:13px;font-weight:600;margin:0 0 4px}
-    #planSaid p{margin:0 0 8px;overflow-wrap:anywhere}
+    #planSaid p,#planChain{margin:0 0 8px;overflow-wrap:anywhere}
     #planGraph{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
     #planDrawn{display:block}
     #planPieces path{stroke:var(--line2);stroke-width:1.5;fill:none}
     #planArrow path{fill:var(--line2)}
-    #planPieces .piece{height:100%;padding:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px/1.4 var(--ui);border:1px solid var(--line2);border-radius:10px;background:var(--surface2)}
+    #planPieces path.chain{stroke:var(--accent)}
+    #planArrowChain path{fill:var(--accent)}
+    /* A box has the colour of its piece's state, over the surface, so that no arrow behind it shows through. */
+    #planPieces .piece{--edge:var(--line2);--fill:var(--surface2);height:100%;padding:14px;font:12px/1.4 var(--ui);border:1px solid var(--edge);border-radius:10px;background:linear-gradient(var(--fill),var(--fill)) var(--surface)}
+    #planPieces .piece:focus-visible{outline-offset:-2px}
+    #planPieces .piece div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #planPieces .piece div+div{font-size:11px;color:var(--ink2)}
+    #planPieces .is-integrated{--edge:var(--good);--fill:var(--good-soft)}
+    #planPieces :is(.is-reviewing,.is-approved-not-integrated,.is-reject-recurrence){--edge:var(--review);--fill:var(--review-soft)}
+    #planPieces :is(.is-building,.is-checking,.is-resumed,.is-answered){--edge:var(--accent);--fill:var(--accent-soft)}
+    #planPieces .is-escalated{--edge:var(--crit);--fill:var(--crit-soft)}
+    #planPieces .is-waiting{--edge:var(--warn);--fill:var(--warn-soft)}
     /* How each gate last ended (spec 326), over the shared list: a table too wide scrolls in a box of its own. */
     #planGates h3{font-size:13px;font-weight:600;margin:20px 0 4px}
     #planGatesSaid p{margin:0 0 8px}
@@ -21,9 +32,11 @@
     <section class="view" data-view="plan" hidden>
       <h3 id="planHead">The pieces of the run and what each needs</h3>
       <div id="planSaid"></div>
+      <p id="planChain" class="hint" hidden></p>
       <div id="planGraph" role="group" aria-labelledby="planHead" tabindex="0" hidden>
         <svg id="planDrawn">
-          <defs><marker id="planArrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
+          <defs><marker id="planArrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 z"/></marker>
+            <marker id="planArrowChain" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>
           <g id="planPieces"></g>
         </svg>
       </div>
@@ -40,10 +53,12 @@ view("plan", function (page) {
   var said = document.getElementById("planSaid");
   var graph = document.getElementById("planGraph");
   var drawing = document.getElementById("planDrawn");
+  var chainLine = document.getElementById("planChain");
   var gatesTable = document.getElementById("planGatesTable");
 
-  // THE PIECES OF THE CURRENT RUN AND WHAT EACH NEEDS (spec 326), at the moment the slider is at. Which they
-  // are and the column and the row of each are the core's: here they are only given their size.
+  // THE PIECES OF THE CURRENT RUN, HOW EACH STANDS AND WHAT IT NEEDS (spec 326), at the moment the slider is
+  // at. Which they are, the column and the row of each, all that its box says and the longest chain still to
+  // land are the core's: here they are only given their size, their words and their colour.
 
   // The size of a box, how far it is from one column and one row to the next, and what is free around them
   // all, where an arrow that leads back has its room.
@@ -63,11 +78,14 @@ view("plan", function (page) {
     else show(wordsOver(now), now.pieces, now);
   }
 
-  // `words` stand over the graph of `pieces` and the table of the gates of `now`, or alone where there is no
-  // piece, and so neither.
+  // `words` stand over the graph of `pieces`, the line on the longest chain of `now` and the table of its gates,
+  // or alone where there is no piece, and so none of these.
   function show(words, pieces, now) {
+    var chain = now && now.chain;
     say(said, words);
-    drawPieces(pieces);
+    chainLine.hidden = !chain;
+    chainLine.textContent = chain ? chainWords(chain) : "";
+    drawPieces(pieces, (chain && chain.pieces) || []);
     drawGates(pieces.length ? now : null);
   }
 
@@ -77,6 +95,20 @@ view("plan", function (page) {
       return page.textEl("p", "hint", line);
     });
     place.replaceChildren.apply(place, lines);
+  }
+
+  function chainWords(chain) {
+    switch (chain.is) {
+      case "of":
+        var many = chain.pieces.length;
+        return "The longest chain still to land is " + many + (many === 1 ? " piece: " : " pieces: ") + chain.pieces.join(", ") + ".";
+      case "circle":
+        return "There is no longest chain still to land: pieces still to land need one another in a circle, " + chain.at + " among them.";
+      case "all-landed":
+        return "Every piece has landed.";
+      case "none-to-land":
+        return "No piece is still to land: each has landed or ended with its work unmerged.";
+    }
   }
 
   // What is said over the graph, or in its place.
@@ -95,8 +127,10 @@ view("plan", function (page) {
     return words;
   }
 
-  // The arrows stand first, so under the boxes.
-  function drawPieces(pieces) {
+  // The arrows stand first, so under the boxes. Those from each piece of `chain` to its next are marked, and
+  // stand over the plain ones, which run along them where a need skips a column of the same row. Each event
+  // draws every box anew, so the one the keyboard is at is found again by its piece.
+  function drawPieces(pieces, chain) {
     graph.hidden = pieces.length === 0;
     var at = new Map(); // the upper left corner of each piece's box
     var wide = 0;
@@ -109,16 +143,24 @@ view("plan", function (page) {
     });
     drawing.setAttribute("width", wide);
     drawing.setAttribute("height", high);
-    var arrows = pieces.flatMap(function (piece) {
-      return piece.needs.map(function (need) {
-        return arrow(at.get(need), at.get(piece.id));
+    var plain = [];
+    var marked = [];
+    pieces.forEach(function (piece) {
+      var place = chain.indexOf(piece.id);
+      piece.needs.forEach(function (need) {
+        var isMarked = place > 0 && chain[place - 1] === need;
+        (isMarked ? marked : plain).push(arrow(at.get(need), at.get(piece.id), isMarked));
       });
     });
     var boxes = pieces.map(function (piece) {
       return box(piece, at.get(piece.id));
     });
     var place = document.getElementById("planPieces");
-    place.replaceChildren.apply(place, arrows.concat(boxes));
+    var atBox = document.activeElement && document.activeElement.getAttribute("data-piece");
+    place.replaceChildren.apply(place, plain.concat(marked, boxes));
+    pieces.forEach(function (piece, n) {
+      if (piece.id === atBox) boxes[n].children[0].focus({ preventScroll: true });
+    });
   }
 
   // An element of the drawing, in the namespace the drawing itself has.
@@ -130,15 +172,41 @@ view("plan", function (page) {
     return el;
   }
 
+  // The box of `piece`, in the colour of its state's tag: its id and, under it, how it stands. What has no
+  // room there is whole under the pointer and as its name.
   function box(piece, corner) {
     var el = drawn("foreignObject", { x: corner.x, y: corner.y, width: WIDE, height: HIGH });
-    el.appendChild(page.textEl("div", "piece", piece.id)).title = piece.id;
+    var next = piece.before_start ? BEFORE_START[piece.before_start.kind](piece.before_start) : "";
+    var rejects = piece.rejects ? piece.rejects + (piece.rejects === 1 ? " reject" : " rejects") : "";
+    var needs = piece.needs.length ? "needs " + piece.needs.join(", ") : "";
+    var commit = piece.commit || "";
+    var whole = [piece.id, piece.state, next, needs, rejects, commit && "commit " + commit];
+    var name = whole.filter(Boolean).join("; ");
+    var said = el.appendChild(page.textEl("div", "piece is-" + piece.tag.replace(" ", "-"), ""));
+    said.appendChild(page.textEl("div", "", piece.id));
+    said.appendChild(page.textEl("div", "", [piece.tag, next, rejects, commit].filter(Boolean).join(" · ")));
+    said.title = name;
+    said.setAttribute("aria-label", name);
+    said.setAttribute("role", "group");
+    said.setAttribute("tabindex", "0");
+    said.setAttribute("data-piece", piece.id);
     return el;
   }
 
+  // What is next of a piece that has not started, by the kind of its entry.
+  var BEFORE_START = {
+    "ready-to-build": function () {
+      return "ready to build";
+    },
+    waits: function (entry) {
+      return "waits for " + entry.needs.join(", ");
+    },
+  };
+
   // The curve from the box of a piece that is needed to that of the piece that needs it. Where pieces need
-  // one another one leads back, or to its own box: that one bends under the boxes, where it can be seen.
-  function arrow(from, to) {
+  // one another one leads back, or to its own box: that one bends under the boxes, where it can be seen. One that
+  // `isMarked` has the accent colour.
+  function arrow(from, to, isMarked) {
     var startX = from.x + WIDE;
     var startY = from.y + HIGH / 2;
     var endY = to.y + HIGH / 2;
@@ -151,7 +219,11 @@ view("plan", function (page) {
       to.x - bend + "," + (endY + under),
       to.x + "," + endY,
     ];
-    return drawn("path", { d: way.join(" "), "marker-end": "url(#planArrow)" });
+    return drawn("path", {
+      d: way.join(" "),
+      class: isMarked ? "chain" : "",
+      "marker-end": isMarked ? "url(#planArrowChain)" : "url(#planArrow)",
+    });
   }
 
   // HOW EACH GATE LAST ENDED FOR EACH PIECE of `now` (spec 326), or nothing of it where `now` is null. Which

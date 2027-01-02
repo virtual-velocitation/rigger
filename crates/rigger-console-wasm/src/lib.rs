@@ -33,6 +33,7 @@ use rigger_console::console::theater::{theater, DeclaredStage, META_STAGES};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::ledger::META_CONTRADICTION;
 use rigger_domain::progress::{SpawnLaunched, TYPE_SPAWN_LAUNCHED};
 use rigger_domain::questions::META_TO_THE_OWNER;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
@@ -73,7 +74,7 @@ struct ConsoleSession {
     /// it too.
     asked_before: Vec<Event>,
     /// The launch records of the current run in the order of their own store, whose positions are apart
-    /// from those of `events` (spec 324). What is next and the figures alone read them
+    /// from those of `events` (spec 324). What is next, the figures and the Plan alone read them
     /// ([`ConsoleSession::launches_at`]).
     launches: Vec<Event>,
     /// Why the session does not hold the run it was last given: none was yet, or the last
@@ -186,7 +187,8 @@ thread_local! {
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
 /// `to_the_owner`, by which it says whose a question is (spec 241), `base`, the one a run's start
 /// recorded, and `decision`, the dash's mark of a decision of its run, both of which `figures` answers (spec
-/// 325), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
+/// 325), `contradiction`, what a later review took a landing back for, by which `plan` counts that failure
+/// among its piece's rejects (spec 326), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which are unset
@@ -239,6 +241,9 @@ struct WireEvent {
     // The record's `META_BASE` stamp, on a run's start alone, absent where that recorded none.
     #[serde(default)]
     base: Option<String>,
+    // The record's `META_CONTRADICTION` stamp, on the failure that took a landing back.
+    #[serde(default)]
+    contradiction: Option<String>,
     // The id of a decision, on the records the dash marks as one ([`META_DECISION`]).
     #[serde(default)]
     decision: Option<String>,
@@ -270,6 +275,7 @@ impl WireEvent {
             (META_ACTOR, self.actor),
             (META_TO_THE_OWNER, self.to_the_owner),
             (META_BASE, self.base),
+            (META_CONTRADICTION, self.contradiction),
             (META_DECISION, self.decision),
             (META_STAGES, self.stages),
         ] {
@@ -537,9 +543,7 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "figures" => op_of_the_run(session, input, |read, launches, max_retries, _| {
             figures(read, launches, max_retries)
         }),
-        "plan" => op_of_the_run(session, input, |read, _, max_retries, stages| {
-            plan(read, max_retries, stages)
-        }),
+        "plan" => op_of_the_run(session, input, plan),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
 }
@@ -1482,26 +1486,34 @@ mod dispatch_tests {
 
     /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with,
     /// none being on record: before the run set out it says so, then that no plan is recorded, then the
-    /// pieces of the plan that stands by then, still being made until its planning landed; and a scrub made
-    /// or a record pushed since changes nothing of an earlier moment.
+    /// pieces of the plan that stands by then, each as it stood, with their longest chain still to land,
+    /// still being made until its planning landed, when what is next of one that has not started is said
+    /// too; and a scrub made or a record pushed since changes nothing of an earlier moment.
     #[test]
     fn the_plan_is_answered_at_the_position_it_is_asked_at() {
         use serde_json::json;
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        let started = |is_recorded: bool, is_being_made: bool, pieces: serde_json::Value| {
+        type Json = serde_json::Value;
+        let started = |is_recorded: bool, is_being_made: bool, pieces: Json, chain: Json| {
             let of_pieces = pieces.as_array().unwrap().iter();
             let rows: Vec<_> = of_pieces
                 .map(|piece| json!({"piece": piece["id"], "cells": []}))
                 .collect();
             json!({"run": "started", "workflow": "not-recorded", "is_recorded": is_recorded,
-                "is_being_made": is_being_made, "pieces": pieces,
+                "is_being_made": is_being_made, "pieces": pieces, "chain": chain,
                 "gates": {"columns": [], "rows": rows}})
         };
-        let u = json!({"id": "u", "needs": [], "column": 0, "row": 0});
+        let u = |state: &str| {
+            json!({"id": "u", "needs": [], "column": 0, "row": 0, "state": state, "tag": state,
+                "before_start": null, "rejects": 0, "commit": null})
+        };
         let not_started = json!({"run": "not-started"});
-        let unplanned = started(false, false, json!([]));
-        let first = started(true, true, json!([u]));
+        let unplanned = started(false, false, json!([]), Json::Null);
+        let of = |id| json!({"is": "of", "pieces": [id]});
+        let first = started(true, true, json!([u("not started")]), of("u"));
+        let all_landed = json!({"is": "all-landed"});
+        let u_landed = started(true, true, json!([u("integrated")]), all_landed);
         let replanned = r#"{"type":"DagRecorded","position":100,
             "data":{"units":["plan","u","v"],"planning":["plan"],"needs":{"v":["u"],"u":["plan"]}}}"#;
         for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", replanned)] {
@@ -1510,18 +1522,44 @@ mod dispatch_tests {
                 (4, &not_started),
                 (5, &unplanned),
                 (6, &first),
-                (99, &first),
+                (99, &u_landed),
             ] {
                 let answer = view_at(&mut s, "plan", position);
                 assert_eq!(&answer, want, "{position}, after {op}");
             }
         }
-        let v = json!({"id": "v", "needs": ["u"], "column": 1, "row": 0});
+        let v = |before_start: serde_json::Value| {
+            json!({"id": "v", "needs": ["u"], "column": 1, "row": 0, "state": "not started",
+                "tag": "not started", "before_start": before_start, "rejects": 0, "commit": null})
+        };
         let landed = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":101}"#;
         call(&mut s, "fold_push", landed);
-        for (position, is_being_made) in [(100, true), (101, false)] {
-            let want = started(true, is_being_made, json!([u, v]));
+        let ready = json!({"kind": "ready-to-build", "unit": "v"});
+        for (position, is_being_made, next_of_v) in [(100, true, json!(null)), (101, false, ready)]
+        {
+            let pieces = json!([u("integrated"), v(next_of_v)]);
+            let want = started(true, is_being_made, pieces, of("v"));
             assert_eq!(view_at(&mut s, "plan", position), want, "{position}");
+        }
+    }
+
+    /// A wire event's `contradiction`, the stamp of the failure that took a landing back, reaches the event
+    /// the core folds (spec 326): that failure counts among the rejects of its piece in the Plan, and the
+    /// same one without the stamp, which no review on record made, does not.
+    #[test]
+    fn a_landing_a_review_took_back_counts_as_a_reject_in_the_plan() {
+        for (stamp, rejects) in [(r#","contradiction":"the list is empty""#, 1), ("", 0)] {
+            let mut s = ConsoleSession::new();
+            call(&mut s, "fold_reset", A_RUN);
+            let taken_back = format!(
+                r#"{{"type":"UnitFailed","position":10{stamp},
+                    "data":{{"id":"u","attempts":1,"attempt":0,"cause":"reject","max_retries":3}}}}"#
+            );
+            call(&mut s, "fold_push", &taken_back);
+            let u = view_at(&mut s, "plan", 10)["pieces"][0].clone();
+            let stands = serde_json::json!([u["tag"], u["rejects"]]);
+            let want = serde_json::json!(["reject-recurrence", rejects]);
+            assert_eq!(stands, want, "{stamp:?}: {u}");
         }
     }
 

@@ -141,18 +141,23 @@ pub(super) fn placed(read: &RunRead, declared: Vec<DeclaredStage>) -> Theater {
 
 /// The piece `id` of the run `read`.
 fn piece(read: &RunRead, id: &str) -> Piece {
-    let unit = read.run.units.get(id);
-    let blocker = read.blockers.iter().find(|blocker| blocker.subject == id);
-    let state = match (blocker, unit) {
-        (Some(blocker), _) => blocker.line(),
-        (None, Some(unit)) => unit.status.as_str().to_string(),
-        (None, None) => "not started".to_string(),
-    };
     Piece {
         id: id.to_string(),
-        state,
-        attempt: unit.map(attempt_of),
+        state: state_and_tag(read, id).0,
+        attempt: read.run.units.get(id).map(attempt_of),
     }
+}
+
+/// Where the piece `id` of the run `read` stands, as [`Piece::state`] says it and by its short tag, by which
+/// the Plan shows and colours it: its blocker's line and tag, else its status, or that it has not started,
+/// which are their own tags.
+pub(super) fn state_and_tag(read: &RunRead, id: &str) -> (String, &'static str) {
+    if let Some(blocker) = read.blockers.iter().find(|blocker| blocker.subject == id) {
+        return (blocker.line(), blocker.kind_tag());
+    }
+    let unit = read.run.units.get(id);
+    let word = unit.map_or("not started", |unit| unit.status.as_str());
+    (word.to_string(), word)
 }
 
 /// The number, from 1, of the attempt `unit` is at. A failure moves it to the next attempt, which

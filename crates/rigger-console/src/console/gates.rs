@@ -174,7 +174,7 @@ mod tests {
 
     /// The gates of the run `read`, which the page passes a workflow that declares `todays` for a piece.
     fn gates_of(read: &[Event]) -> Gates {
-        let answer = plan(read, 0, declaring(&["todays"])).expect("the records fold");
+        let answer = plan(read, &[], 0, declaring(&["todays"])).expect("the records fold");
         answer.answer.gates
     }
 
