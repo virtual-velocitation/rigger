@@ -1,17 +1,18 @@
 //! The pieces of a run as the Plan draws them (spec 326): each in its column and its row, with the pieces
-//! it needs and how it stands, and how far its plan is. The page draws this answer and works out nothing
-//! of it. `core`, like the module above it.
+//! it needs and how it stands, how far its plan is, and the longest chain still to land. The page draws this
+//! answer and works out nothing of it. `core`, like the module above it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
 use super::next::{self, is_planned, units_of, Entry, Place};
-use super::theater::{state_and_tag, DeclaredStage};
+use super::theater::{in_force, state_and_tag, DeclaredStage, InWorkflow};
 use super::{rejects, short_commit, RunRead};
-use crate::cycle::columns_by_needs;
+use crate::cycle::{columns_by_needs, longest_chain};
 use crate::eventstore::Event;
 use crate::ledger::{is_plan_recorded, UnitIntegrated, TYPE_UNIT_INTEGRATED};
+use crate::run::accounts::never_lands;
 
 /// What [`plan`] answers of a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -22,6 +23,22 @@ pub struct Plan {
     pub is_being_made: bool,
     /// The run's pieces, by id.
     pub pieces: Vec<Placed>,
+    /// The longest chain of its pieces still to land. `None` of a run that has no piece.
+    pub chain: Option<Chain>,
+}
+
+/// The longest chain by needs of the pieces still to land, or why there is none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "is", rename_all = "kebab-case")]
+pub enum Chain {
+    /// These, each needed by the next.
+    Of { pieces: Vec<String> },
+    /// Pieces still to land need one another in a circle, which `at` is in.
+    Circle { at: String },
+    /// Every piece landed.
+    AllLanded,
+    /// None is still to land, and at least one is done with its work unmerged.
+    NoneToLand,
 }
 
 /// A piece in its place, and how it stands.
@@ -54,9 +71,10 @@ pub fn plan(
     progress_events: &[Event],
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
-) -> Result<Plan, serde_json::Error> {
+) -> Result<InWorkflow<Plan>, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
-    let units = units_of(&read, declared);
+    let (stages, workflow) = in_force(&read, declared);
+    let units = units_of(&read, stages);
     let mut before_start = before_start(&read, next::of(&read, &units, progress_events)?.entries);
     let mut came = rejects_and_commits(&read.events)?;
     let ids: BTreeSet<String> = (units.into_iter())
@@ -90,10 +108,33 @@ pub fn plan(
             }
         })
         .collect();
-    Ok(Plan {
+    let answer = Plan {
         is_recorded: is_plan_recorded(read.events.iter()),
         is_being_made: !is_planned(&read.run),
         pieces,
+        chain: chain_of(&read, needs),
+    };
+    Ok(InWorkflow { workflow, answer })
+}
+
+/// The longest chain still to land of the run `read`, whose pieces are those of `needs`, each with the
+/// pieces it needs. A piece is still to land until it lands or is done with its work unmerged.
+fn chain_of(read: &RunRead, mut needs: BTreeMap<String, Vec<String>>) -> Option<Chain> {
+    if needs.is_empty() {
+        return None;
+    }
+    let run = &read.run;
+    needs.retain(|id, _| !run.landed(id));
+    if needs.is_empty() {
+        return Some(Chain::AllLanded);
+    }
+    needs.retain(|id, _| !(run.units.get(id)).is_some_and(|unit| never_lands(&read.events, unit)));
+    Some(match longest_chain(&needs, |needs| needs) {
+        Err(at) => Chain::Circle { at: at.clone() },
+        Ok(pieces) if pieces.is_empty() => Chain::NoneToLand,
+        Ok(pieces) => Chain::Of {
+            pieces: pieces.into_iter().cloned().collect(),
+        },
     })
 }
 
@@ -145,7 +186,8 @@ mod tests {
     use crate::progress::{RunStamped, SpawnLaunched};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
-        a_harm, a_question, at, claiming, ev, ev_value, failed, raising, run_started, unit_status,
+        a_harm, a_question, at, claiming, ended_unmerged, ev, ev_value, failed, raising,
+        run_started, unit_status,
     };
     use serde_json::json;
 
@@ -281,7 +323,7 @@ mod tests {
             ),
         ];
         for (moment, read, declared, want) in rows {
-            let drawn = plan(&read, &[], 0, declared).unwrap();
+            let drawn = plan(&read, &[], 0, declared).unwrap().answer;
             let places = (drawn.pieces.into_iter())
                 .map(|piece| (piece.id, piece.needs, piece.column, piece.row))
                 .collect();
@@ -441,7 +483,7 @@ mod tests {
         ];
         for (case, befell, state, tag, rejects, commit) in rows {
             let read = approved_then(befell);
-            let pieces = plan(&read, &[], 0, workflow()).unwrap().pieces;
+            let pieces = plan(&read, &[], 0, workflow()).unwrap().answer.pieces;
             let stands: Vec<_> = (pieces.iter())
                 .map(|of| {
                     let said = (of.state.as_str(), of.tag);
@@ -456,7 +498,7 @@ mod tests {
             ];
             assert_eq!(stands, want, "{case}");
 
-            let drawn = theater(&read, 0, workflow()).unwrap().stages;
+            let drawn = theater(&read, 0, workflow()).unwrap().answer.stages;
             let fans_out = drawn.into_iter().find(|drawn| drawn.stage.fans_out);
             let theaters: Vec<_> = (fans_out.unwrap().pieces.into_iter())
                 .map(|piece| (piece.id, piece.state))
@@ -573,22 +615,87 @@ mod tests {
             ),
         ];
         for (case, read, launches, want) in rows {
-            let pieces = plan(&read, &launches, 0, workflow()).unwrap().pieces;
+            let pieces = plan(&read, &launches, 0, workflow()).unwrap().answer.pieces;
             let said: Vec<(&str, Entry)> = (pieces.iter())
                 .filter_map(|piece| Some((piece.id.as_str(), piece.before_start.clone()?)))
                 .collect();
             assert_eq!(said, want, "{case}");
 
-            let next = next(&read, &launches, 0, workflow()).unwrap().entries;
+            let next = next(&read, &launches, 0, workflow()).unwrap().answer;
             for piece in pieces.iter().filter(|piece| piece.tag == "not started") {
                 let id = &piece.id;
                 let is_its = |entry: &&Entry| match entry {
                     Entry::ReadyToBuild { unit } | Entry::Waits { unit, .. } => unit == id,
                     _ => false,
                 };
-                let of_it = next.iter().find(is_its);
+                let of_it = next.entries.iter().find(is_its);
                 assert_eq!(piece.before_start.as_ref(), of_it, "{case}: {id}, next");
             }
+        }
+    }
+
+    /// THE LONGEST CHAIN STILL TO LAND at each moment of a run: a piece counts until it lands, one handed
+    /// back too, and again once its landing is taken back, but not one that is done with its work unmerged,
+    /// unless it was handed back after. With none to land it says whether all landed, where pieces still to
+    /// land need one another which one that was met at, and of a run with no piece nothing.
+    #[test]
+    fn the_longest_chain_is_of_the_pieces_still_to_land() {
+        let then = |rest: Vec<Event>| [vec![run_started("r", &[]), planned()], rest].concat();
+        let circle = |rest: Vec<Event>| {
+            let needs = json!({"u": ["y"], "x": ["y"], "y": ["x"]});
+            let circle = json!({"units": ["u", "x", "y"], "needs": needs});
+            let start = vec![run_started("r", &[]), ev_value(TYPE_DAG_RECORDED, circle)];
+            [start, rest].concat()
+        };
+        let of = |pieces: &[&str]| {
+            let pieces = pieces.iter().map(|id| id.to_string()).collect();
+            Some(Chain::Of { pieces })
+        };
+        let at = |id: &str| Some(Chain::Circle { at: id.to_string() });
+        let all = || vec![landed("a"), landed("b"), landed("c")];
+        let unmerged = |id| vec![started(id), ended_unmerged(id, 0)];
+        // (the moment, the records by then, the chain)
+        let rows: Vec<(&str, Vec<Event>, Option<Chain>)> = vec![
+            ("no piece", vec![run_started("r", &[])], None),
+            ("none landed", then(vec![]), of(&["a", "c"])),
+            ("its first landed", then(vec![landed("a")]), of(&["b", "c"])),
+            ("one left", then(vec![landed("a"), landed("b")]), of(&["c"])),
+            (
+                "its first handed back",
+                then(vec![started("a"), escalated("a")]),
+                of(&["a", "c"]),
+            ),
+            (
+                "its first ended unmerged",
+                then(unmerged("a")),
+                of(&["b", "c"]),
+            ),
+            (
+                "its first handed back after it ended unmerged",
+                then([unmerged("a"), vec![escalated("a")]].concat()),
+                of(&["a", "c"]),
+            ),
+            ("every piece landed", then(all()), Some(Chain::AllLanded)),
+            (
+                "the last one ended unmerged, the others landed",
+                then([vec![landed("a"), landed("b")], unmerged("c")].concat()),
+                Some(Chain::NoneToLand),
+            ),
+            (
+                "a landing taken back",
+                then([all(), vec![failed("a", 0)]].concat()),
+                of(&["a"]),
+            ),
+            ("a circle, one behind it", circle(vec![]), at("y")),
+            (
+                "a circle one of which landed",
+                circle(vec![landed("y")]),
+                of(&["u"]),
+            ),
+        ];
+        for (moment, read, want) in rows {
+            let answer = plan(&read, &[], 0, workflow()).unwrap().answer;
+            assert_eq!(answer.chain, want, "{moment}");
         }
     }
 

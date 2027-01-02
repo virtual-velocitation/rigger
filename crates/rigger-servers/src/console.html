@@ -786,9 +786,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       : RUN.line;
   }
 
-  // THE WORKFLOW THE PROJECT DECLARES TODAY, in whose stages what is next, the Theater and the Plan read the run:
-  // `answer` is the latest, with `why` there are no stages where it could not be read, and null before
-  // the first; `asked` counts the requests, so an older answer is dropped.
+  // THE WORKFLOW THE PROJECT DECLARES TODAY, in whose stages what is next, the Theater and the Plan read a run
+  // that has none of its own on record: `answer` is the latest, with `why` there are no stages where it could
+  // not be read, and null before the first; `asked` counts the requests, so an older answer is dropped.
   var WORKFLOW = { answer: null, asked: 0 };
 
   function askWorkflow() {
@@ -806,8 +806,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       });
   }
 
-  // What the core says in its view `name` of the run at the moment the slider is at, in the stages of
-  // that workflow, none until it is read, or why it says nothing.
+  // What the core says in its view `name` of the run at the moment the slider is at, or why it says nothing.
+  // It is handed the stages of that workflow, none until it is read, and reads the run in those the run
+  // recorded where it did.
   function runNow(name) {
     var stages = WORKFLOW.answer ? WORKFLOW.answer.stages : [];
     try {
@@ -842,12 +843,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var now = (NOW.next = runNow("next"));
     var untold = whyUntold(now, CANNOT_TELL_NEXT);
     if (untold) return drawNext(untold, []);
-    drawNext(workflowUnread(), nextDrawn(now));
+    drawNext(workflowUnread(now), nextDrawn(now));
   }
 
-  // That the workflow could not be read, what that means for what is drawn in it and why, in words, or ""
-  // where it was read.
-  function workflowUnread() {
+  // That the project's workflow could not be read, what that means for what is drawn of `now`, an answer of
+  // runNow, and why, in words, or "" where it was read or the run is drawn in one on record.
+  function workflowUnread(now) {
+    if (now.workflow !== "not-recorded") return "";
     var why = WORKFLOW.answer.why;
     var unread = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
     return why === undefined ? "" : unread + why;
@@ -1406,14 +1408,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
       callOp: callOp,
       // The workflow the project declares as last answered, null before the first answer, the asking for it
-      // again, and what the core says of the run in its stages (WORKFLOW, askWorkflow and runNow, above).
+      // again, and what the core says of the run (WORKFLOW, askWorkflow and runNow, above).
       workflow: function () {
         return WORKFLOW.answer;
       },
       askWorkflow: askWorkflow,
       runNow: runNow,
-      // That the workflow could not be read, once it is answered, and why there is nothing to draw of an
-      // answer of runNow, each in words or "" (workflowUnread and whyUntold, above).
+      // That the workflow an answer of runNow would be drawn in could not be read, once that is answered, and
+      // why there is nothing to draw of one, each in words or "" (workflowUnread and whyUntold, above).
       workflowUnread: workflowUnread,
       whyUntold: whyUntold,
       // Whether the run has loaded. Where it could not be read it never does, which currentRun then says why.

@@ -6,7 +6,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::theater::{has_none_to_come, placed, DeclaredStage, Piece};
+use super::theater::{has_none_to_come, in_force, placed, DeclaredStage, InWorkflow, Piece};
 use super::RunRead;
 use crate::blocker;
 use crate::eventstore::Event;
@@ -114,9 +114,11 @@ pub fn next(
     progress_events: &[Event],
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
-) -> Result<Next, serde_json::Error> {
+) -> Result<InWorkflow<Next>, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
-    of(&read, &units_of(&read, declared), progress_events)
+    let (stages, workflow) = in_force(&read, declared);
+    let answer = of(&read, &units_of(&read, stages), progress_events)?;
+    Ok(InWorkflow { workflow, answer })
 }
 
 /// Each unit of the run `read` with its place in it, in the order the Theater draws them in the stages
@@ -457,7 +459,7 @@ pub(super) mod tests {
         of_unit(TYPE_MANUAL_REVIEW, unit)
     }
 
-    pub(in crate::console) fn resumed(unit: &str) -> Event {
+    fn resumed(unit: &str) -> Event {
         let grant = json!({"unit": unit, "attempts_granted": 1, "by": "operator"});
         ev_value(TYPE_UNIT_RESUMED, grant)
     }
@@ -600,7 +602,7 @@ pub(super) mod tests {
     fn assert_next(declared: &[DeclaredStage], rows: Vec<(&str, Vec<Event>, Next)>) {
         for (case, read, want) in rows {
             let answer = next(&read, &[], 0, declared.to_vec()).expect("the records fold");
-            assert_eq!(answer, want, "{case}");
+            assert_eq!(answer.answer, want, "{case}");
         }
     }
 

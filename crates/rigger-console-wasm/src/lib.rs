@@ -573,8 +573,9 @@ enum OfTheRunReply<T> {
 type OfTheRun<T> = fn(&[Event], &[Event], u32, Vec<DeclaredStage>) -> Result<T, serde_json::Error>;
 
 /// `view("theater")` (spec 302), `view("next")` (spec 323), `view("plan")` (spec 326) and `view("figures")`
-/// (spec 325), which no stage changes: what `read` answers of the run at the position asked of in the stages asked with, or an error
-/// saying why the session holds none to read.
+/// (spec 325), which no stage changes: what `read` answers of the run at the position asked of, handed the
+/// stages asked with, in which it reads a run that has none on record, or an error saying why the session
+/// holds none to read.
 fn op_of_the_run<T: serde::Serialize>(
     session: &ConsoleSession,
     input: &[u8],
@@ -1366,6 +1367,16 @@ mod dispatch_tests {
     fn view_at(s: &mut ConsoleSession, name: &str, position: u64) -> serde_json::Value {
         let stages = r#"[{"name":"implement","needs":["plan"],"fans_out":true},
             {"name":"plan","needs":[],"fans_out":false}]"#;
+        view_passed(s, name, position, stages)
+    }
+
+    /// The view `name` of `s` at `position`, passed the stages `stages`.
+    fn view_passed(
+        s: &mut ConsoleSession,
+        name: &str,
+        position: u64,
+        stages: &str,
+    ) -> serde_json::Value {
         let input = format!(r#"{{"name":"{name}","position":{position},"stages":{stages}}}"#);
         call(s, "view", &input)
     }
@@ -1390,7 +1401,7 @@ mod dispatch_tests {
                 let piece = |stands: serde_json::Value| serde_json::json!({"id": id, "state": stands[0], "attempt": stands[1]});
                 stands.map(piece).into_iter().collect()
             };
-            serde_json::json!({"run": "started", "unplaced": [], "stages": [
+            serde_json::json!({"run": "started", "workflow": "not-recorded", "unplaced": [], "stages": [
                 {"name": "plan", "needs": [], "fans_out": false, "gates": [], "pieces": pieces("plan", plan)},
                 {"name": "implement", "needs": ["plan"], "fans_out": true, "gates": [], "pieces": pieces("u", u)},
             ]})
@@ -1434,9 +1445,9 @@ mod dispatch_tests {
         }
     }
 
-    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with: before
-    /// the run set out it says so, and a record pushed or a scrub made since changes nothing of an
-    /// earlier moment.
+    /// WHAT IS NEXT FOLLOWS THE POSITION IT IS ASKED AT (spec 323), in the stages it is asked with, none
+    /// being on record: before the run set out it says so, and a record pushed or a scrub made since changes
+    /// nothing of an earlier moment.
     #[test]
     fn what_is_next_is_answered_at_the_position_it_is_asked_at() {
         let mut s = ConsoleSession::new();
@@ -1444,8 +1455,8 @@ mod dispatch_tests {
         let not_started = serde_json::json!({"run": "not-started"});
         let started =
             |states: serde_json::Value, entries: serde_json::Value, at_hand: Option<u32>| {
-                serde_json::json!({"run": "started", "states": states, "entries": entries,
-                "at_hand": at_hand, "standing": []})
+                serde_json::json!({"run": "started", "workflow": "not-recorded", "states": states,
+                "entries": entries, "at_hand": at_hand, "standing": []})
             };
         let nothing_yet = started(serde_json::json!([]), serde_json::json!([]), None);
         let ready = |unit: &str| {
@@ -1473,28 +1484,31 @@ mod dispatch_tests {
         assert_eq!(view_at(&mut s, "next", 100), done, "the plan landed too");
     }
 
-    /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with:
-    /// before the run set out it says so, then that no plan is recorded, then the pieces of the plan that
-    /// stands by then, each as it stood, still being made until its planning landed, when what is next of
-    /// one that has not started is said too; and a scrub made or a record pushed since changes nothing of
-    /// an earlier moment.
+    /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with,
+    /// none being on record: before the run set out it says so, then that no plan is recorded, then the
+    /// pieces of the plan that stands by then, each as it stood, with their longest chain still to land,
+    /// still being made until its planning landed, when what is next of one that has not started is said
+    /// too; and a scrub made or a record pushed since changes nothing of an earlier moment.
     #[test]
     fn the_plan_is_answered_at_the_position_it_is_asked_at() {
         use serde_json::json;
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        let started = |is_recorded: bool, is_being_made: bool, pieces: serde_json::Value| {
-            json!({"run": "started", "is_recorded": is_recorded, "is_being_made": is_being_made,
-                "pieces": pieces})
+        type Json = serde_json::Value;
+        let started = |is_recorded: bool, is_being_made: bool, pieces: Json, chain: Json| {
+            json!({"run": "started", "workflow": "not-recorded", "is_recorded": is_recorded,
+                "is_being_made": is_being_made, "pieces": pieces, "chain": chain})
         };
         let u = |state: &str| {
             json!({"id": "u", "needs": [], "column": 0, "row": 0, "state": state, "tag": state,
                 "before_start": null, "rejects": 0, "commit": null})
         };
         let not_started = json!({"run": "not-started"});
-        let unplanned = started(false, false, json!([]));
-        let first = started(true, true, json!([u("not started")]));
-        let landed = started(true, true, json!([u("integrated")]));
+        let unplanned = started(false, false, json!([]), Json::Null);
+        let of = |id| json!({"is": "of", "pieces": [id]});
+        let first = started(true, true, json!([u("not started")]), of("u"));
+        let all_landed = json!({"is": "all-landed"});
+        let u_landed = started(true, true, json!([u("integrated")]), all_landed);
         let replanned = r#"{"type":"DagRecorded","position":100,
             "data":{"units":["plan","u","v"],"planning":["plan"],"needs":{"v":["u"],"u":["plan"]}}}"#;
         for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", replanned)] {
@@ -1503,7 +1517,7 @@ mod dispatch_tests {
                 (4, &not_started),
                 (5, &unplanned),
                 (6, &first),
-                (99, &landed),
+                (99, &u_landed),
             ] {
                 let answer = view_at(&mut s, "plan", position);
                 assert_eq!(&answer, want, "{position}, after {op}");
@@ -1519,7 +1533,7 @@ mod dispatch_tests {
         for (position, is_being_made, next_of_v) in [(100, true, json!(null)), (101, false, ready)]
         {
             let pieces = json!([u("integrated"), v(next_of_v)]);
-            let want = started(true, is_being_made, pieces);
+            let want = started(true, is_being_made, pieces, of("v"));
             assert_eq!(view_at(&mut s, "plan", position), want, "{position}");
         }
     }
@@ -1541,6 +1555,84 @@ mod dispatch_tests {
             let stands = serde_json::json!([u["tag"], u["rejects"]]);
             let want = serde_json::json!(["reject-recurrence", rejects]);
             assert_eq!(stands, want, "{stamp:?}: {u}");
+        }
+    }
+
+    /// EVERY VIEW READS THE RUN IN ONE WORKFLOW (spec 326): where the run recorded one whose closing stage
+    /// has another name than that of the stages passed, the Theater, what is next and the Plan each tell
+    /// that stage apart from the pieces; and from a pin on that holds none, each reads the stages passed, by
+    /// which it is one of the pieces. Each says which of the two it read.
+    #[test]
+    fn the_three_views_agree_on_what_is_a_piece() {
+        use serde_json::json;
+        let stages = |closing: &str| {
+            json!([
+                {"name": closing, "needs": ["implement"], "fans_out": false, "gates": []},
+                {"name": "implement", "needs": ["plan"], "fans_out": true, "gates": []},
+                {"name": "plan", "needs": [], "fans_out": false, "gates": []},
+            ])
+            .to_string()
+        };
+        let mut start = sent(1, 1, "RunStarted", json!({"run": "r1"}));
+        start["stages"] = json!(stages("wrap-up"));
+        let planned = json!({"units": ["plan", "u", "wrap-up"], "planning": ["plan"],
+            "needs": {"u": ["plan"], "wrap-up": ["u"]}});
+        let mut holds_none = sent(4, 4, "DecisionMade", json!({"id": "d-1"}));
+        holds_none["stages"] = json!("null");
+        let events = json!([
+            start,
+            sent(2, 2, "DagRecorded", planned),
+            sent(3, 3, "UnitIntegrated", json!({"id": "plan"})),
+            holds_none,
+        ]);
+        let mut s = ConsoleSession::new();
+        let loaded = call(&mut s, "fold_reset", &json!({"events": events}).to_string());
+        assert_eq!(loaded.get("error"), None);
+
+        let ids = |pieces: &serde_json::Value| -> Vec<serde_json::Value> {
+            let pieces = pieces.as_array().expect("a list of pieces").iter();
+            pieces.map(|piece| piece["id"].clone()).collect()
+        };
+        let u_is_ready = json!({"kind": "ready-to-build", "unit": "u"});
+        // (the position, which workflow, the Theater's stages with their pieces, what is next, the Plan's pieces)
+        let rows = [
+            (
+                3,
+                "recorded",
+                json!([
+                    ["plan", ["plan"]],
+                    ["implement", ["u"]],
+                    ["wrap-up", ["wrap-up"]]
+                ]),
+                json!([u_is_ready, {"kind": "once-every-piece-lands", "unit": "wrap-up",
+                    "pieces": {"landed": 0, "planned": 1}}]),
+                json!(["u"]),
+            ),
+            (
+                4,
+                "not-recorded",
+                json!([
+                    ["plan", ["plan"]],
+                    ["implement", ["u", "wrap-up"]],
+                    ["checkin", []]
+                ]),
+                json!([u_is_ready, {"kind": "waits", "unit": "wrap-up", "needs": ["u"]}]),
+                json!(["u", "wrap-up"]),
+            ),
+        ];
+        for (position, workflow, in_stages, entries, pieces) in rows {
+            let [theater, next, plan] = ["theater", "next", "plan"]
+                .map(|name| view_passed(&mut s, name, position, &stages("checkin")));
+            for view in [&theater, &next, &plan] {
+                assert_eq!(view["workflow"], workflow, "{position}: {view}");
+            }
+            let drawn: Vec<serde_json::Value> = (theater["stages"].as_array().unwrap().iter())
+                .map(|stage| json!([stage["name"], ids(&stage["pieces"])]))
+                .collect();
+            assert_eq!(json!(drawn), in_stages, "{position}: the Theater");
+            assert_eq!(theater["unplaced"], json!([]), "{position}: the Theater");
+            assert_eq!(next["entries"], entries, "{position}: what is next");
+            assert_eq!(json!(ids(&plan["pieces"])), pieces, "{position}: the Plan");
         }
     }
 

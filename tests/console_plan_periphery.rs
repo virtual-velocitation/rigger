@@ -15,9 +15,9 @@ use crate::console_page::{drive_page, over_the_served_core, started, three_stage
 use common::cli::{
     dash_over, json_at, rigger_file, seed_on_the_run, start_run, temp_store_project,
 };
-use common::fixtures::{ev_value, failed, of_unit, requested_spawn, unit_status};
+use common::fixtures::{ended_unmerged, ev_value, failed, of_unit, requested_spawn, unit_status};
 use rigger::console::plan::{self, Plan};
-use rigger::console::theater::DeclaredStage;
+use rigger::console::theater::{DeclaredStage, InWorkflow};
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::Event;
 use rigger::ledger::{
@@ -32,16 +32,18 @@ fn plan(
     read: &[Event],
     max_retries: u32,
     declared: Vec<DeclaredStage>,
-) -> Result<Plan, serde_json::Error> {
+) -> Result<InWorkflow<Plan>, serde_json::Error> {
     plan::plan(read, &[], max_retries, declared)
 }
 
 /// `drive` with `said`, the words over the graph, `boxes`, the box of each piece, whose first line is its
 /// id, and `drawn`, the graph: the size it takes, each box as its id, its column and its row, and each
-/// arrow as the boxes it leads from and to, or null while it is hidden. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
-/// drawn before every box, so under it; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments
-/// of a run; and `planIs`, by which the core answers the Plan with what it is
-/// given answers, and the rest of the page with no run.
+/// arrow as the boxes it leads from and to, or null while it is hidden; `chained`, the line on the longest
+/// chain, or null while it is hidden, and the arrows marked as its own. An arrow leads from the middle of a
+/// box's right side to the middle of another's left one, and is drawn before every box, so under it, and a
+/// plain one before every marked one; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments of a
+/// run; and `planIs`, by which the core answers the Plan with what it is given answers, and the rest of the
+/// page with no run.
 fn over_the_plan(drive: &str) -> String {
     format!(
         r##"
@@ -61,6 +63,8 @@ fn over_the_plan(drive: &str) -> String {
           const arrows = kids.filter(function(kid){{ return kid.tagName === "path"; }});
           const inOrder = arrows.concat(boxes).map(function(kid){{ return kids.indexOf(kid); }});
           same(inOrder, kids.map(function(kid, n){{ return n; }}), "the arrows stand under the boxes");
+          const marks = arrows.map(function(arrow){{ return Number(arrow.getAttribute("class") === "chain"); }});
+          same(marks, marks.slice().sort(), "the marked arrows stand over the plain ones, which may run along them");
           const side = function(x, y, along){{ const found = boxes.filter(function(box){{
               return number(box, "x") + along === x && number(box, "y") + HIGH / 2 === y; }});
             same(found.length, 1, "one box at " + x + "," + y); return idOf(found[0]); }};
@@ -70,10 +74,15 @@ fn over_the_plan(drive: &str) -> String {
               same([number(box, "width"), number(box, "height")], [WIDE, HIGH], "the size of a box");
               return [idOf(box), (number(box, "x") - EDGE) / COLUMN, (number(box, "y") - EDGE) / ROW]; }}),
             arrows: arrows.map(function(arrow){{
-              same(arrow.getAttribute("marker-end"), "url(#planArrow)", "its head");
+              const head = {{ plain: "url(#planArrow)", chain: "url(#planArrowChain)" }};
+              same(arrow.getAttribute("marker-end"), head[arrow.getAttribute("class") || "plain"], "its head");
               const way = arrow.getAttribute("d").match(/-?[\d.]+/g).map(Number);
               return [side(way[0], way[1], WIDE), side(way[6], way[7], 0)]; }}),
           }}; }};
+        const chained = function(){{
+          const arrows = at("planPieces").kids.filter(function(kid){{ return kid.tagName === "path"; }});
+          return [at("planChain").hidden ? null : at("planChain").textContent, drawn().arrows.filter(function(_, n){{
+            return arrows[n].getAttribute("class") === "chain"; }})]; }};
         const size = function(columns, rows){{
           return [2 * EDGE + (columns - 1) * COLUMN + WIDE, 2 * EDGE + (rows - 1) * ROW + HIGH]; }};
         const NOT_STARTED = "The run had not started at the moment the slider shows.";
@@ -112,7 +121,7 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
         const UNREAD = "The project's workflow could not be read, so no closing stage is told apart from the pieces: ";
         const PIECES = {{ size: size(3, 2),
           boxes: [["<b>a</b>", 0, 0], ["b", 0, 1], ["c", 1, 0], ["d", 2, 0]],
-          arrows: [["<b>a</b>", "c"], ["b", "c"], ["<b>a</b>", "d"], ["c", "d"]] }};
+          arrows: [["b", "c"], ["<b>a</b>", "d"], ["<b>a</b>", "c"], ["c", "d"]] }};
         // (what is drawn, the workflow's answer, the stages the core is handed, what it answers, the words, the graph)
         const cases = [
           ["a planned run", GOOD, STAGES, {whole}, [], PIECES],
@@ -182,7 +191,7 @@ fn each_box_says_how_its_piece_stands_in_words_and_by_its_colour() {
         r#"
         const piece = function(id, needs, column, row, stands){{ return Object.assign({{ id: id, needs: needs, column: column,
           row: row, state: "not started", tag: "not started", before_start: null, rejects: 0, commit: null }}, stands); }};
-        planIs(function(){{ return {{ run: "started", is_recorded: true, is_being_made: false, pieces: [
+        planIs(function(){{ return {{ run: "started", workflow: "recorded", is_recorded: true, is_being_made: false, chain: null, pieces: [
           piece("a", [], 0, 0, {{}}),
           piece("b", [], 0, 1, {{ before_start: {{ kind: "ready-to-build", unit: "b" }}, rejects: 1 }}),
           piece("<b>c</b>", ["a", "b"], 1, 0, {{ state: "reject-recurrence #1/2 (<i>reject</i>)", tag: "reject-recurrence",
@@ -237,6 +246,65 @@ fn the_box_the_keyboard_is_at_keeps_it_as_the_plan_is_drawn_anew() {
         stages = json!(three_stages("plan")),
     ));
     let claim = "the box the keyboard is at keeps it";
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
+/// THE LONGEST CHAIN STILL TO LAND is named over the graph, its pieces in order with their number, and the
+/// arrows from each of them to the next are marked, no other; or the line says that the pieces to land need
+/// one another, that every piece landed or that none is left to land, and no arrow is marked. With no piece
+/// there is no line.
+#[test]
+fn the_plan_marks_the_longest_chain_still_to_land_and_says_it_in_words() {
+    let three = (
+        "DagRecorded",
+        r#"{"units":["<b>a</b>","b","c","d"],
+            "needs":{"b":["<b>a</b>"],"c":["<b>a</b>","b"],"d":["<b>a</b>"]}}"#,
+    );
+    let circle = (
+        "DagRecorded",
+        r#"{"units":["x","y","z"],"needs":{"x":["y"],"y":["x"],"z":["x"]}}"#,
+    );
+    let landed = |id: &str| ("UnitIntegrated", json!({ "id": id }).to_string());
+    let after = |ids: &[&str], rest: &[(&str, &str)]| {
+        let landed: Vec<_> = ids.iter().map(|id| landed(id)).collect();
+        let landed = landed.iter().map(|(type_, body)| (*type_, body.as_str()));
+        let records: Vec<_> = [three]
+            .into_iter()
+            .chain(landed)
+            .chain(rest.iter().copied())
+            .collect();
+        started(plan, &records, three_stages("plan"))
+    };
+    let unmerged = ("UnitStatus", r#"{"id":"d","status":"ended-unmerged"}"#);
+    let drive = over_the_plan(&format!(
+        r#"
+        // (what the run is at, what the core answers, the line, the arrows marked)
+        const cases = [
+          ["a chain of three", {whole}, "The longest chain still to land is 3 pieces: <b>a</b>, b, c.", [["<b>a</b>", "b"], ["b", "c"]]],
+          ["one piece left", {one}, "The longest chain still to land is 1 piece: d.", []],
+          ["a circle", {circle}, "There is no longest chain still to land: pieces still to land need one another in a circle, x among them.", []],
+          ["every piece landed", {all}, "Every piece has landed.", []],
+          ["one ended unmerged", {none}, "No piece is still to land: each has landed or ended with its work unmerged.", []],
+        ];
+        let answer = {none_planned};
+        planIs(function(){{ return answer; }});
+        await settle();
+        askedWorkflow.forEach(function(given){{ given(true, {{ stages: [] }}); }}); await settle();
+        for (const [what, answered, line, marked] of cases) {{
+          answer = answered; tab("theater"); tab("plan"); await settle();
+          same(chained(), [line, marked], what);
+        }}
+        answer = {none_planned}; tab("theater"); tab("plan"); await settle();
+        same([at("planChain").hidden, drawn()], [true, null], "no piece");
+        "#,
+        whole = after(&[], &[]),
+        one = after(&["<b>a</b>", "b", "c"], &[]),
+        circle = started(plan, &[circle], three_stages("plan")),
+        all = after(&["<b>a</b>", "b", "c", "d"], &[]),
+        none = after(&["<b>a</b>", "b", "c"], &[unmerged]),
+        none_planned = started(plan, &[], three_stages("plan")),
+    ));
+    let claim = "the Plan marks the longest chain still to land";
     drive_page("#/plan", "UTC", true, &drive, claim);
 }
 
@@ -377,8 +445,8 @@ fn the_built_dash_draws_the_plan_that_stood_at_each_moment_of_a_run() {
     let opening = "const replanned = SNAPSHOT.events.pop(); \
         SNAPSHOT.head = SNAPSHOT.events[SNAPSHOT.events.length - 1].position;";
     let drive = r#"
-        const FIRST = { size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["a", "c"], ["b", "c"]] };
-        const SECOND = { size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "c"], ["b", "d"], ["c", "d"]] };
+        const FIRST = { size: size(2, 2), boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0]], arrows: [["b", "c"], ["a", "c"]] };
+        const SECOND = { size: size(3, 1), boxes: [["b", 0, 0], ["c", 1, 0], ["d", 2, 0]], arrows: [["b", "d"], ["b", "c"], ["c", "d"]] };
         const stands = function(words, graph, when){ same([said(), drawn()], [words, graph], when); };
         stands([], FIRST, "live");
         source.on.event({ data: JSON.stringify(replanned) });
@@ -450,6 +518,41 @@ fn the_built_dash_says_how_each_piece_stands() {
         key("End"); same(stands(), TAKEN_BACK, "live again");
         "#;
     let claim = "the built dash says how each piece stands";
+    over_the_built_dash(records, "", drive, claim);
+}
+
+/// THE LONGEST CHAIN OF A RUN ON THE RECORD (spec 326), given pieces in two lines of need, one whose first
+/// piece landed and whose last was rejected once and then ended with its work unmerged, WHEN its console is
+/// open on the Plan, THEN the built dash's page names and marks, by the core it serves, the other line, since
+/// a piece that never lands is not still to land: the attempt its end was marked at reaches the core; AND
+/// stepped back, the chain that was then the longest; and no line before there is a plan.
+#[test]
+fn the_built_dash_marks_the_chain_that_was_still_to_land_at_each_moment() {
+    let plan = json!({
+        "units": ["a", "b", "c", "d", "e"],
+        "needs": {"b": ["a"], "c": ["b"], "e": ["d"]},
+    });
+    let records = vec![
+        ev_value(TYPE_DAG_RECORDED, plan),
+        of_unit(TYPE_UNIT_INTEGRATED, "a"),
+        failed("c", 0),
+        ended_unmerged("c", 1),
+    ];
+    let drive = r#"
+        const line = function(pieces){ return "The longest chain still to land is " + pieces + "."; };
+        const AT_THE_HEAD = [line("2 pieces: d, e"), [["d", "e"]]];
+        const BEFORE_IT_ENDED = [line("2 pieces: b, c"), [["b", "c"]]];
+        same(chained(), AT_THE_HEAD, "live");
+        const planned = SNAPSHOT.events.findIndex(function(e){ return e.type === "DagRecorded"; });
+        // (the record the slider is at, counted from the plan's, the line and the arrows marked)
+        for (const [from, stands] of [[2, BEFORE_IT_ENDED], [1, BEFORE_IT_ENDED],
+            [0, [line("3 pieces: a, b, c"), [["a", "b"], ["b", "c"]]]]]) {
+          slide(SNAPSHOT.events[planned + from].position); same(chained(), stands, "stepped back to " + from); }
+        slide(SNAPSHOT.events[planned - 1].position);
+        same([at("planChain").hidden, drawn()], [true, null], "before the plan");
+        key("End"); same(chained(), AT_THE_HEAD, "live again");
+        "#;
+    let claim = "the built dash marks the chain that was still to land";
     over_the_built_dash(records, "", drive, claim);
 }
 

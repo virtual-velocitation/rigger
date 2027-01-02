@@ -2146,18 +2146,11 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// The stage a cycle of `needs` runs through, when one does: [`crate::cycle::first_cycle`] over
-/// the stages in name order, each stepping to the stages it needs; a need no stage is named by
-/// ends its step. None when the stage graph is acyclic.
+/// The stage a cycle of `needs` runs through, when one does ([`crate::cycle::stage_of_a_cycle`]). None
+/// when the stage graph is acyclic.
 #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the store-gated half under core-only
 pub fn find_cycle(stages: &BTreeMap<String, Stage>) -> Option<String> {
-    crate::cycle::first_cycle(stages.keys().map(String::as_str), |name| {
-        stages
-            .get(name)
-            .into_iter()
-            .flat_map(|stage| stage.needs.iter().map(String::as_str))
-    })
-    .map(str::to_string)
+    crate::cycle::stage_of_a_cycle(stages, |stage| &stage.needs).cloned()
 }
 
 /// The two review-depth tiers a unit routes to: `TIER_LIGHT` runs the reduced roster,
