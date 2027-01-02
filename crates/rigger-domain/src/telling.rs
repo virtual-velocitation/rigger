@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
-use crate::eventstore::{utc, Event, Position, Revision};
+use crate::eventstore::{utc, Event, Place, Position, Revision, META_GROUP};
 use crate::labels::{any_meets, Label};
 use crate::listening::is_a_listening;
 use crate::messages::{self, message, Message};
@@ -35,7 +35,7 @@ use crate::run::accounts::is_an_account;
 use crate::run::graph_node_id;
 use crate::run::landing::is_a_landing;
 use crate::run::live::said_run;
-use crate::run::stamp::clone_of;
+use crate::run::stamp::{clone_of, group_key, is_made_by_rigger, made_by_rigger, CloneId};
 use crate::spawn::{spawn_role, unit_of, META_SPAWN};
 
 /// The key a [`TYPE_DECISION_MADE`] carries what a session was told under.
@@ -46,13 +46,36 @@ pub const TOLD_SUMMARY: &str = "Told";
 pub const LEFT_OUT_SUMMARY: &str = "Left out for";
 
 /// What an [`entry`] says a session has dealt with: the session, each record it was told, and apart from
-/// those each answer its look left out (spec 242).
+/// those each answer its look left out (spec 242). A [`receipt`] says the same of an orchestrator's reader,
+/// with how far that reader is (spec 245).
 #[derive(Serialize, Deserialize)]
 struct Told {
     session: String,
     records: Vec<ToldRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     left_out: Vec<ToldRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    read: Vec<ReadIn>,
+}
+
+/// HOW FAR A READER IS among the messages for one clone it has looked from (spec 245): messages are handed
+/// over oldest first, so it was given every message for that clone from where it started there up to where
+/// it is, there or in another clone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadIn {
+    pub clone: CloneId,
+    /// The message it started behind there, `None` for the record's start.
+    pub started: Option<Place>,
+    /// The last message it is past there, `None` before the first.
+    pub at: Option<Place>,
+}
+
+/// What a [`receipt`] says: its reader, and how far that is for each clone it has looked from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    /// The session, by the id its host names it by; empty where the reader is the clone itself.
+    pub session: String,
+    pub read: Vec<ReadIn>,
 }
 
 /// One record a session was told, or one its look left out: its id, and the position that tells it from another record under
@@ -149,10 +172,12 @@ impl Due {
     }
 }
 
-/// What `event` says a session was told and its look left out; `None` for any other record. Only a spawn's record is one:
-/// the operator's says nothing of what a session was given.
+/// What `event` says a session was told and its look left out; `None` for any other record. Only a spawn's
+/// record is one, and one rigger marked its own ([`receipt`]): what the operator records, by `rigger emit`
+/// too, says nothing of what a session was given.
 fn told(event: &Event) -> Option<Told> {
-    if event.type_ != TYPE_DECISION_MADE || stamp(event).is_none() {
+    let is_an_entry = stamp(event).is_some() || is_made_by_rigger(event);
+    if event.type_ != TYPE_DECISION_MADE || !is_an_entry {
         return None;
     }
     let mut data: Value = event.decode()?;
@@ -160,9 +185,82 @@ fn told(event: &Event) -> Option<Told> {
 }
 
 /// Whether `event` is the entry that says what a session was told or what its look left out ([`entry`]),
-/// which rules nothing and is no agent's decision.
+/// or what an orchestrator's reader was given ([`receipt`]), which rules nothing and is no agent's decision.
 pub fn is_a_telling(event: &Event) -> bool {
     told(event).is_some()
+}
+
+/// What opens the id of every [`receipt`].
+const RECEIPT_ID_OPENS: &str = "receipt-";
+
+/// The group ([`META_GROUP`]) the receipts of one reader are entered in (spec 245): a session's is its
+/// id's, wherever it looks from, and that of `clone` itself, where `session` is none, its path's and
+/// host's.
+pub fn receipts_group(session: Option<&str>, clone: (&str, &str)) -> String {
+    match session {
+        Some(session) => format!("receipts/session/{session}"),
+        None => format!("receipts/clone/{}", group_key(clone)),
+    }
+}
+
+/// The group whose newest entry names the furthest reader of the messages for `clone` (spec 245).
+pub fn readers_group(clone: (&str, &str)) -> String {
+    format!("readers/{}", group_key(clone))
+}
+
+/// THE RECEIPT OF AN ORCHESTRATOR'S READER (spec 245), for the group `group`: a [`TYPE_DECISION_MADE`] rigger
+/// marks its own, which names the reader, `session` or with none the clone whose stamp it is appended
+/// under, each message of `given` handed over, by id and position, and how far the reader is for each clone
+/// it has looked from. It holds none of the words given. The entry that names a clone's furthest reader
+/// ([`readers_group`]) is one too, of no message.
+pub fn receipt(
+    group: &str,
+    session: &str,
+    given: &[(String, Position)],
+    read: Vec<ReadIn>,
+) -> Event {
+    let event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, group);
+    let records: Vec<ToldRecord> = (given.iter())
+        .map(|(id, position)| ToldRecord {
+            id: id.clone(),
+            position: *position,
+        })
+        .collect();
+    let reader = match session {
+        "" => "a terminal".to_string(),
+        session => format!("session {session}"),
+    };
+    let summary = match named(&records) {
+        named if named.is_empty() => format!("Where {reader} of an orchestrator reads from"),
+        named => format!("{TOLD_SUMMARY} {reader} of an orchestrator: {named}"),
+    };
+    let told = Told {
+        session: session.to_string(),
+        records,
+        left_out: Vec::new(),
+        read,
+    };
+    let id = format!("{RECEIPT_ID_OPENS}{}", event.id);
+    let data = json!({"id": id, "summary": summary, TOLD_KEY: told});
+    made_by_rigger(Event {
+        data: data.to_string().into_bytes(),
+        ..event
+    })
+}
+
+/// What the receipt `event` says ([`receipt`]); `None` for any record rigger did not mark its own, an
+/// agent's entry and one sent by `rigger emit` among them.
+pub fn receipt_of(event: &Event) -> Option<Receipt> {
+    let Told { session, read, .. } = told(event).filter(|_| is_made_by_rigger(event))?;
+    Some(Receipt { session, read })
+}
+
+/// `records`, each by its id and its position, as an entry's summary names them.
+fn named(records: &[ToldRecord]) -> String {
+    let named: Vec<String> = (records.iter())
+        .map(|record| format!("{} (position {})", record.id, record.position))
+        .collect();
+    named.join(", ")
 }
 
 /// Whether `event` is listed among what peers decided and found: every record but an obligation
@@ -186,9 +284,10 @@ pub fn is_listed(event: &Event) -> bool {
 }
 
 /// The positions of the records `events` say a session of `at` has dealt with, told it or left out: the
-/// one at work or one it continues.
+/// one at work or one it continues. Only a spawn's entry says so, never an orchestrator's [`receipt`].
 fn told_to(events: &[Event], at: &AtWork) -> HashSet<Position> {
-    (events.iter().filter_map(told))
+    let of_a_spawn = events.iter().filter(|event| stamp(event).is_some());
+    (of_a_spawn.filter_map(told))
         .filter(|told| at.sessions.contains(&told.session))
         .flat_map(|told| told.records.into_iter().chain(told.left_out))
         .map(|record| record.position)
@@ -400,17 +499,14 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
     };
     let session = &at.session;
     let id = format!("{kind}-{session}-{}", last.position);
-    let named = |lead: &str, records: &[ToldRecord]| {
-        let named: Vec<String> = (records.iter())
-            .map(|record| format!("{} (position {})", record.id, record.position))
-            .collect();
-        let named = named.join(", ");
+    let said = |lead: &str, records: &[ToldRecord]| {
+        let named = named(records);
         (!records.is_empty())
             .then(|| format!("{lead} session {session} of {spawn}, at work: {named}"))
     };
     let summary: Vec<String> = [
-        named(TOLD_SUMMARY, &records),
-        named(LEFT_OUT_SUMMARY, &left_out),
+        said(TOLD_SUMMARY, &records),
+        said(LEFT_OUT_SUMMARY, &left_out),
     ]
     .into_iter()
     .flatten()
@@ -419,6 +515,7 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
         session: session.clone(),
         records,
         left_out,
+        read: Vec::new(),
     };
     let data = json!({"id": id, "summary": summary.join(". "), TOLD_KEY: told});
     let entry = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());
@@ -429,8 +526,7 @@ pub fn entry(events: &[Event], due: &[Due], hearer: &Hearer) -> Option<Event> {
 mod tests {
     use super::*;
     use crate::messages::{sent, Agent, Named, Saying};
-    use crate::eventstore::META_GROUP;
-    use crate::run::stamp::{made_by_rigger, Stamp, META_RIGGERS_OWN};
+    use crate::run::stamp::{Stamp, META_RIGGERS_OWN};
     use crate::test_support::{answering, asking_about, ev_at};
 
     /// The session `s` of `u/implementer#1`, which continues `prior` of `u/implementer#0`, told the questions
@@ -819,7 +915,11 @@ mod tests {
             assert!(!is_a_telling(&emitted), "{session:?}, unmarked");
         }
         let [one, other] = [(); 2].map(|()| receipt("g", "s", &[], Vec::new()));
-        assert_ne!(graph_node_id(&one), graph_node_id(&other), "each is a record");
+        assert_ne!(
+            graph_node_id(&one),
+            graph_node_id(&other),
+            "each is a record"
+        );
         let told = Due {
             id: "d".to_string(),
             position: 6,

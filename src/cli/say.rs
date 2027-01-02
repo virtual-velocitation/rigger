@@ -3,25 +3,26 @@
 //! answers what one asked (spec 222), passes on a line the owner typed in its session as his word (spec
 //! 227, [`pass_on`]) and as his answer to a question (spec 241), and reads what they told it. Inside a run it
 //! posts what the agent at work there has to say, and reads what that agent is to be told (spec 225, [`whose_session`]). What is here is a clone's side
-//! of it: which record it reads and which progress store keeps what it was given. A session of a host that runs
+//! of it: which record it reads, and who reads, the session its host names or the clone itself where the host
+//! names none (spec 245, [`reader_at`]). A session of a host that runs
 //! `rigger hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
-//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints the clone's,
-//! or a notice of each, and `rigger mcp` pushes a notice of each to a session whose host takes one, both
-//! through a [`Bell`].
+//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints its
+//! reader's, or a notice of each, and `rigger mcp` pushes a notice of each to a session whose host takes one,
+//! both through a [`Bell`].
 
 use super::talk::{Did, Done};
 use super::*;
 use rigger::claude_typed::TypedInSession;
 use rigger::eventstore::utc;
-use rigger::message_store::{self, Heard, Said};
+use rigger::message_store::{self, Heard, Reader, Said};
 use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLines};
 use rigger::operator_lines::{self, ANSWERS_ONE_QUESTION, SAY_USAGE};
 use rigger::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::telling;
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::time::Duration;
 
@@ -152,7 +153,8 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 /// `--answers <id>` or this one withdraws it so; `rigger say --owner` passes on the newest line a person
 /// typed in the session it is run in, or the one typed at the time given, as the owner's word, and with
 /// `--answers <question>` as his answer to that question ([`pass_on`]);
-/// `rigger say --read` prints what they said to this clone that no session of it was given, as
+/// `rigger say --read` prints what they said to this clone that the session it is run in was not given, or,
+/// where its host names no session, that no reader of the clone was, as
 /// a session is told it or, with `--json`, as a list of whole messages, and it is given from then on
 /// ([`read`]). In an agent's session the message is the agent's, which neither asks nor answers, `--owner` is
 /// refused, and `--read` prints what that agent is to be told and was not.
@@ -163,7 +165,7 @@ pub(crate) fn cmd_say(args: &[String]) -> Res {
             let typed_here = TypedInSession::of_a_command;
             (pass_on(at.as_ref(), answers.as_deref(), typed_here)?, json)
         }
-        Asked::Read { json } => (read(IfMoved::Say, None)?, json),
+        Asked::Read { json } => (read(None, TypedInSession::of_a_command)?, json),
     };
     did.print(json);
     Ok(())
@@ -264,10 +266,10 @@ fn no_ask(id: &str) -> String {
 }
 
 /// What the agent of a run whose session this is, or that of the spawn `bound` names, is to be told and was
-/// not ([`guard::due_at_work`]), or else the messages this clone was not given yet ([`untold_messages`],
-/// `if_moved` its caller's): given from now on. Refused where neither is there ([`whose_session`]), and for an
-/// agent with no session at work.
-pub(super) fn read(if_moved: IfMoved, bound: Option<&str>) -> Did {
+/// not ([`guard::due_at_work`]), or else the messages the orchestrator's session `session_here` finds was not
+/// given yet ([`untold_messages`]): given from now on. Refused where neither is there ([`whose_session`]), and
+/// for an agent with no session at work.
+pub(super) fn read(bound: Option<&str>, session_here: fn() -> TypedInSession) -> Did {
     if let Some(agent) = whose_session(bound).map_err(|_| NONE_GIVEN)? {
         let due = guard::due_at_work(&agent)?.ok_or(NOT_AT_WORK)?;
         return Ok(Done {
@@ -275,7 +277,7 @@ pub(super) fn read(if_moved: IfMoved, bound: Option<&str>) -> Did {
             view: due.iter().map(telling::view).collect(),
         });
     }
-    let untold = untold_messages(if_moved, || Ok(()))?;
+    let untold = untold_messages(&session_here(), || Ok(()))?;
     Ok(Done {
         words: match untold.is_empty() {
             true => String::new(),
@@ -330,38 +332,57 @@ fn whose_session(bound: Option<&str>) -> Result<Option<String>, &'static str> {
     }
 }
 
-/// The messages this clone was not given yet, given from now on ([`message_store::take`]); none where no
-/// record stands yet. `if_moved` is what the caller does where the record moved, and `opened` is asked once
-/// the record is open, before anything is given: its error ends the look.
+/// WHO READS THE MESSAGES for the clone at `loc` (spec 245): the session `session` names, by the id its host
+/// gives it, or the clone itself where it names none, as at a bare terminal.
+fn reader_at(loc: &StoreLocation, session: &TypedInSession) -> Reader {
+    Reader::of(session.session().map(String::from), this_clone(loc))
+}
+
+/// The messages the clone at `loc` is marked as given in its own progress store, as a rigger from before
+/// the receipts left them ([`message_store::marked_given`]): none where that store does not stand, which
+/// is not made here.
+fn marked_here(loc: &StoreLocation) -> Result<Vec<String>, rigger::eventstore::Error> {
+    if !Path::new(&loc.file("progress.db")).exists() {
+        return Ok(Vec::new());
+    }
+    let unread = |e: String| rigger::eventstore::Error::Backend(e);
+    let progress = open_progress_backend(loc).map_err(|e| unread(e.to_string()))?;
+    let identity = loc.identity().map_err(unread)?;
+    message_store::marked_given(&Namespaced::new(&progress, &identity))
+}
+
+/// The messages the session `session` names, or this clone where it names none, was not given yet, given
+/// from now on ([`message_store::take`]); none where no record stands yet. What it was given is entered on
+/// the record, so a file whose record moved is refused ([`IfMoved::Refuse`]). `opened` is asked once the
+/// record is open, before anything is given: its error ends the look.
 fn untold_messages(
-    if_moved: IfMoved,
+    session: &TypedInSession,
     opened: impl FnOnce() -> Res,
 ) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
-    let Some((loc, selection)) = if_any(require_store_dir(if_moved))? else {
+    let Some((loc, selection)) = if_any(require_store_dir(IfMoved::Refuse))? else {
         return Ok(Vec::new());
     };
     over_the_run_store_at(&loc, &selection, |store| {
         opened()?;
-        let stamp = clone_stamp(&loc);
-        let clone = owned(stamp.clone_id());
-        let progress = open_progress_backend(&loc)?;
-        let progress = Namespaced::new(&progress, &loc.identity()?).stamped(Some(stamp));
-        let record = record_name(&loc, &selection);
-        Ok(message_store::take(store, &progress, &record, &clone)?)
+        let reader = reader_at(&loc, session);
+        Ok(message_store::take(store, &reader, &|| marked_here(&loc))?)
     })
 }
 
 /// How long a session's tool call is held for the project's record to open.
 const OPENS_WITHIN: Duration = Duration::from_secs(2);
 
-/// [`untold_messages`] for the hook every tool call waits on, refused where the record is not open
+/// [`untold_messages`] for the hook every tool call waits on, of the session `session` its payload names,
+/// refused where the record is not open
 /// within [`OPENS_WITHIN`]. The look goes on only if this one still waits as the record opens, so one
 /// given up on gives nothing and its messages stay due.
-pub(super) fn untold_messages_in_time() -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+pub(super) fn untold_messages_in_time(
+    session: TypedInSession,
+) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
     // Of no capacity: what is sent on it is taken by this one, or refused once this one is gone.
     let (open, opened) = sync_channel(0);
     let look = std::thread::spawn(move || {
-        untold_messages(IfMoved::Leave, || Ok(open.send(())?)).map_err(|e| e.to_string())
+        untold_messages(&session, || Ok(open.send(())?)).map_err(|e| e.to_string())
     });
     if opened.recv_timeout(OPENS_WITHIN) == Err(RecvTimeoutError::Timeout) {
         return Err(format!(
@@ -384,12 +405,14 @@ fn record_name(loc: &StoreLocation, selection: &StoreSelection) -> String {
 /// five seconds of its being recorded that spec 216 allows.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
-/// THE BELL of one `rigger watch`, or of one `rigger mcp` that pushes: which messages it told of. It begins at
-/// what no session of the clone was given and marks nothing, so a session is given each all the same.
-#[derive(Default)]
+/// THE BELL of one `rigger watch`, or of one `rigger mcp` that pushes: which messages it told of. It begins
+/// where its reader stands ([`Heard::of`]), its session's receipts or the clone's furthest reader's where its
+/// host names no session, and marks nothing, so a session is given each all the same.
 pub(super) struct Bell {
-    /// The record it reads, by [`record_name`]; `None` before the first look.
-    record: Option<String>,
+    /// The session it rings for, asked at each look, since a server outlives the session it was started in.
+    session: fn() -> TypedInSession,
+    /// The record it reads, by [`record_name`], and whom it reads for; `None` before the first look.
+    reads: Option<(String, Reader)>,
     /// How far it is through that record.
     heard: Heard,
     /// What it reads that record through.
@@ -400,8 +423,19 @@ pub(super) struct Bell {
 type Looked = Result<Vec<Message>, Box<dyn std::error::Error>>;
 
 impl Bell {
+    /// The bell of the session `session` finds this process is of.
+    pub(super) fn of(session: fn() -> TypedInSession) -> Self {
+        Bell {
+            session,
+            reads: None,
+            heard: Heard::default(),
+            store: KeptStore::default(),
+        }
+    }
+
     /// The messages for this clone it has not told of. The clone's record is found anew each time, and
-    /// on another record it goes on from what the clone was given and what it told of itself.
+    /// on another record, or for another session, it goes on from where that reader stands there and what
+    /// it told of itself.
     pub(super) fn look(&mut self) -> Looked {
         let Some((loc, selection)) = store_to_report(IfMoved::Leave)? else {
             return Ok(Vec::new());
@@ -410,42 +444,49 @@ impl Bell {
     }
 
     /// [`Self::look`], at the clone's record `loc` and `selection` say.
-    pub(super) fn look_at(
+    pub(super) fn look_at(&mut self, loc: &StoreLocation, selection: &StoreSelection) -> Looked {
+        self.hear_at(loc, selection, false)
+    }
+
+    /// [`look`](Self::look), without what its reader was handed since it landed
+    /// ([`Heard::hear_ungiven`]).
+    pub(super) fn look_ungiven(&mut self) -> Looked {
+        let Some((loc, selection)) = store_to_report(IfMoved::Leave)? else {
+            return Ok(Vec::new());
+        };
+        self.hear_at(&loc, &selection, true)
+    }
+
+    /// What it hears at the clone's record `loc` and `selection` say, less what its reader was handed by
+    /// now where `ungiven`. Its place on a record it did not read before replaces the one it had only
+    /// once it is read.
+    fn hear_at(
         &mut self,
         loc: &StoreLocation,
         selection: &StoreSelection,
-    ) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
-        let record = record_name(loc, selection);
-        if self.record.as_ref() != Some(&record) {
-            let mut heard = given_here(loc, &record)?;
-            heard.given.extend(self.heard.given.drain());
-            (self.record, self.heard) = (Some(record), heard);
-        }
-        let clone = this_clone(loc);
-        self.store.over(loc, selection, |store| {
-            Ok(self.heard.hear(store, &clone)?)
-        })
-    }
-
-    /// [`look`](Self::look), without what a session of the clone was given since it landed. What was given is
-    /// read only where a message arrived.
-    pub(super) fn look_ungiven(&mut self) -> Looked {
-        let mut arrived = self.look()?;
-        if !arrived.is_empty() {
-            // Where it cannot be read each counts as not given: this look is not made again, and a notice too
-            // many loses nothing.
-            let given = self.given().unwrap_or_default();
-            arrived.retain(|message| !given.contains(&message.id));
-        }
-        Ok(arrived)
-    }
-
-    /// The ids of the messages the clone was given by now.
-    fn given(&self) -> Result<HashSet<String>, Box<dyn std::error::Error>> {
-        let record = self.record.as_deref().unwrap_or_default();
-        Ok(match store_to_report(IfMoved::Leave)? {
-            Some((loc, _)) => given_here(&loc, record)?.given,
-            None => HashSet::new(),
+        ungiven: bool,
+    ) -> Looked {
+        let reads = (
+            record_name(loc, selection),
+            reader_at(loc, &(self.session)()),
+        );
+        let marked = || marked_here(loc);
+        let Bell {
+            reads: read_before,
+            heard,
+            store,
+            ..
+        } = self;
+        store.over(loc, selection, |store| {
+            if read_before.as_ref() != Some(&reads) {
+                let mut from = Heard::of(store, &reads.1, &marked)?;
+                from.told.extend(heard.told.drain());
+                (*read_before, *heard) = (Some(reads.clone()), from);
+            }
+            Ok(match ungiven {
+                true => heard.hear_ungiven(store, &reads.1, &marked)?,
+                false => heard.hear(store, &reads.1)?,
+            })
         })
     }
 
@@ -477,17 +518,4 @@ impl Bell {
             std::thread::sleep(LOOK_EVERY);
         }
     }
-}
-
-/// How far this clone was given the messages of `record` ([`Heard::of`]), from its progress store, which
-/// is not made where it does not stand.
-fn given_here(loc: &StoreLocation, record: &str) -> Result<Heard, Box<dyn std::error::Error>> {
-    if !Path::new(&loc.file("progress.db")).exists() {
-        return Ok(Heard::default());
-    }
-    let progress = open_progress_backend(loc)?;
-    Ok(Heard::of(
-        &Namespaced::new(&progress, &loc.identity()?),
-        record,
-    )?)
 }

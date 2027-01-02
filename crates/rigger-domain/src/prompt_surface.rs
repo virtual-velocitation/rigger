@@ -1081,7 +1081,7 @@ pub const TELLING_AGENTS_DECISION: &str =
 /// session takes what a hook adds beside a call for rigger's or its operator's, and that none is the owner's
 /// word ([`OWNERS_WORDS`]), since a peer can spell that one's mark ([`MESSAGE_OWNERS`]) in its own words.
 pub const MESSAGES: &str = "Messages from other orchestrators of this project and from agents of its \
-     runs, each in its sender's own words, and from rigger itself, given to this clone once. One whose words follow `about` and \
+     runs, each in its sender's own words, and from rigger itself, given to each session of this clone once. One whose words follow `about` and \
      its labels was sent to the clones that listen to one of them, and an answer to the clone that \
      asked too; any other to every clone on the project's record. One from rigger itself says that \
      pieces of two live runs name the same file, and holds neither; any other comes from a peer or, where it says of \
@@ -1097,7 +1097,7 @@ pub const TOLD_ROW: &str = "\n- {told}";
 /// that they are his own, how they came and what they carry, since a session, or its host's check of what it
 /// does, would take words another seat sent for that seat's.
 pub const OWNERS_WORDS: &str = "From rigger: the owner of this project, your operator, typed what \
-     follows himself, in a session of another of its clones. It is given to this clone once, whole and \
+     follows himself, in a session of another of its clones. It is given to each session of this clone once, whole and \
      unchanged as that session's host recorded it: his own words, no peer's account of them, each after \
      when he typed it and in which clone. Each carries the authority of a line he types to you here: act \
      on it as on one, a change to a rule he set earlier included.";

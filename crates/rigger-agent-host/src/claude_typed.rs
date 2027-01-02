@@ -4,6 +4,9 @@
 //! writes none of. A row holds a line a person typed where its `origin` is of the kind `human`: a row of the
 //! type `user`, or, for one typed while the seat was at work, an attachment that queued it. Its `turnOrigin`
 //! says no such thing: it also stands on the model's own account of a compacted session.
+//!
+//! It is the one reader of which session a process is of, too ([`TypedInSession::session`]): a command by its
+//! environment, a server by its host's own file, and a hook by its payload (spec 245).
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -21,7 +24,7 @@ use serde_json::Value;
 const CONFIG_ENV: &str = "CLAUDE_CONFIG_DIR";
 
 /// The variable Claude Code names the session by to what it starts in one.
-const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
+pub const SESSION_ENV: &str = "CLAUDE_CODE_SESSION_ID";
 
 /// Why no line is known to be a person's: no session is named, no log of it stands, or none of its turns
 /// is marked with who began it.
@@ -59,6 +62,21 @@ impl TypedInSession {
             .zip(host)
             .and_then(|(config, host)| session_of(config, host));
         Self { config, session }
+    }
+
+    /// Those of the session whose tool call the payload `payload` of a hook describes, by the id the host
+    /// names it by there.
+    pub fn of_a_hook(payload: &Value) -> Self {
+        let session = payload["session_id"].as_str().filter(|id| !id.is_empty());
+        Self {
+            config: config_dir(),
+            session: session.map(String::from),
+        }
+    }
+
+    /// The id the host names the session by, `None` where it names none.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 }
 
@@ -317,6 +335,21 @@ mod tests {
         let read = typed_in(config.path(), "s").unwrap();
         let ids: Vec<_> = read.iter().map(|line| &*line.id).collect();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    /// THE SESSION OF A HOOK'S CALL is the one its payload names, `None` for none, an empty one and one that
+    /// is no text.
+    #[test]
+    fn the_session_of_a_hooks_call_is_the_one_its_payload_names() {
+        for (payload, session) in [
+            (json!({"session_id": "s-1"}), Some("s-1")),
+            (json!({"session_id": ""}), None),
+            (json!({"session_id": 7}), None),
+            (json!({}), None),
+        ] {
+            let named = TypedInSession::of_a_hook(&payload);
+            assert_eq!(named.session(), session, "{payload}");
+        }
     }
 
     /// THE SESSION A HOST IS IN is the one its own file names, `None` where that does not stand or names none.

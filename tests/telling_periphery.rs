@@ -792,7 +792,8 @@ fn words_too_long_to_come_beside_a_call_come_as_its_refusal() {
 /// A CALL WITH NO ONE TO TELL TELLS NOTHING AND WRITES NOTHING: a helper's, whose words would reach
 /// the helper alone, one outside a spawn, one of a session whose launch does not say where it began,
 /// as an older binary recorded it, and one of a run with no spec. The agent's own next call is told
-/// all the same.
+/// all the same. The one outside a spawn is an orchestrator's session, whose first look enters the receipt
+/// that says where it starts among the messages, once (spec 245).
 #[test]
 fn a_helpers_call_and_one_outside_a_run_of_a_spec_are_told_nothing() {
     let project = a_run();
@@ -821,7 +822,12 @@ fn a_helpers_call_and_one_outside_a_run_of_a_spec_are_told_nothing() {
         json!({}),
         "a launch that names no mark"
     );
-    assert_eq!(read_run_events(root).len(), before);
+    let entered = &read_run_events(root)[before..];
+    let receipts: Vec<bool> = entered
+        .iter()
+        .map(|entry| rigger_domain::telling::receipt_of(entry).is_some())
+        .collect();
+    assert_eq!(receipts, [true], "the orchestrator's session's, alone");
     assert_eq!(
         told(Some(BUILDER), json!({"agent_id": null})),
         adding(&words(root, &["d-1"]))

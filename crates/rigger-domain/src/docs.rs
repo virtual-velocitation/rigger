@@ -423,9 +423,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
          `rigger listen --stop <label>` ends that; `rigger listen` prints what your clone listens to \
          and every label in use with the orchestrators that chose it, so look there for a topic or a \
          tag before you name a new one. Nobody is told who heard it, and `rigger peers` lists it in \
-         every clone, or with labels what is about one of them. In each clone it goes to, a \
-         session set up by `rigger setup` is given it at its next tool call, once, or with \
-         none open, the next session is; it comes as one line with an id and its labels, and `rigger graph \
+         every clone, or with labels what is about one of them. In each clone it goes to, each \
+         session set up by `rigger setup` is given it at its next tool call, once, and a session that \
+         starts there later is given what the sessions before it left unread; it comes as one line with an id and its labels, and `rigger graph \
          --show <id>` reads a longer one whole; the owner's word alone comes whole. \
          Where your own work waits on what another says, ask with `rigger say --ask \"<text>\"`: \
          `rigger owed` lists the ask in every clone, with who asked, until `rigger say --answers <id> \
@@ -439,8 +439,10 @@ fn discipline_body(ctx: &DocsContext) -> String {
          your machine's clock. Where his line answers a question about a spec, add `--answers` and the \
          question's id (below). It takes no words of yours and refuses a line passed on already, and on \
          a host that does not record who typed a line it is refused. A session whose host does not run that hook asks \
-         with `rigger say --read`, or `rigger say --read --json`, which prints what the clone was \
-         not given yet and marks it given. `rigger say` and `rigger listen` take `--json` too, and \
+         with `rigger say --read`, or `rigger say --read --json`, which prints what that session was \
+         not given yet and marks it given; at a terminal whose host names no session it prints what \
+         no reader of the clone was given. What each reader was given is a receipt on the project's \
+         record, under that session's id. `rigger say` and `rigger listen` take `--json` too, and \
          the `rigger mcp` server has a tool for each act, `rigger_say`, `rigger_listen` and \
          `rigger_messages`, which reads what was not given yet; `rigger_say` with `owner` passes on the \
          owner's word. An idle session makes no tool call, so have it woken. Under Claude Code, \
@@ -1364,7 +1366,7 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              the tree: rigger-build-graph regenerates it from `events.db` and the project's \
              files, so losing it loses time, never truth.",
             "- `progress.db` - live progress telemetry: each agent's reports and the \
-             supervisor's beats, and which messages of other orchestrators this clone was given. Never replayed into a run's state; it is a side channel `rigger \
+             supervisor's beats. Never replayed into a run's state; it is a side channel `rigger \
              status` and the dashboard read to show what an agent is doing right now, `rigger \
              status` reads to say whether a held run resumes by itself, and a live session's \
              host reads to class a failed session and time its silence.\n",
@@ -1428,8 +1430,9 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              KurrentDB server. Run in a clone that records on its local file, it copies every \
              record of the event log and of the episode archive there, each with the times it had, \
              starts \
-             `progress.db` afresh, keeping only which messages of other orchestrators this clone \
-             was given, and names the server in `.rigger/store.conn`, so this clone \
+             `progress.db` afresh, first entering on the server where that file's marks, left by \
+             a rigger from before receipts were on the record, say this clone stands among the \
+             messages, and names the server in `.rigger/store.conn`, so this clone \
              records there from then on; the two local files stand as they were. The log's file \
              takes no more records once it has moved, nor any the server does not get while it \
              moves: a command that would record on it, from any clone, is refused, saying the \

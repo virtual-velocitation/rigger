@@ -3,10 +3,11 @@
 //! answer to the clone that asked as well (spec 222), [`tell_of_meetings`] sends rigger's own where two
 //! live runs meet in a file, once for each pair of pieces, a line of the owner's is passed on once
 //! (spec 227), and once for each question on the record it answers (spec 241), an agent's says the run it
-//! is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet
-//! and marks them given. What a clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
-//! of its own ([`GIVEN`]), and never on the project's record. Every look for a clone's messages costs
-//! the last one read and those sent since ([`EventStore::read_group`]), never the record; and a page of
+//! is at work in and its piece there (spec 225), and [`take`] answers the messages a reader was not given yet
+//! and enters a receipt of them. What a reader was given is on the project's record, in a group of that
+//! reader's own (spec 245): a session's by the id its host names it by, and the clone's own where the host
+//! names none ([`Reader`]). Every look for a reader's messages costs its newest receipt, the last message
+//! that names and those sent since ([`EventStore::read_group`]), never the record; and a page of
 //! them all asked for again and again costs what was recorded since the last asking ([`HeldMessages`],
 //! spec 321).
 
@@ -19,20 +20,19 @@ use rigger_domain::messages::{
     GROUP,
 };
 use rigger_domain::questions::is_question;
+use rigger_domain::run::graph_node_id;
 use rigger_domain::run::live::{meetings, piece_of, Piece};
 use rigger_domain::run::read::{
     listening_by, read_chosen, read_current_run, read_on, read_records, read_standing_runs,
 };
 use rigger_domain::run::stamp::CloneId;
+use rigger_domain::telling::{readers_group, receipt, receipt_of, receipts_group, ReadIn, Receipt};
 use rigger_os::host::clone_is_gone;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::eventstore::{
     newest_of_group, Direction, Error, Event, EventStore, ExpectedRevision, Kept, Place, Position,
     Revision, NO_STREAM,
 };
-use crate::progress::TYPE_AGENT_PROGRESS;
 use crate::run::STREAM;
 
 /// How many records [`note_from`] holds at once while it reads who has recorded.
@@ -284,141 +284,423 @@ fn newest(store: &dyn EventStore) -> Result<Option<Message>, Error> {
     Ok(newest.as_ref().and_then(message))
 }
 
-/// The stream of a clone's progress store that says which messages the clone was given.
+/// The stream of a clone's own progress store on which a rigger from before the receipts (spec 245) marked
+/// which messages the clone was given. Nothing writes it any more.
 const GIVEN: &str = "messages-given";
 
-/// One entry of [`GIVEN`]: which record the clone read, the last message it read there, and the messages
-/// it was given then.
-#[derive(Serialize, Deserialize)]
-struct Given {
-    record: String,
-    last: Option<Place>,
-    ids: Vec<String>,
+/// THE ONE READ OF AN OLD FILE'S MARKS: every message the clone whose progress store is `progress` was
+/// marked as given there, by id, on whichever record.
+pub fn marked_given(progress: &dyn EventStore) -> Result<Vec<String>, Error> {
+    let entries = progress.read_stream(GIVEN, 0, Direction::Forward)?;
+    let ids = |entry: &Event| -> Option<Vec<String>> {
+        let mut data: serde_json::Value = entry.decode()?;
+        serde_json::from_value(data["given"]["ids"].take()).ok()
+    };
+    Ok(entries.iter().filter_map(ids).flatten().collect())
 }
 
-/// How far a reader is through the messages of one record.
+/// What a look asks for the ids an old file marks as given ([`marked_given`]), where the record names no
+/// furthest reader of the clone.
+pub type Marked<'a> = &'a dyn Fn() -> Result<Vec<String>, Error>;
+
+/// WHO READS THE MESSAGES FOR A CLONE (spec 245): a session, by the id its host names it by, or, where the
+/// host names none, as at a bare terminal, the clone itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reader {
+    /// `None` where the reader is the clone.
+    pub session: Option<String>,
+    pub clone: CloneId,
+}
+
+impl Reader {
+    /// The reader that is `session` looking from `clone`, and `clone` itself for none or an empty id.
+    pub fn of(session: Option<String>, clone: CloneId) -> Self {
+        let session = session.filter(|id| !id.is_empty());
+        Reader { session, clone }
+    }
+
+    /// Its clone, by its path and its host.
+    fn clone_id(&self) -> (&str, &str) {
+        (&self.clone.0, &self.clone.1)
+    }
+
+    /// The group its receipts are entered in ([`receipts_group`]).
+    fn group(&self) -> String {
+        receipts_group(self.session.as_deref(), self.clone_id())
+    }
+
+    /// How a receipt names it ([`Receipt::session`]).
+    fn named(&self) -> &str {
+        self.session.as_deref().unwrap_or_default()
+    }
+
+    /// The group of the receipts of the reader a receipt of its clone names as `session`.
+    fn group_of(&self, session: &str) -> String {
+        let session = Some(session).filter(|id| !id.is_empty());
+        receipts_group(session, self.clone_id())
+    }
+}
+
+/// Where the message `event` stands: what a receipt names it by.
+fn place(event: &Event) -> Place {
+    (event.position, event.id.clone())
+}
+
+/// The newest receipt of the group `group` ([`receipt_of`]), with its revision. A record in the group that
+/// rigger did not mark its own, as `rigger emit` can put one there, counts for nothing: the group is then
+/// read whole for the newest that is a receipt.
+fn newest_receipt(
+    store: &dyn EventStore,
+    group: &str,
+) -> Result<Option<(Revision, Receipt)>, Error> {
+    let Some(newest) = newest_of_group(store, STREAM, group)? else {
+        return Ok(None);
+    };
+    let read = |entry: &Event| Some((entry.revision, receipt_of(entry)?));
+    if let Some(receipt) = read(&newest) {
+        return Ok(Some(receipt));
+    }
+    let entries = store.read_group(STREAM, group, 0)?;
+    Ok(entries.iter().rev().find_map(read))
+}
+
+/// How far `receipt` says its reader is for `clone`.
+fn read_in<'a>(receipt: Option<&'a Receipt>, clone: &CloneId) -> Option<&'a ReadIn> {
+    receipt?.read.iter().find(|read| read.clone == *clone)
+}
+
+/// The messages of the record past `from`, in the order sent: all of them for none. Where that message no
+/// longer stands at its position, as on a record moved onto a server, it is found by its id, and where the
+/// record does not hold it the messages are read from their start.
+fn past(store: &dyn EventStore, from: Option<&Place>) -> Result<Vec<Event>, Error> {
+    let Some((at, id)) = from else {
+        return store.read_group(STREAM, GROUP, 0);
+    };
+    let mut read = store.read_group(STREAM, GROUP, at.saturating_sub(1))?;
+    if read.first().map(place).as_ref() == from {
+        read.remove(0);
+        return Ok(read);
+    }
+    if *at > 1 {
+        read = store.read_group(STREAM, GROUP, 0)?;
+    }
+    let found = read.iter().position(|sent| sent.id == *id);
+    Ok(read.split_off(found.map_or(0, |found| found + 1)))
+}
+
+/// The index in `read`, messages in the order sent, of the one `place` names, by its id: `None` where it
+/// is none of them.
+fn index_in(read: &[Event], place: Option<&Place>) -> Option<usize> {
+    let (_, id) = place?;
+    read.iter().position(|sent| sent.id == *id)
+}
+
+/// WHERE A READER STANDS, as one look reads it from the record.
+struct Standing {
+    /// The reader's newest receipt, with its revision.
+    own: Option<(Revision, Receipt)>,
+    /// The message it reads on from, `None` for the record's start.
+    from: Option<Place>,
+    /// Whether it is a session that has not looked from this clone before, whose first look says so.
+    is_new_here: bool,
+    /// The clone's furthest reader, where this look read it: by the name a receipt gives it, with how far
+    /// it is, and `None` within where the record names none.
+    furthest: Option<Option<(String, Option<Place>)>>,
+}
+
+impl Standing {
+    /// Where `reader` stands on `store`. A session that has looked from its clone reads on from where its
+    /// own newest receipt says. One new to the clone, and the clone itself at each look, start where the
+    /// clone's furthest reader stands, and, where the record names none, after the newest message
+    /// `marked` names as given, which is asked only then.
+    fn of(store: &dyn EventStore, reader: &Reader, marked: Marked) -> Result<Self, Error> {
+        let own = newest_receipt(store, &reader.group())?;
+        let receipt = own.as_ref().map(|(_, receipt)| receipt);
+        let here = read_in(receipt, &reader.clone);
+        if let (Some(_), Some(here)) = (&reader.session, here) {
+            return Ok(Standing {
+                from: here.at.clone(),
+                is_new_here: false,
+                furthest: None,
+                own,
+            });
+        }
+        let is_new_here = reader.session.is_some();
+        let furthest = furthest(store, reader, receipt)?;
+        let from = match &furthest {
+            Some((_, at)) => at.clone(),
+            None => newest_marked(store, marked()?)?,
+        };
+        Ok(Standing {
+            own,
+            from,
+            is_new_here,
+            furthest: Some(furthest),
+        })
+    }
+
+    /// The revision the first append of this look is pinned behind: that of the reader's newest receipt.
+    fn pinned(&self) -> Revision {
+        self.own.as_ref().map_or(NO_STREAM, |(at, _)| *at)
+    }
+
+    /// How far the reader's newest receipt says it is, for each clone it has looked from.
+    fn read(&self) -> &[ReadIn] {
+        self.own.as_ref().map_or(&[], |(_, receipt)| &receipt.read)
+    }
+}
+
+/// The furthest reader of the messages for `reader`'s clone, by the name a receipt gives it, with how far
+/// it is: the one the newest entry of the clone's group names ([`readers_group`]), read from that reader's
+/// own newest receipt, which is `own` where it names `reader` itself. `None` where the record names none.
+fn furthest(
+    store: &dyn EventStore,
+    reader: &Reader,
+    own: Option<&Receipt>,
+) -> Result<Option<(String, Option<Place>)>, Error> {
+    let Some((_, named)) = newest_receipt(store, &readers_group(reader.clone_id()))? else {
+        return Ok(None);
+    };
+    let theirs = match named.session == reader.named() {
+        true => own.cloned(),
+        false => newest_receipt(store, &reader.group_of(&named.session))?.map(|(_, theirs)| theirs),
+    };
+    let at = read_in(theirs.as_ref(), &reader.clone).and_then(|read| read.at.clone());
+    Ok(Some((named.session, at)))
+}
+
+/// Where the newest message of the record stands that is one of `marked`, ids an old file names as given:
+/// `None` where they name none of the record's.
+fn newest_marked(store: &dyn EventStore, marked: Vec<String>) -> Result<Option<Place>, Error> {
+    if marked.is_empty() {
+        return Ok(None);
+    }
+    let sent = store.read_group(STREAM, GROUP, 0)?;
+    let is_marked = |sent: &&Event| graph_node_id(sent).is_some_and(|id| marked.contains(&id));
+    Ok(sent.iter().rfind(is_marked).map(place))
+}
+
+/// Which of `read`, the messages past where `reader` stands, it is still to be given: each that is for its
+/// clone ([`Message::is_for`]) and that it was not given in another clone it looked from, `places` saying
+/// how far it is in each: a message for that clone too, past where it started there and no further than
+/// where it is.
+fn unread(read: &[Event], reader: &Reader, places: &[ReadIn]) -> Vec<(Position, Message)> {
+    let elsewhere: Vec<(&CloneId, Option<usize>, usize)> = (places.iter())
+        .filter(|there| there.clone != reader.clone)
+        .filter_map(|there| {
+            let at = index_in(read, there.at.as_ref())?;
+            Some((&there.clone, index_in(read, there.started.as_ref()), at))
+        })
+        .collect();
+    let given_elsewhere = |at: usize, sent: &Message| {
+        elsewhere.iter().any(|(clone, started, upto)| {
+            sent.is_for(clone) && started.is_none_or(|started| started < at) && at <= *upto
+        })
+    };
+    (read.iter().enumerate())
+        .filter_map(|(at, event)| Some((at, event.position, message(event)?)))
+        .filter(|(at, _, sent)| sent.is_for(&reader.clone) && !given_elsewhere(*at, sent))
+        .map(|(_, position, sent)| (position, sent))
+        .collect()
+}
+
+/// WHAT A READER WAS NOT GIVEN YET, ENTERED AS GIVEN (spec 245): the messages for `reader`'s clone on
+/// `store` that it was not handed, oldest first, with a receipt of them in its own group on the record
+/// ([`receipt`]), which also says how far it now is for each clone it has looked from.
+///
+/// A look reads the reader's newest receipt and the messages past the place that names ([`Standing`]), so
+/// one with nothing unread costs those and appends nothing, but for a session's first look from a clone,
+/// whose receipt of no message says where it starts there. A hand-over that takes the reader past the
+/// clone's furthest also enters, in the same append, that reader as the furthest ([`readers_group`]),
+/// unless it is the one named there.
+///
+/// The append is pinned, so of looks made at once for one reader one is handed a message: a look overtaken
+/// reads again and is given what is then unread.
+pub fn take(
+    store: &dyn EventStore,
+    reader: &Reader,
+    marked: Marked,
+) -> Result<Vec<Message>, Error> {
+    let mut pinned = None;
+    loop {
+        let stands = Standing::of(store, reader, marked)?;
+        let read = past(store, stands.from.as_ref())?;
+        let given = unread(&read, reader, stands.read());
+        if given.is_empty() && !stands.is_new_here {
+            return Ok(Vec::new());
+        }
+        // Everything for the clone up to the last message read is given by now, here or elsewhere.
+        let at = match given.is_empty() {
+            true => stands.from.clone(),
+            false => read.last().map(place),
+        };
+        let entered = entries(store, reader, &stands, &read, &given, at)?;
+        // shortcut: the first append is pinned behind the reader's own newest receipt, so a hand-over is sent
+        // back once by whatever landed since; pin the record's head once a store answers it by itself
+        let expected = ExpectedRevision::after(pinned.unwrap_or(stands.pinned()));
+        match store.append(STREAM, expected, &entered) {
+            Ok(appended) if appended.written() == entered.len() => {
+                return Ok(given.into_iter().map(|(_, sent)| sent).collect())
+            }
+            Ok(_) => return Err(not_entered("what a reader was given")),
+            Err(Error::Conflict { actual, .. }) => pinned = Some(actual),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The error of an append that did not write `what`.
+fn not_entered(what: &str) -> Error {
+    Error::Backend(format!("reported writing nothing for {what}"))
+}
+
+/// What a look of `reader` enters: its receipt of `given`, which says it is at `at` for its clone, having
+/// started there where `stands` says, and as far as before for every other clone; and, where that takes it
+/// past the clone's furthest reader, which is read now unless the look read it already, the entry that
+/// names it as the furthest. `read` holds the messages past where it stood.
+fn entries(
+    store: &dyn EventStore,
+    reader: &Reader,
+    stands: &Standing,
+    read: &[Event],
+    given: &[(Position, Message)],
+    at: Option<Place>,
+) -> Result<Vec<Event>, Error> {
+    let mut places = stands.read().to_vec();
+    match places.iter_mut().find(|here| here.clone == reader.clone) {
+        Some(here) => here.at = at,
+        None => places.push(ReadIn {
+            clone: reader.clone.clone(),
+            started: stands.from.clone(),
+            at,
+        }),
+    }
+    let named: Vec<(String, Position)> = (given.iter())
+        .map(|(position, sent)| (sent.id.clone(), *position))
+        .collect();
+    let mut entered = vec![receipt(
+        &reader.group(),
+        reader.named(),
+        &named,
+        places.clone(),
+    )];
+    if !given.is_empty() {
+        let own = stands.own.as_ref().map(|(_, receipt)| receipt);
+        let furthest = match &stands.furthest {
+            Some(furthest) => furthest.clone(),
+            None => furthest(store, reader, own)?,
+        };
+        // It is past a reader whose place is not the last message read, or is none of those read, which
+        // then stands no further than this look started.
+        let passes = |(named, at): &(String, Option<Place>)| {
+            named != reader.named()
+                && index_in(read, at.as_ref()).is_none_or(|at| at + 1 < read.len())
+        };
+        if furthest.as_ref().is_none_or(passes) {
+            let group = readers_group(reader.clone_id());
+            entered.push(receipt(&group, reader.named(), &[], places));
+        }
+    }
+    Ok(entered)
+}
+
+/// ENTER, AS THE CLONE'S OWN, WHERE AN OLD FILE'S MARKS SAY IT STANDS (spec 245), for a move that begins
+/// that file afresh: a receipt of `clone` itself that it is past the newest message of `store` that
+/// `marked` names, and that it is the clone's furthest reader, so the first session to look starts there.
+/// Nothing is entered where the record names a furthest reader of the clone, or `marked` no message of it.
+pub fn start_behind_marks(
+    store: &dyn EventStore,
+    clone: &CloneId,
+    marked: Vec<String>,
+) -> Result<(), Error> {
+    let itself = Reader::of(None, clone.clone());
+    let furthest = readers_group(itself.clone_id());
+    if newest_receipt(store, &furthest)?.is_some() {
+        return Ok(());
+    }
+    let Some(at) = newest_marked(store, marked)? else {
+        return Ok(());
+    };
+    let places = vec![ReadIn {
+        clone: clone.clone(),
+        started: Some(at.clone()),
+        at: Some(at),
+    }];
+    let entered = [&itself.group(), &furthest].map(|group| receipt(group, "", &[], places.clone()));
+    let appended = store.append(STREAM, ExpectedRevision::Any, &entered)?;
+    match appended.written() == entered.len() {
+        true => Ok(()),
+        false => Err(not_entered("where a clone's old marks say it stands")),
+    }
+}
+
+/// A READER THAT MARKS NOTHING, as the bell of a `rigger watch` is: how far it is through the messages of
+/// one record, which it keeps itself.
 #[derive(Default)]
 pub struct Heard {
     /// The last message read, `None` before the first.
     last: Option<Place>,
-    /// The messages given already, on whichever record: a place is one record's own, so where the clone
-    /// changed its record, or that was put back to an earlier copy, their ids alone say so.
-    pub given: HashSet<String>,
+    /// The messages it told of already, on whichever record: a place is one record's own, so where the
+    /// clone changed its record their ids alone say so.
+    pub told: HashSet<String>,
 }
 
 impl Heard {
-    /// How far the clone whose progress store is `progress` was given the messages of `record`, the name
-    /// that clone knows its record by.
-    pub fn of(progress: &dyn EventStore, record: &str) -> Result<Self, Error> {
-        Ok(heard_at(progress, record)?.1)
+    /// One that starts where `reader` stands on `store` ([`Standing`]): a session's own receipts, and for
+    /// a session new to the clone, and for the clone itself, the clone's furthest reader's. Nothing is
+    /// entered, so a session is still handed each message it hears.
+    pub fn of(store: &dyn EventStore, reader: &Reader, marked: Marked) -> Result<Self, Error> {
+        let last = Standing::of(store, reader, marked)?.from;
+        Ok(Heard {
+            last,
+            told: HashSet::new(),
+        })
     }
 
-    /// THE MESSAGES SENT SINCE that are for `clone` ([`Message::is_for`]), in the order sent, and past
-    /// which this reader now is. It reads from the last message it read on; where that one no longer
-    /// stands at its place the record was put back to an earlier copy, and is read from its start.
-    pub fn hear(&mut self, store: &dyn EventStore, clone: &CloneId) -> Result<Vec<Message>, Error> {
-        let place = |event: &Event| (event.position, event.id.clone());
-        let before = self.last.as_ref().map_or(0, |(at, _)| at.saturating_sub(1));
-        let mut read = store.read_group(STREAM, GROUP, before)?;
-        if self.last.is_some() && read.first().map(place) == self.last {
-            read.remove(0);
-        } else {
-            if before > 0 {
-                read = store.read_group(STREAM, GROUP, 0)?;
+    /// THE MESSAGES SENT SINCE that are for `reader`'s clone ([`Message::is_for`]), in the order sent, and
+    /// past which this one now is.
+    pub fn hear(&mut self, store: &dyn EventStore, reader: &Reader) -> Result<Vec<Message>, Error> {
+        let read = self.read_on(store)?;
+        let arrived = self.arrived(&read, reader);
+        Ok(arrived.into_iter().map(|(_, sent)| sent).collect())
+    }
+
+    /// [`Self::hear`], without what `reader` was handed by now: each message no further than where it
+    /// stands ([`Standing`]), which is read only where a message arrived.
+    pub fn hear_ungiven(
+        &mut self,
+        store: &dyn EventStore,
+        reader: &Reader,
+        marked: Marked,
+    ) -> Result<Vec<Message>, Error> {
+        let read = self.read_on(store)?;
+        let mut arrived = self.arrived(&read, reader);
+        if !arrived.is_empty() {
+            // Where it cannot be read each counts as not handed: this look is not made again, and a
+            // notice too many loses nothing.
+            let stands = Standing::of(store, reader, marked).ok();
+            let stands = stands.and_then(|stands| stands.from);
+            if let Some(handed) = index_in(&read, stands.as_ref()) {
+                arrived.retain(|(at, _)| *at > handed);
             }
-            self.last = None;
         }
+        Ok(arrived.into_iter().map(|(_, sent)| sent).collect())
+    }
+
+    /// The messages sent since the last one read, in the order sent; it is past them all now.
+    fn read_on(&mut self, store: &dyn EventStore) -> Result<Vec<Event>, Error> {
+        let read = past(store, self.last.as_ref())?;
         self.last = read.last().map(place).or(self.last.take());
-        Ok(read
-            .iter()
-            .filter_map(message)
-            .filter(|message| message.is_for(clone) && self.given.insert(message.id.clone()))
-            .collect())
+        Ok(read)
     }
-}
 
-/// [`Heard::of`], and the revision of the entry it was read from, [`NO_STREAM`] for none.
-fn heard_at(progress: &dyn EventStore, record: &str) -> Result<(Revision, Heard), Error> {
-    let Some(last) = progress.last_position(GIVEN, TYPE_AGENT_PROGRESS)? else {
-        return Ok((NO_STREAM, Heard::default()));
-    };
-    let entries = entries(progress)?;
-    let newest = entries.last().filter(|given| given.record == record);
-    let heard = Heard {
-        last: newest.and_then(|given| given.last.clone()),
-        given: entries.into_iter().flat_map(|given| given.ids).collect(),
-    };
-    Ok((last, heard))
-}
-
-/// The entries of [`GIVEN`], oldest first.
-fn entries(progress: &dyn EventStore) -> Result<Vec<Given>, Error> {
-    let events = progress.read_stream(GIVEN, 0, Direction::Forward)?;
-    let given = |event: &Event| {
-        let mut data: serde_json::Value = event.decode()?;
-        serde_json::from_value(data.get_mut("given")?.take()).ok()
-    };
-    Ok(events.iter().filter_map(given).collect())
-}
-
-/// Every message the clone whose progress store is `progress` was given, on whichever record.
-pub fn given_ids(progress: &dyn EventStore) -> Result<Vec<String>, Error> {
-    let entries = entries(progress)?;
-    Ok(entries.into_iter().flat_map(|given| given.ids).collect())
-}
-
-/// Say in `progress` that the clone was given the messages `ids`, for a progress store begun afresh as
-/// the clone changes its record.
-pub fn keep_given(progress: &dyn EventStore, ids: Vec<String>) -> Result<(), Error> {
-    let kept = Given {
-        record: String::new(),
-        last: None,
-        ids,
-    };
-    let entry = entry(kept, "kept which messages this clone was given");
-    let kept = progress.append(GIVEN, ExpectedRevision::Any, &[entry])?;
-    kept.one("the messages a clone was given").map(drop)
-}
-
-/// The entry of [`GIVEN`] that says `given`, whose line of progress is `activity`.
-fn entry(given: Given, activity: &str) -> Event {
-    let data = json!({"id": "rigger say", "activity": activity, "given": given});
-    Event::new(TYPE_AGENT_PROGRESS, data.to_string().into_bytes())
-}
-
-/// WHAT A CLONE WAS NOT GIVEN YET, MARKED GIVEN: the messages for `clone` on `store`, the record it
-/// knows by the name `record`, that no session of it was given, `progress` being the clone's own
-/// progress store. The mark lands right behind the one it was read from, so of calls made at once one
-/// is given a message. A clone nothing was sent on the record of since costs that look alone.
-pub fn take(
-    store: &dyn EventStore,
-    progress: &dyn EventStore,
-    record: &str,
-    clone: &CloneId,
-) -> Result<Vec<Message>, Error> {
-    loop {
-        let (last, mut heard) = heard_at(progress, record)?;
-        let before = heard.last.clone();
-        let messages = heard.hear(store, clone)?;
-        if heard.last == before {
-            return Ok(messages);
-        }
-        let given = Given {
-            record: record.to_string(),
-            last: heard.last,
-            ids: messages.iter().map(|message| message.id.clone()).collect(),
-        };
-        let activity = format!("gave a session {} message(s)", messages.len());
-        let marked = [entry(given, &activity)];
-        match progress.append(GIVEN, ExpectedRevision::after(last), &marked) {
-            Ok(marked) => {
-                return marked
-                    .one("the messages a session was given")
-                    .map(|_| messages)
-            }
-            Err(Error::Conflict { .. }) => {}
-            Err(e) => return Err(e),
-        }
+    /// Those of the messages `read` that are for `reader`'s clone and that this one did not tell of,
+    /// each with its place among them, in the order sent.
+    fn arrived(&mut self, read: &[Event], reader: &Reader) -> Vec<(usize, Message)> {
+        (read.iter().enumerate())
+            .filter_map(|(at, event)| Some((at, message(event)?)))
+            .filter(|(_, sent)| sent.is_for(&reader.clone) && self.told.insert(sent.id.clone()))
+            .collect()
     }
 }
 
@@ -430,12 +712,15 @@ mod tests {
     use crate::eventstore::namespace::Namespaced;
     use crate::eventstore::sqlite::Store;
     use crate::listening_store::{listen, stop};
+    use crate::progress::TYPE_AGENT_PROGRESS;
     use crate::test_support::{
         a_question, answering, append_decisions, raising, CountedRead, ReadCountingStore,
     };
     use rigger_domain::labels::{Label, Listens};
     use rigger_domain::messages::{Passed, Sought, Spoken, Standing};
     use rigger_domain::run::stamp::{clone_of, owned, Stamp, META_ORCHESTRATOR, META_RIGGERS_OWN};
+    use rigger_domain::telling;
+    use serde_json::json;
 
     fn memory() -> Store {
         Store::open(":memory:").unwrap()
@@ -1213,9 +1498,13 @@ mod tests {
             session: "s-1".to_string(),
             read: vec![at_the_start],
         };
-        assert_eq!(receipts(&backend, &reader), [first.clone()]);
+        assert_eq!(receipts(&backend, &reader), std::slice::from_ref(&first));
         assert_eq!(handed(&counted, &reader), [""; 0]);
-        assert_eq!(receipts(&backend, &reader), [first.clone()], "once");
+        assert_eq!(
+            receipts(&backend, &reader),
+            std::slice::from_ref(&first),
+            "once"
+        );
 
         for (from, text) in [("a", "one"), ("b", "mine"), ("a", "two")] {
             say(&of(&backend, from), text).unwrap();
@@ -1411,7 +1700,10 @@ mod tests {
         progress
             .append("messages-given", ExpectedRevision::Any, &entries)
             .unwrap();
-        let other = Event::new(TYPE_AGENT_PROGRESS, br#"{"id":"u","activity":"a"}"#.to_vec());
+        let other = Event::new(
+            TYPE_AGENT_PROGRESS,
+            br#"{"id":"u","activity":"a"}"#.to_vec(),
+        );
         progress
             .append("messages-given", ExpectedRevision::Any, &[other])
             .unwrap();
@@ -1434,7 +1726,13 @@ mod tests {
             texts(take(&of(&backend, "b"), &session("b", id), marks).unwrap())
         };
         // Named out of order, with one that is another record's.
-        let marks = || Ok(vec![ids[1].clone(), "message-elsewhere".into(), ids[0].clone()]);
+        let marks = || {
+            Ok(vec![
+                ids[1].clone(),
+                "message-elsewhere".into(),
+                ids[0].clone(),
+            ])
+        };
         assert_eq!(look("no-hand-over", &|| Ok(ids.clone())), [""; 0]);
         assert_eq!(look("s-1", &marks), ["three", "four"]);
         let unread = || -> Result<Vec<String>, Error> { panic!("a furthest reader is named") };
@@ -1470,7 +1768,11 @@ mod tests {
         enter(Vec::new());
         assert_eq!(entries(), before, "no message of this record is named");
         enter(ids[..2].to_vec());
-        assert_eq!(entries(), before + 2, "its receipt, and that it is furthest");
+        assert_eq!(
+            entries(),
+            before + 2,
+            "its receipt, and that it is furthest"
+        );
         enter(ids.clone());
         assert_eq!(entries(), before + 2, "a furthest reader is named");
         assert_eq!(handed(&backend, &session("b", "s")), ["three"]);
@@ -1636,5 +1938,21 @@ mod tests {
         say(&of(&backend, "a"), "four").unwrap();
         assert_eq!(handed(&backend, &reader), ["three", "four"]);
         assert_eq!(ungiven(&mut heard), [""; 0], "four was handed over");
+    }
+
+    /// WHAT A READER WAS HANDED IS LEFT OUT also where the last message its look read was none for its
+    /// clone, as its clone's own is: its place stands on that one, which the bell's reader never hears.
+    #[test]
+    fn a_reader_that_marks_nothing_leaves_out_what_was_handed_behind_a_message_of_its_own_clone() {
+        let backend = memory();
+        records(&backend, "b");
+        let (reader, store) = (session("b", "s"), of(&backend, "b"));
+        let mut heard = Heard::of(&store, &reader, &unmarked).unwrap();
+        say(&of(&backend, "a"), "one").unwrap();
+        say(&of(&backend, "b"), "mine").unwrap();
+        assert_eq!(handed(&backend, &reader), ["one"]);
+        say(&of(&backend, "a"), "two").unwrap();
+        let ungiven = heard.hear_ungiven(&store, &reader, &unmarked);
+        assert_eq!(texts(ungiven.unwrap()), ["two"]);
     }
 }

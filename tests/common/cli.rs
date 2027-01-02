@@ -2283,8 +2283,14 @@ pub fn session_starts(
     record_launch(root, run, &launch);
 }
 
+/// The id of the session a host has open in `root`, one of its own for each directory.
+pub fn session_in(root: &Path) -> String {
+    format!("a session in {}", root.display())
+}
+
 /// `rigger hook tell`, started in `root` in a session whose environment is `handed`, with a
-/// `PreToolUse` payload of any tool holding `extra` on its stdin.
+/// `PreToolUse` payload of any tool holding `extra` on its stdin. The session is the one its host has open
+/// there ([`session_in`]), unless `extra` names it.
 pub fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: serde_json::Value) -> Child {
     let mut command = super::rigger_courier();
     command
@@ -2295,7 +2301,8 @@ pub fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: serde_json::Valu
         .stderr(Stdio::piped())
         .envs(handed.iter().copied());
     let mut payload = serde_json::json!({
-        "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {},
+        "session_id": session_in(root),
+        "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {},
     });
     let fields = payload.as_object_mut().unwrap();
     fields.extend(extra.as_object().unwrap().clone());

@@ -120,10 +120,9 @@ impl Stamp {
     }
 
     /// The group ([`crate::eventstore::META_GROUP`]) each start of this stamp's clone is recorded in
-    /// (spec 242), its path and its host kept apart by the path's length.
+    /// (spec 242), by the clone's [`group_key`].
     pub fn starts_group(&self) -> String {
-        let (path, host) = self.clone_id();
-        format!("run-starts/{}:{path}{host}", path.len())
+        format!("run-starts/{}", group_key(self.clone_id()))
     }
 
     /// The name of the orchestrator this stamp names.
@@ -147,6 +146,12 @@ impl Stamp {
         }
         event
     }
+}
+
+/// What names the clone `(path, host)` in a group's name ([`crate::eventstore::META_GROUP`]), its path
+/// and its host kept apart by the path's length.
+pub fn group_key((path, host): (&str, &str)) -> String {
+    format!("{}:{path}{host}", path.len())
 }
 
 /// The clone `record` names, by its path and its host, `None` for a record from before the stamps.
@@ -182,6 +187,12 @@ pub fn riggers_own(e: &Event) -> Option<&'static str> {
 /// `event` marked as one rigger itself made ([`META_RIGGERS_OWN`]).
 pub fn made_by_rigger(event: Event) -> Event {
     event.with_meta(META_RIGGERS_OWN, "true")
+}
+
+/// Whether `event` carries the mark [`made_by_rigger`] gives, which no emitted record can: narrower than
+/// [`riggers_own`], which also answers for what a record from before the mark carries.
+pub fn is_made_by_rigger(event: &Event) -> bool {
+    event.meta.contains_key(META_RIGGERS_OWN)
 }
 
 /// `event` saying it is whose `record` is, under each of [`STAMPS`] `record` carries: how a process
@@ -248,7 +259,10 @@ mod tests {
     /// starts is named by.
     #[test]
     fn a_clones_group_key_keeps_its_path_and_host_apart() {
-        assert_ne!(group_key(("/work/a", "bhost")), group_key(("/work/ab", "host")));
+        assert_ne!(
+            group_key(("/work/a", "bhost")),
+            group_key(("/work/ab", "host"))
+        );
         let clone = engine();
         let key = group_key(clone.clone_id());
         assert_eq!(clone.starts_group(), format!("run-starts/{key}"));

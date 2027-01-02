@@ -22,6 +22,9 @@
 //! And for spec 226: `rigger mcp` pushes a notice of each message into a session of a host that takes one, with
 //! no watch running (criterion 1), and `rigger watch --notices` prints the same notice in place of a message's
 //! words (criterion 2).
+//! And for spec 245: what an orchestrator's session was given is a receipt on the record under that session's
+//! id, so each session of a clone is given a message once, a later one what was left unread, and a terminal
+//! that names no session nothing a session was given (criterion 2).
 //!
 //! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
 //! (`tests/telling_periphery.rs`), and how each backend finds a message, which the persistence crate's contract suite asks of it.
@@ -32,9 +35,10 @@ use common::cli::{
     failure_line, handed, hook_adding, hook_handed, hook_printed, hours_ago, init_event_log,
     lines_of, message_line, moved_away, pin_identity, read_run_events, recorded_at, refusal_line,
     refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok,
-    run_rigger_ok, say_with, seed_aged_decision, seed_on_the_run, session_starts, setup_ok,
-    temp_rigger_project, the_owners_since, this_host, two_at_once, typed, typed_answer, typed_now,
-    unsure_text, with_store_file, write_store_conn, HostsRecord, ORCHESTRATOR, SAID_AT_WORK,
+    run_rigger_ok, say_with, seed_aged_decision, seed_on_the_run, session_in, session_starts,
+    setup_ok, temp_rigger_project, the_owners_since, this_host, two_at_once, typed, typed_answer,
+    typed_now, unsure_text, with_run_store, with_store_file, write_store_conn, HostsRecord,
+    ORCHESTRATOR, SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -326,12 +330,14 @@ fn a_session_in_a_folder_or_a_worktree_of_a_clone_is_a_session_of_that_clone() {
     for (first, text) in [(folder, "one"), (worktree, "two")] {
         let id = say(from, "engine", text);
         for place in &places[0] {
-            assert_eq!(call(place), json!({}), "{text}, the sender's {place:?}");
+            let called = call_of(place, "the sender's");
+            assert_eq!(called, json!({}), "{text}, the sender's {place:?}");
         }
         let line = two.line(0, "engine", &id, text);
-        assert_eq!(call(first), given(&[line]), "{text}");
+        assert_eq!(call_of(first, "the other's"), given(&[line]), "{text}");
         for place in [root, folder, worktree] {
-            assert_eq!(call(place), json!({}), "{text}, then {place:?}");
+            let called = call_of(place, "the other's");
+            assert_eq!(called, json!({}), "{text}, then {place:?}");
         }
     }
 }
@@ -716,12 +722,16 @@ fn an_agent_posts_to_each_clone_that_listened_its_own_runs_among_them() {
             let summary = format!("  summary {shown}");
             assert!(whole.lines().any(|line| line == summary), "{case}: {whole}");
             let events = read_run_events(three.shared.path());
-            let last = events.last().unwrap();
-            let marks = ["spawn", "run_id", "clone", "host"].map(|key| &*last.meta[key]);
+            let sent = common::cli::recorded(&events, id);
+            let marks = ["spawn", "run_id", "clone", "host"].map(|key| &*sent.meta[key]);
             assert_eq!(marks, [spawn, "r-1", &path, &host], "{case}");
 
             let id = posts(spawn, &["topic:release"], text)["id"].take();
-            let printed = run_rigger_ok(three.root(2), &["say", "--read", "--json"]);
+            // Read in the session whose calls the hook tells, so its next call is given none of it.
+            let session = session_in(three.root(2));
+            let in_its_session = [(rigger::claude_typed::SESSION_ENV, &*session)];
+            let read = ["say", "--read", "--json"];
+            let printed = run_rigger_envs_ok(three.root(2), &read, &in_its_session);
             let messages = json!([{
                 "id": id, "orchestrator": "motor",
                 "agent": {"run": "r-1", "role": role, "piece": piece},
@@ -2175,7 +2185,7 @@ fn an_idle_session_of_a_host_that_takes_a_push_is_sent_a_notice_of_each_message(
 }
 
 /// ONLY WHAT THE HOOK WOULD STILL HAND, AND NO REPLY TORN (spec 226): given a session that takes pushes, when a
-/// message lands that its clone was given by the time it is looked for, then it is pushed no notice of that
+/// message lands that its reader was handed by the time it is looked for, then it is pushed no notice of that
 /// one and the next brings its own; and where the clone's record is out of reach for a while the server answers
 /// on, and what was sent meanwhile is pushed once the record is back. Each tool call made as the pushes come is
 /// answered whole, by its own id.
@@ -2190,7 +2200,8 @@ fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
     let notice = |id: &str| push_of(&format!("message {id} | from engine"));
     assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&first));
 
-    // One the clone is marked given before it lands is given by whenever it is looked for.
+    // One that lands with the receipt of a terminal of the clone that was handed it is given by whenever
+    // it is looked for.
     let record = read_run_events(two.shared.path());
     let sent = |e: &&rigger::eventstore::Event| e.decode().is_some_and(|d: Value| d["id"] == first);
     let mut given_already = record.iter().find(sent).unwrap().clone();
@@ -2199,11 +2210,26 @@ fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
     let meta = std::mem::take(&mut given_already.meta);
     given_already = ev_value(&given_already.type_, data);
     given_already.meta = meta;
-    let marks = |store: &dyn rigger::eventstore::EventStore| {
-        rigger::message_store::keep_given(store, vec!["message-given-already".to_string()])
+    let (path, host) = (clone_at(console).0, this_host());
+    let handed = rigger_domain::telling::ReadIn {
+        clone: (path.clone(), host.clone()),
+        started: None,
+        // Found by its id, wherever it lands.
+        at: Some((0, given_already.id.clone())),
     };
-    with_store_file(console, "progress.db", marks).unwrap();
-    seed_on_the_run(two.shared.path(), given_already);
+    let itself = (path.as_str(), host.as_str());
+    let groups = [
+        rigger_domain::telling::receipts_group(None, itself),
+        rigger_domain::telling::readers_group(itself),
+    ];
+    let receipts =
+        groups.map(|group| rigger_domain::telling::receipt(&group, "", &[], vec![handed.clone()]));
+    let landing = [vec![given_already], receipts.to_vec()].concat();
+    with_run_store(two.shared.path(), |store| {
+        let any = rigger::eventstore::ExpectedRevision::Any;
+        store.append(rigger::conductor::STREAM, any, &landing)
+    })
+    .unwrap();
     let second = say(engine, "engine", "second");
     assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&second));
 
@@ -4341,8 +4367,8 @@ fn each_session_of_a_clone_is_given_a_message_once_and_a_new_one_what_was_left_u
 /// still what it was not handed itself. Run where the host names a session, the command reads as that
 /// session, so the hook of the same session hands nothing it printed.
 #[test]
-fn a_terminals_read_prints_nothing_a_session_was_given_and_a_new_session_is_given_nothing_it_printed()
-{
+fn a_terminals_read_prints_nothing_a_session_was_given_and_a_new_session_is_given_nothing_it_printed(
+) {
     let two = Clones::on_one_record(2, 2);
     let (engine, console) = (two.root(0), two.root(1));
     let said = |text| two.line(0, "engine", &say(engine, "engine", text), text);
@@ -4358,7 +4384,7 @@ fn a_terminals_read_prints_nothing_a_session_was_given_and_a_new_session_is_give
     assert_eq!(call_of(console, "s-1"), given(&[two_]), "its own");
 
     let three = said("three");
-    let in_a_session = [("CLAUDE_CODE_SESSION_ID", "s-2")];
+    let in_a_session = [(rigger::claude_typed::SESSION_ENV, "s-2")];
     assert_eq!(read(&in_a_session), printed(&three));
     assert_eq!(call_of(console, "s-2"), json!({}), "the same session");
     assert_eq!(read(&[]), "", "the terminal, after it");
@@ -4392,10 +4418,18 @@ fn a_clone_whose_only_record_is_a_receipt_is_sent_no_message_without_a_label() {
     let before = read_run_events(three.shared.path()).len();
     assert_eq!(call(three.root(2)), json!({}));
     let entered = &read_run_events(three.shared.path())[before..];
-    let receipts: Vec<bool> = entered.iter().map(rigger_domain::telling::is_a_telling).collect();
+    let receipts: Vec<bool> = entered
+        .iter()
+        .map(rigger_domain::telling::is_a_telling)
+        .collect();
     assert_eq!(receipts, [true], "its look's receipt");
-    let stamped = rigger_domain::run::stamp::clone_of(&entered[0]).map(|(path, _)| path.to_string());
-    assert_eq!(stamped, Some(clone_at(three.root(2)).0), "with its clone's stamp");
+    let stamped =
+        rigger_domain::run::stamp::clone_of(&entered[0]).map(|(path, _)| path.to_string());
+    assert_eq!(
+        stamped,
+        Some(clone_at(three.root(2)).0),
+        "with its clone's stamp"
+    );
 
     let id = say(three.root(0), "engine", "hello");
     assert_eq!(call(three.root(2)), json!({}), "the clone of the receipt");
@@ -4486,7 +4520,11 @@ fn a_receipt_is_in_no_list_of_decisions_and_an_emitted_one_counts_for_nothing() 
     let listed = || [["peers"], ["prime"]].map(|verb| run_rigger_ok(console, &verb));
     let before = listed();
     let line = two.line(0, "engine", &id, "hello");
-    assert_eq!(call(console), given(&[line]), "the emitted one counts for nothing");
+    assert_eq!(
+        call(console),
+        given(&[line]),
+        "the emitted one counts for nothing"
+    );
     assert_eq!(call(console), json!({}), "the true one does");
     assert_eq!(listed(), before, "no receipt is listed");
 }
@@ -4513,7 +4551,8 @@ fn a_reader_is_handed_the_same_on_a_local_record_and_on_a_server() {
         };
         for name in ["b", "c"] {
             let work = Event::new("Work", b"{}".to_vec());
-            let recorded = of(name).append(rigger::conductor::STREAM, ExpectedRevision::Any, &[work]);
+            let recorded =
+                of(name).append(rigger::conductor::STREAM, ExpectedRevision::Any, &[work]);
             recorded.unwrap();
         }
         let say = |text: &str, about: &[&str]| {
