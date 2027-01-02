@@ -33,9 +33,8 @@ fn plan(
 }
 
 /// `drive` with `said`, the words over the graph, `boxes`, the box of each piece, whose first line is its
-/// id, and `drawn`, the graph: the size it takes, each box as
-/// its id, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
-/// hidden. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
+/// id, and `drawn`, the graph: the size it takes, each box as its id, its column and its row, and each
+/// arrow as the boxes it leads from and to, or null while it is hidden. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
 /// drawn before every box, so under it; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments
 /// of a run; and `planIs`, by which the core answers the Plan with what it is
 /// given answers, and the rest of the page with no run.

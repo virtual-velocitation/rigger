@@ -1,17 +1,17 @@
 //! The pieces of a run as the Plan draws them (spec 326): each in its column and its row, with the pieces
-//! it needs, and how far its plan is. The page draws this answer and works out nothing of it. `core`, like
-//! the module above it.
+//! it needs and how it stands, and how far its plan is. The page draws this answer and works out nothing
+//! of it. `core`, like the module above it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::next::{is_planned, units_of, Place};
-use super::theater::DeclaredStage;
-use super::RunRead;
+use super::next::{self, is_planned, units_of, Entry, Place};
+use super::theater::{state_and_tag, DeclaredStage};
+use super::{rejects, short_commit, RunRead};
 use crate::cycle::columns_by_needs;
 use crate::eventstore::Event;
-use crate::ledger::is_plan_recorded;
+use crate::ledger::{is_plan_recorded, UnitIntegrated, TYPE_UNIT_INTEGRATED};
 
 /// What [`plan`] answers of a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -24,7 +24,7 @@ pub struct Plan {
     pub pieces: Vec<Placed>,
 }
 
-/// A piece in its place.
+/// A piece in its place, and how it stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Placed {
     pub id: String,
@@ -34,17 +34,32 @@ pub struct Placed {
     pub column: usize,
     /// Its place by id among the pieces of its column, from 0.
     pub row: usize,
+    /// Where it stands, in the Theater's words ([`super::theater::Piece::state`]).
+    pub state: String,
+    /// The short tag of that state, by which the box is coloured.
+    pub tag: &'static str,
+    /// What is next of it before it starts, [`Entry::ReadyToBuild`] or [`Entry::Waits`]: none where
+    /// [`next::next`] answers neither of it, and none once it started.
+    pub before_start: Option<Entry>,
+    /// How many of its attempts a review rejected.
+    pub rejects: usize,
+    /// The commit of its last landing ([`short_commit`]), while it stands landed and one is on record.
+    pub commit: Option<String>,
 }
 
-/// The pieces of the current run of `read` in the stages `declared`, both as [`super::next::next`] takes
-/// them.
+/// The pieces of the current run of `read` in the stages `declared`, each of these and `progress_events`
+/// as [`next::next`] takes it.
 pub fn plan(
     read: &[Event],
+    progress_events: &[Event],
     configured_max_retries: u32,
     declared: Vec<DeclaredStage>,
 ) -> Result<Plan, serde_json::Error> {
     let read = RunRead::current(read, configured_max_retries)?;
-    let ids: BTreeSet<String> = (units_of(&read, declared).into_iter())
+    let units = units_of(&read, declared);
+    let mut before_start = before_start(&read, next::of(&read, &units, progress_events)?.entries);
+    let mut came = rejects_and_commits(&read.events)?;
+    let ids: BTreeSet<String> = (units.into_iter())
         .filter(|(place, _)| *place == Place::Piece)
         .map(|(_, piece)| piece.id)
         .collect();
@@ -59,11 +74,19 @@ pub fn plan(
         .map(|(id, column)| {
             let rows = taken.entry(column).or_default();
             *rows += 1;
+            let (state, tag) = state_and_tag(&read, id);
+            let (rejects, commit) = came.remove(id).unwrap_or_default();
+            let has_commit = read.run.landed(id) && !commit.is_empty();
             Placed {
                 id: id.clone(),
                 needs: needs[id].clone(),
                 column,
                 row: *rows - 1,
+                state,
+                tag,
+                before_start: before_start.remove(id),
+                rejects,
+                commit: has_commit.then_some(commit),
             }
         })
         .collect();
@@ -72,6 +95,38 @@ pub fn plan(
         is_being_made: !is_planned(&read.run),
         pieces,
     })
+}
+
+/// Those of `entries`, what is next in the run `read`, that say a unit which has not started is ready to
+/// build or waits, by that unit.
+fn before_start(read: &RunRead, entries: Vec<Entry>) -> BTreeMap<String, Entry> {
+    let of_unit = entries.into_iter().filter_map(|entry| match &entry {
+        Entry::ReadyToBuild { unit } | Entry::Waits { unit, .. } => Some((unit.clone(), entry)),
+        _ => None,
+    });
+    of_unit
+        .filter(|(unit, _)| !read.run.units.contains_key(unit))
+        .collect()
+}
+
+/// How many attempts of each unit of the run whose records are `events` a review rejected, and the commit
+/// of its last landing ([`short_commit`]), one taken back since included, empty where none is on record.
+fn rejects_and_commits(
+    events: &[Event],
+) -> Result<BTreeMap<String, (usize, String)>, serde_json::Error> {
+    let mut walk = rejects::Walk::default();
+    let mut of_units: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for event in events {
+        if let Some(unit) = walk.take(event)? {
+            of_units.entry(unit.id.clone()).or_default().0 += 1;
+        }
+        if event.type_ == TYPE_UNIT_INTEGRATED {
+            let landing: UnitIntegrated = serde_json::from_slice(&event.data)?;
+            let commit = short_commit(&landing);
+            of_units.entry(landing.id).or_default().1 = commit;
+        }
+    }
+    Ok(of_units)
 }
 
 #[cfg(test)]
@@ -87,7 +142,7 @@ mod tests {
     use crate::ledger::{
         META_CONTRADICTION, REVIEW_ONLY_NO_ARTIFACT, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED,
     };
-    use crate::progress::SpawnLaunched;
+    use crate::progress::{RunStamped, SpawnLaunched};
     use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
     use crate::test_support::{
         a_harm, a_question, at, claiming, ev, ev_value, raising, run_started, unit_status,

@@ -33,6 +33,7 @@ use rigger_console::console::theater::{theater, DeclaredStage, META_STAGES};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
+use rigger_domain::ledger::META_CONTRADICTION;
 use rigger_domain::progress::{SpawnLaunched, TYPE_SPAWN_LAUNCHED};
 use rigger_domain::questions::META_TO_THE_OWNER;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
@@ -73,7 +74,7 @@ struct ConsoleSession {
     /// it too.
     asked_before: Vec<Event>,
     /// The launch records of the current run in the order of their own store, whose positions are apart
-    /// from those of `events` (spec 324). What is next and the figures alone read them
+    /// from those of `events` (spec 324). What is next, the figures and the Plan alone read them
     /// ([`ConsoleSession::launches_at`]).
     launches: Vec<Event>,
     /// Why the session does not hold the run it was last given: none was yet, or the last
@@ -186,7 +187,8 @@ thread_local! {
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231), and
 /// `to_the_owner`, by which it says whose a question is (spec 241), `base`, the one a run's start
 /// recorded, and `decision`, the dash's mark of a decision of its run, both of which `figures` answers (spec
-/// 325), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
+/// 325), `contradiction`, what a later review took a landing back for, by which `plan` counts that failure
+/// among its piece's rejects (spec 326), and `nanos`, a decision's past its `recorded_at`, by which it says since when - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which are unset
@@ -239,6 +241,9 @@ struct WireEvent {
     // The record's `META_BASE` stamp, on a run's start alone, absent where that recorded none.
     #[serde(default)]
     base: Option<String>,
+    // The record's `META_CONTRADICTION` stamp, on the failure that took a landing back.
+    #[serde(default)]
+    contradiction: Option<String>,
     // The id of a decision, on the records the dash marks as one ([`META_DECISION`]).
     #[serde(default)]
     decision: Option<String>,
@@ -270,6 +275,7 @@ impl WireEvent {
             (META_ACTOR, self.actor),
             (META_TO_THE_OWNER, self.to_the_owner),
             (META_BASE, self.base),
+            (META_CONTRADICTION, self.contradiction),
             (META_DECISION, self.decision),
             (META_STAGES, self.stages),
         ] {
@@ -537,9 +543,7 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "figures" => op_of_the_run(session, input, |read, launches, max_retries, _| {
             figures(read, launches, max_retries)
         }),
-        "plan" => op_of_the_run(session, input, |read, _, max_retries, stages| {
-            plan(read, max_retries, stages)
-        }),
+        "plan" => op_of_the_run(session, input, plan),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
 }

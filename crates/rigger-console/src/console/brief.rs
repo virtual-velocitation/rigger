@@ -14,12 +14,12 @@ use serde::Serialize;
 
 use super::next::{self, Next, Place, State, Tally};
 use super::theater::{DeclaredStage, Piece};
-use super::{unix_seconds, RunRead};
+use super::{rejects, short_commit, unix_seconds, RunRead};
 use crate::config::Stage;
 use crate::contextgraph::{Superseders, TYPE_DECISION_MADE};
 use crate::eventstore::Event;
 use crate::ledger::{
-    self, RunState, Unit, UnitIntegrated, CAUSE_REJECT, META_CONTRADICTION, TYPE_UNIT_FAILED,
+    self, RunState, Unit, UnitIntegrated, META_CONTRADICTION, TYPE_UNIT_FAILED,
     TYPE_UNIT_INTEGRATED,
 };
 use crate::messages;
@@ -29,9 +29,9 @@ use crate::progress;
 use crate::questions;
 use crate::reply::{first_sentence, words_of};
 use crate::run::accounts::{self, Checked, PieceAccount, RunAccount};
-use crate::run::{graph_node_id, landing, TYPE_RUN_STARTED};
+use crate::run::{landing, TYPE_RUN_STARTED};
 use crate::spawn::{
-    self, has_verdict_line, Adjudication, SpawnEvent, SpawnRequest, SpawnResult, META_SPAWN,
+    has_verdict_line, Adjudication, SpawnEvent, SpawnRequest, SpawnResult, META_SPAWN,
     TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 use crate::telling;
@@ -133,8 +133,8 @@ pub struct Landed {
     /// What was asked of a piece with no account: the first sentence of its criterion. Empty where it has an
     /// account, or its start names no criterion.
     pub asked: String,
-    /// The first 7 characters of the commit of its work ([`UnitIntegrated::branch_commit`]), an earlier
-    /// run's where that run landed it and empty where there is none.
+    /// The first 7 characters of the commit of its work ([`short_commit`]), an earlier run's where that run
+    /// landed it and empty where there is none.
     pub commit: String,
     /// When, in Unix seconds, by the time the run's story gives it.
     pub at: u64,
@@ -144,7 +144,7 @@ pub struct Landed {
     pub left_undone: bool,
 }
 
-/// An attempt of a unit that a review rejected ([`is_a_reviews_reject`]).
+/// An attempt of a unit that a review rejected ([`rejects::Walk`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Rejected {
     pub unit: String,
@@ -285,40 +285,23 @@ fn came(
     events: &[Event],
     accounts: &[PieceAccount],
 ) -> Result<(Vec<Landed>, Vec<Rejected>), serde_json::Error> {
-    let mut state = RunState::new();
+    let mut walk = rejects::Walk::default();
     let (mut landed, mut rejected) = (Vec::<Landed>::new(), Vec::<Rejected>::new());
-    // Each attempt whose adjudicator answered, by its unit and its number from 1.
-    let mut answered = BTreeSet::<(String, u32)>::new();
     for event in events {
-        state.apply(event)?;
-        if event.type_ == TYPE_SPAWN_RESULT {
-            let result = SpawnResult::from_event(event)?;
-            if result.is_adjudicator() && !result.is_error() {
-                let unit = spawn::unit_of(&result.id).unwrap_or_default();
-                answered.insert((unit.to_string(), spawn::attempt_of(&result.id) + 1));
-            }
-        }
-        if event.type_ == TYPE_UNIT_FAILED {
-            let Some(unit) = graph_node_id(event).and_then(|id| state.units.get(&id)) else {
-                continue;
-            };
-            let contradiction = event.meta.get(META_CONTRADICTION);
-            let has_answer = answered.contains(&(unit.id.clone(), unit.at_attempt));
-            if is_a_reviews_reject(unit, contradiction, has_answer) {
-                let (why, more) = reasons(unit, contradiction);
-                rejected.push(Rejected {
-                    unit: unit.id.clone(),
-                    attempt: unit.at_attempt,
-                    why,
-                    more,
-                });
-            }
+        if let Some(unit) = walk.take(event)? {
+            let (why, more) = reasons(unit, event.meta.get(META_CONTRADICTION));
+            rejected.push(Rejected {
+                unit: unit.id.clone(),
+                attempt: unit.at_attempt,
+                why,
+                more,
+            });
         }
         if event.type_ != TYPE_UNIT_INTEGRATED {
             continue;
         }
         let landing: UnitIntegrated = serde_json::from_slice(&event.data)?;
-        let unit = &state.units[&landing.id];
+        let unit = &walk.run.units[&landing.id];
         let account = accounts.iter().find(|account| account.unit == unit.id);
         let asked = match account {
             Some(_) => "",
@@ -329,21 +312,13 @@ fn came(
             unit: unit.id.clone(),
             account: account.map_or_else(String::new, |of| first_sentence(&of.summary)),
             asked: first_sentence(asked),
-            commit: landing.branch_commit().chars().take(7).collect(),
+            commit: short_commit(&landing),
             at: unix_seconds(event.valid_from),
             rejects: rejected.iter().filter(|of| of.unit == unit.id).count(),
             left_undone: account.is_some_and(PieceAccount::leaves_undone),
         });
     }
     Ok((landed, rejected))
-}
-
-/// Whether the last attempt of `unit` to fail is a review's reject, and not rigger's own refusal of what
-/// the attempt made, which is recorded with the same cause: its record holds a decider's verdict line, or
-/// the `contradiction` a later review took its landing back for, or its adjudicator `answered`.
-fn is_a_reviews_reject(unit: &Unit, contradiction: Option<&String>, answered: bool) -> bool {
-    unit.cause == CAUSE_REJECT
-        && (has_verdict_line(&unit.review_reason) || contradiction.is_some() || answered)
 }
 
 /// Why a review rejected the last attempt of `unit` to fail, in one sentence, and how many further

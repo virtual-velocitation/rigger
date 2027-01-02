@@ -1,6 +1,7 @@
 //! What is next in a run (spec 323): its state where one holds, a line for each unit that has one, in
 //! the Theater's order, then one for the run, and which of them is at hand. The console's rail and a
-//! run's brief draw this one answer. `core`, like the module above it.
+//! run's brief draw this one answer, and the Plan says by it what is next of a piece that has not
+//! started. `core`, like the module above it.
 
 use serde::Serialize;
 use serde_json::Value;

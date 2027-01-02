@@ -4124,7 +4124,9 @@ fn is_console_event(e: &Event) -> bool {
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
 /// which it says who asked a question (spec 231), and `to_the_owner`, rigger's mark of one raised at a
 /// terminal, by which it says whose the question is (spec 241), and `base`, the one a run's start
-/// recorded ([`run::META_BASE`]), which the page's Run card shows (spec 325), and a decision's `nanos`, those past its
+/// recorded ([`run::META_BASE`]), which the page's Run card shows (spec 325), and `contradiction`, what a later
+/// review took a landing back for ([`ledger::META_CONTRADICTION`]), by which the Plan counts that failure among its
+/// piece's rejects (spec 326), and a decision's `nanos`, those past its
 /// `recorded_at`, by which the fold orders the owner's "I don't know", typed at a time of its own, against a
 /// handing over as `rigger status` does. A record that is a decision of its run ([`is_a_decision`]) and whose
 /// body reads carries `decision`, its id, which the Run card counts and names (spec 325). A record that pins
@@ -4170,6 +4172,7 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("actor", crate::contextgraph::META_ACTOR),
         ("to_the_owner", questions::META_TO_THE_OWNER),
         ("base", run::META_BASE),
+        ("contradiction", ledger::META_CONTRADICTION),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
