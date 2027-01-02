@@ -2,7 +2,7 @@
 //! that walks the stage DAG, runs each stage's agent through the `AgentDriver` interface and its gates
 //! through the gate runner, advances units under the safety rails and emits the event stream the
 //! ledger and the context graph project from. It still names several adapters directly (each
-//! edge recorded in tests/boundary_audit.rs EDGE_ALLOWLIST); the root `rigger` crate re-exports
+//! edge marked in deny.toml as owed for removal); the root `rigger` crate re-exports
 //! it under its historical `rigger::conductor` path.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
