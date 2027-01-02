@@ -7,7 +7,7 @@ use rigger::contextgraph::{
     TYPE_EDGE_INFERRED,
 };
 use rigger::eventstore::Event;
-use rigger::ingest::{is_derived_index_type, DERIVED_INDEX_TYPES};
+use rigger::ingest::DERIVED_INDEX_TYPES;
 use std::collections::BTreeSet;
 
 /// An event of `type_` carrying `key` in the replay-key metadata slot, addressed through the
@@ -16,16 +16,12 @@ fn keyed(type_: &str, key: &str) -> Event {
     Event::new(type_, Vec::new()).with_meta(rigger::conductor::META_REPLAY_KEY, key)
 }
 
-/// CONTRACT, at the public API edge. `DERIVED_INDEX_TYPES` is the code-owned discriminator that
-/// decides what may be suppressed at all, and it is now reachable from outside the crate - so what
-/// it CONTAINS is a published contract, not an implementation detail. It must be exactly the four
-/// graph index types, named from the graph's own constants rather than from the ingest module that
-/// is under test, so a future graph type added to one list and not the other reddens here instead
-/// of silently widening (a domain event becomes droppable) or narrowing (the log resumes growing)
-/// the suppression set. `is_derived_index_type` must agree with the constant on every member -
-/// they are two views of one decision and a consumer may use either.
+/// CONTRACT, at the public API edge: `DERIVED_INDEX_TYPES` is exactly the four graph index types,
+/// named from the graph's own constants rather than from the ingest module that is under test, so a
+/// type added to one list and not the other reddens here instead of silently making a domain event
+/// read as derived or a derived one as a domain event.
 #[test]
-fn derived_index_types_are_exactly_the_four_graph_index_types_and_the_predicate_agrees() {
+fn derived_index_types_are_exactly_the_four_graph_index_types() {
     let published: BTreeSet<&str> = DERIVED_INDEX_TYPES.iter().copied().collect();
 
     assert_eq!(
@@ -43,12 +39,6 @@ fn derived_index_types_are_exactly_the_four_graph_index_types_and_the_predicate_
         DERIVED_INDEX_TYPES.len(),
         "the published discriminator must carry no duplicate entry"
     );
-    for t in DERIVED_INDEX_TYPES {
-        assert!(
-            is_derived_index_type(t),
-            "is_derived_index_type must agree with the constant it is derived from, for {t:?}"
-        );
-    }
 }
 
 /// CONTRACT at the crate boundary: the replay-key METADATA NAME is ONE name, owned beside the key

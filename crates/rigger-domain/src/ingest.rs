@@ -19,25 +19,15 @@ pub use crate::eventstore::META_REPLAY_KEY;
 /// ([`crate::retention::DERIVED_TYPES`]) and the record fold folds one to nothing; what the code
 /// graph holds of the sources is made from the tree ([`crate::code_graph`]).
 ///
-/// This is a code-owned discriminator, not a string convention, and it is what makes the
-/// fail-safe direction a property of the code: a reader's key comparison is reached only by an
-/// event of a type on the list that reader names - these four, or
-/// [`PERCEPTION_TYPES`](crate::retention::PERCEPTION_TYPES), which adds the ledger entry that
-/// stands for a batch of them - so no domain event can be dropped by that path however its replay
-/// key happens to look. Domain events legitimately repeat (two identical review findings mean the
-/// finding was raised twice).
+/// This is a code-owned discriminator, not a string convention: only a recording of a type
+/// on this list is read as derived, so no domain event is, however its replay key happens to look. Domain events legitimately repeat (two identical review findings
+/// mean the finding was raised twice).
 pub const DERIVED_INDEX_TYPES: [&str; 4] = [
     crate::contextgraph::TYPE_CODE_ENTITY_EXTRACTED,
     crate::contextgraph::TYPE_EDGE_INFERRED,
     crate::contextgraph::TYPE_DOC_CONCEPT_EXTRACTED,
     crate::contextgraph::TYPE_DOC_LINK_EXTRACTED,
 ];
-
-/// Whether `type_` is one of the four [`DERIVED_INDEX_TYPES`] - the TYPE half of the partition,
-/// asked FIRST, before any key is looked at.
-pub fn is_derived_index_type(type_: &str) -> bool {
-    DERIVED_INDEX_TYPES.contains(&type_)
-}
 
 /// WHERE a derived-index content key `<prefix>/<file>@<hash>#<i>` splits: `(the byte range of the
 /// BATCH IDENTITY - which file's batch this is - , the byte range of that batch's CONTENT
@@ -82,19 +72,6 @@ pub fn derived_key_spans(key: &str) -> Option<(std::ops::Range<usize>, std::ops:
 pub fn derived_key_parts(key: &str) -> Option<(&str, &str)> {
     let (identity, generation) = derived_key_spans(key)?;
     Some((&key[identity], &key[generation]))
-}
-
-/// The `(<prefix>/<file> identity, content generation)` a derived-index event records, cut from
-/// its replay key by the one key parser ([`derived_key_parts`]); `None` for an
-/// event of any other type and for one whose key is absent or not that shape.
-///
-/// No fold asks it: the record fold folds such an event to nothing. It says of a recording an older
-/// log holds which file's batch it is of and at which content.
-pub fn derived_generation(e: &Event) -> Option<(&str, &str)> {
-    if !is_derived_index_type(&e.type_) {
-        return None;
-    }
-    derived_key_parts(e.meta.get(META_REPLAY_KEY)?)
 }
 
 /// The derived index's CONTENT-IDENTITY POLICY as one value: the metadata key a derived event
