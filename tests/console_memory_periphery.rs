@@ -359,7 +359,7 @@ fn a_person_reads_each_record_in_force_and_goes_to_its_address() {
           record({ run: { kind: "not-recorded" } }),
           record({ id: "", summary: "" }),
         ], 4));
-        const when = function(seconds){ return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); };
+        const when = timeSaid;
         const T = when(1000000000);
         same(shown(), [["The records in force, newest first", HEAD,
           [["lesson"], ["l/1 %2F?<b>", "<i>three</i>"], [when(1000003600)], ["<b>r/1</b>"]],
@@ -426,7 +426,7 @@ fn an_empty_memory_or_one_that_cannot_be_read_says_so_in_the_lists_place() {
         const count = function(want, when){{ same(askedMemory.length, want, when); }};
         await settle(); count(2, "as the page opens and once the stream is open");
         const ROW = [["decision"], ["d-1", "one"],
-          [new Date(1e12).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }})], ["recorded outside a run"]];
+          [timeSaid(1e9)], ["recorded outside a run"]];
         const ONE = [["The records in force, newest first", HEAD, ROW]];
         const answered_at = async function(hash, given, want){{ await goes("#/map"); await goes(hash);
           await answer(true, given); same(shown(), want, hash); }};

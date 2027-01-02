@@ -825,8 +825,7 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
         r##"
         same([shownViews(), saidBy(["copyLine"])[0] === null], [[], false], "what it is stands before any view is open");
         await settle();
-        const told = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const told = timeSaid;
         const by = function(id){{ return document.getElementById(id); }}, read = function(id){{ return texts(by(id)); }};
         const T = told({WHEN}), ODD = {odd}, TOLD = {told};
         same([shownViews(), by("groups").hidden, by("groupsNow").hidden], [["map"], false, true], "it opens at the map, which is of no moment");
@@ -1086,7 +1085,7 @@ fn the_file_reads_as_the_page_did_at_every_address() {
     assert_eq!(nothing["#/map/memory"], learned);
     assert_eq!(nothing["#/map/memory/historical"], learned);
     let none = json!([
-        ["As of Jan 1, 2026, 11:30 PM: the bound"],
+        ["As of Jan 1, 2026, 23:30 UTC: the bound"],
         ["nothing owed"],
         [""],
         null,

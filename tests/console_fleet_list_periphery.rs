@@ -150,8 +150,7 @@ fn over_the_answers(drive: &str) -> String {
           .map(function(tr){{ return tr.kids.map(texts); }}); }};
         const shows = function(){{ const none = document.getElementById("fleetNone");
           return [none.hidden ? null : none.textContent, document.getElementById("fleetTable").hidden]; }};
-        const when = function(age){{ return new Date(NOW - age * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const when = function(age){{ return timeSaid(NOW / 1000 - age); }};
         {drive}"#,
         json!({"instances": [one]}),
         json!({"instances": [open, one]}),

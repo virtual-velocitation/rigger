@@ -55,8 +55,7 @@ fn over_a_brief(drive: &str) -> String {
         r#"
         const briefs = function(){{ return askedRun.filter(function(a){{ return a.url.split("?")[0] === "{BRIEF}"; }}); }};
         const answer = async function(ok, body, status){{ briefs().pop()(ok, body, status); await settle(); }};
-        const at = function(n){{ return new Date(({FROM} + n) * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const at = function(n){{ return timeSaid({FROM} + n); }};
         const facts = function(e){{ return /^(mono|said)$/.test(e.className) ? [e.textContent] : e.kids.flatMap(function(kid){{
           const kind = kid.getAttribute("data-kind"); return kind ? [kind] : facts(kid); }}); }};
         const rowsOf = function(e){{

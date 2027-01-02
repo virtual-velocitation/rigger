@@ -963,7 +963,8 @@ with its whole path under the pointer; `base`, the one on the run's start record
 own; `agents asked for` and `agents at work`, the Briefing's two figures, none at work in a done
 run; `decisions`, how many the run took, whoever made them, by the Briefing's rule for what is a
 decision, which leaves out messages, receipts and accounts; and `findings`. Under the rows, `Latest
-decision <id>` and its clock time name the newest of them, where there is one.
+decision <id>` and its time on the 24-hour clock name the newest of them, where there is one, with its
+date, that time and the short name of the reader's zone under the pointer.
 
 The **health strip**, at the right end of the tab row, shows five signals as coloured dots and a
 pill, in this order:

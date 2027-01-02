@@ -551,8 +551,7 @@ fn the_briefing_lists_each_run_as_text_with_its_start_in_the_readers_zone() {
     let drive = over_the_lists(&format!(
         r#"
         asked[0](true, LIST); await settle();
-        const when = function(seconds){{ return [new Date(seconds * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }})]; }};
+        const when = function(seconds){{ return [timeSaid(seconds)]; }};
         same(rows(), [
           [[{markup}], when({latest}), ["1 of 3 landed"]],
           [["spec not recorded", "the first <i>thing</i>", "the second"], when({latest} - 120), ["records could not be read"]],
