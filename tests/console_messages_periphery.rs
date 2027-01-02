@@ -153,7 +153,7 @@ fn all_of(rows: Value) -> Value {
 }
 
 /// The event by which the clone at `root`'s orchestrator docs, or `agent` of a run of its, says `text`.
-fn sent(root: &Path, act: Act, agent: Option<&Agent>, about: &[&str], text: &str) -> Event {
+pub fn sent(root: &Path, act: Act, agent: Option<&Agent>, about: &[&str], text: &str) -> Event {
     let (clone, host) = (clone_at(root).0, this_host());
     let saying = Saying {
         text: text.to_string(),

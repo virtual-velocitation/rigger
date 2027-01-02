@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 
-use super::RunRead;
+use super::{unix_seconds, RunRead};
 use crate::blocker;
 use crate::contextgraph::TYPE_REVIEW_FINDING;
 use crate::eventstore::Event;
@@ -12,6 +12,19 @@ use crate::ledger;
 use crate::metrics;
 use crate::progress;
 use crate::run;
+
+/// The metadata key under which a record of the page's feed is marked a decision of its run (spec 325),
+/// saying its id. Which record is one is the rule the Briefing and an agent's page go by, which the
+/// page's core does not compile: the dash applies it, and no record of a store carries the key.
+pub const META_DECISION: &str = "decision";
+
+/// A decision as the Run card names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Decided {
+    pub id: String,
+    /// When it was recorded, in Unix seconds.
+    pub at: u64,
+}
 
 /// What [`figures`] answers of a run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -30,6 +43,10 @@ pub struct Figures {
     pub findings: usize,
     /// How many of its pieces await a finding audit ([`blocker::awaits_finding_audit`]).
     pub awaiting_audit: usize,
+    /// How many decisions it took, whoever made them: its records marked [`META_DECISION`].
+    pub decisions: usize,
+    /// The newest of those, `None` where it took none.
+    pub latest: Option<Decided>,
 }
 
 /// The figures of the current run of `read`, over its records alone. `progress_events` and
@@ -42,6 +59,12 @@ pub fn figures(
     let RunRead { events, run, .. } = RunRead::current(read, configured_max_retries)?;
     let at_work = progress::requests_at_work(&events, progress_events, &run)?;
     let findings = events.iter().filter(|e| e.type_ == TYPE_REVIEW_FINDING);
+    let marked = events.iter().filter_map(|e| {
+        let id = e.meta.get(META_DECISION)?.clone();
+        let at = unix_seconds(e.recorded_at);
+        Some(Decided { id, at })
+    });
+    let decided: Vec<Decided> = marked.collect();
     Ok(Figures {
         name: ledger::spec_stem(&run.spec_path),
         base: run::current_run_base(&events),
@@ -51,6 +74,8 @@ pub fn figures(
         awaiting_audit: (run.units.values())
             .filter(|unit| blocker::awaits_finding_audit(unit))
             .count(),
+        decisions: decided.len(),
+        latest: decided.last().cloned(),
         spec: run.spec_path,
     })
 }
