@@ -319,10 +319,10 @@ fn the_theater_follows_the_position_the_slider_shows() {
     drive_page("#/theater?at=1", "UTC", true, &drive, claim);
 }
 
-/// WHEN THE PAGE ASKS FOR THE WORKFLOW, which the Theater and what is next share (spec 323): as it
-/// opens, when a run starts and when a closed stream is recovered, whichever view is shown, and when the
-/// Theater is, and at no other event; and of two requests under way the later one's answer stands,
-/// whichever comes in last.
+/// WHEN THE PAGE ASKS FOR THE WORKFLOW, which the Theater, the Plan and what is next share (specs 323 and
+/// 326): as it opens, when a run starts and when a closed stream is recovered, whichever view is shown, and
+/// when the Theater or the Plan is, and at no other event; and of two requests under way the later one's
+/// answer stands, whichever comes in last.
 #[test]
 fn the_page_asks_for_the_workflow_when_it_may_have_changed() {
     let drive = over_the_theater(
@@ -347,9 +347,10 @@ fn the_page_asks_for_the_workflow_when_it_may_have_changed() {
         same(drawn(), "newer", "and an older answer does not take its place");
         tab("theater"); askedWorkflow[4](true, named("newest")); await settle();
         same(drawn(), "newest", "the tab clicked again asks again");
-        tab("plan"); push("UnitStarted"); same(askedWorkflow.length, 5, "the Theater left");
-        source.readyState = 2; source.onerror(); await settle();
-        same(askedWorkflow.length, 6, "a closed stream is recovered");
+        tab("fleet"); push("UnitStarted"); same(askedWorkflow.length, 5, "the Theater left");
+        tab("plan"); push("UnitStarted"); same(askedWorkflow.length, 6, "the Plan is shown");
+        tab("fleet"); source.readyState = 2; source.onerror(); await settle();
+        same(askedWorkflow.length, 7, "a closed stream is recovered");
         "#,
     );
     let claim = "the page asks for the workflow when it may have changed";
