@@ -3,7 +3,8 @@
 //! brief's route about a run of hand-built records: each block of the brief with its entries and their
 //! order, on an opened run and, of the clone's current run, above the two lists; the blocks left out of a
 //! run with nothing to show in them; what its last block says of each state; what is said where a part or
-//! the whole cannot be read, or the archive may hold more; and when the page asks for it. And the page is
+//! the whole cannot be read, or the archive may hold more; how the clone's current run is handed over,
+//! from the matter the stream sends or the lines the dash answers of its state; and when the page asks for it. And the page is
 //! opened on a dash the built binary serves, over the core that dash serves.
 //!
 //! NOT OWNED HERE: what the brief's route answers of a run (`console_brief_periphery`), the words of each
@@ -15,12 +16,19 @@ use crate::console_brief_periphery::{
     planned, replaced, sent_back, start, swept, whole_brief_of, worked, Records, BRIEF, FROM,
     LIST_WORDS, OURS, RUN, SHORT,
 };
-use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
+use crate::console_page::{
+    dash_over, drive_page, drive_this_page, file_in, json_at, over_the_served_core,
+};
 
-use crate::common::cli::{seed_on_the_run, temp_store_project};
+use crate::common::cli::{ready_to_merge, seed_on_the_run, temp_store_project};
+use crate::common::served::http_probe;
 use crate::common::fixtures::{ev, ev_value, requested_spawn};
 use rigger::contextgraph::TYPE_DECISION_MADE;
-use rigger::ledger::{short_run_id, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+use rigger::ledger::{
+    short_run_id, HandOver, ReleaseReady, TYPE_DAG_RECORDED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED,
+};
+use rigger::matters::{About, Kind, Matter, MERGED_IN_ALTERED_FORM};
 use rigger::run::list::Archive;
 use rigger::run::RunStarted;
 use serde_json::{json, Value};
@@ -619,4 +627,117 @@ fn the_briefing_draws_the_built_dashs_brief_of_the_current_run() {
     ));
     let claim = "the Briefing draws the built dash's brief";
     drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
+/// The frame of the stream that holds `matters`.
+fn frame(matters: &[Matter]) -> Value {
+    let matters: Vec<Value> = matters.iter().map(Matter::json).collect();
+    json!(json!({ "matters": matters }).to_string())
+}
+
+/// THE CURRENT RUN'S BRIEF SAYS HOW TO HAND THE WORK OVER: given the clone's current run, WHEN the dash
+/// answers a handoff of it and no "ready to merge" matter is streamed, THEN a Release block stands after
+/// what happens next with the lines `rigger status` prints of it, drawn as they are, and the headline says
+/// the run is ready; WHEN the matter is streamed, THEN its commands and its caution stand in their place,
+/// though the dash answers no handoff; WHEN neither holds, or another run is open, THEN no such block
+/// stands and the headline says no such thing, and of another run the state is not asked for. Both are
+/// asked for again as a record arrives or the matters change, and a state that cannot be read says so in
+/// the block's place.
+#[test]
+fn the_current_runs_brief_says_how_to_hand_the_work_over() {
+    let release = ReleaseReady {
+        run_branch: "rigger-run".to_string(),
+        base: "main".to_string(),
+        integrated_units: 4,
+        hand_over: HandOver::Merge,
+        pr_command: "git switch main\ngit merge rigger-run".to_string(),
+        open_questions: Some(vec!["q-1: which view?".to_string()]),
+    };
+    let lines = release.lines();
+    let state = json!({ "release_ready": release, "release_lines": lines });
+    let released: Vec<Value> = lines.iter().map(|line| json!(["release", line])).collect();
+    let commands = vec!["git fetch".to_string(), "git merge rigger-run".to_string()];
+    let merge = ready_to_merge(&[landed("a")], false, commands);
+    let merging = [
+        json!(["command", "git fetch"]),
+        json!(["command", "git merge rigger-run"]),
+        json!(["caution", MERGED_IN_ALTERED_FORM]),
+    ];
+    let failed_gate = Matter {
+        kind: Kind::GateFailed,
+        about: About::Gates(vec!["fmt".to_string()]),
+        commands: Vec::new(),
+        caution: None,
+        ..merge.clone()
+    };
+    let drive = over_a_brief(&format!(
+        r##"
+        SNAPSHOT.run_id = "{RUN}";
+        const BRIEF = {brief}, STATE = {state};
+        const handedOver = function(){{ const blocks = drawn(), at = blocks.findIndex(function(b){{ return b[0] === "release"; }});
+          return [blocks[0][1][0], at < 0 ? null : blocks[at].slice(1), at < 0 ? null : [blocks[at - 1][0], blocks[at + 1][0]]]; }};
+        const NEITHER = ["headline", null, null];
+        const is = function(lines, what){{ same(handedOver(), ["ready", lines, ["next", "footer"]], what); }};
+        const state = async function(ok, body, status){{ askedState.pop()(ok, body, status); await settle(); }};
+        const tell = async function(data){{ source.on.matters({{ data: data }}); await settle(); }};
+        await settle(); same(askedState.length, 1, "asked with the brief"); await answer(true, BRIEF);
+        same(handedOver(), NEITHER, "before the state is answered");
+        await state(true, STATE); is({released}, "the lines status prints");
+
+        await tell({failed}); is({released}, "a matter of another kind hands nothing over");
+        same(askedState.length, 1, "asked again as the matters change"); await state(true, STATE);
+        await tell({merge}); is({merging}, "the matter's commands in their place");
+        await state(true, {{}}); is({merging}, "with no handoff answered");
+        await tell({none}); await state(true, {{}}); same(handedOver(), NEITHER, "with neither");
+
+        push("UnitStarted"); await settle(); same([askedState.length, briefs().length], [1, 1], "asked again with the brief");
+        await state(true, STATE); await answer(true, BRIEF); is({released}, "drawn again");
+        push("UnitStarted"); await settle(); await state(false, "the log is <b>no</b> log"); await answer(true, BRIEF);
+        same(handedOver(), ["headline", [["release-unread", "the log is <b>no</b> log"]], ["next", "footer"]], "not read");
+
+        await tell({merge}); askedState.length = 0;
+        location.hash = "#/brief/r9"; await settle(); await answer(true, BRIEF);
+        same([handedOver(), askedState.length], [NEITHER, 0], "another run");
+        await tell({none}); await tell({merge}); same([handedOver(), askedState.length], [NEITHER, 0], "nor as matters change");
+        location.hash = "#/brief/{RUN}"; await settle(); same(askedState.length, 1, "the current run by its address");
+        await answer(true, BRIEF); is({merging}, "handed over there too");
+        "##,
+        brief = whole_brief_of(done(), "", Archive::Read),
+        released = json!(released),
+        merging = json!(merging),
+        failed = frame(&[failed_gate]),
+        merge = frame(&[merge]),
+        none = frame(&[]),
+    ));
+    let claim = "the current run's brief says how to hand the work over";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
+/// A SAVED COPY HANDS NOTHING OVER: given a finished run whose work is not merged, WHEN the file the built
+/// dash makes of it is opened, THEN its brief holds no Release block and nothing is asked for.
+#[test]
+fn a_saved_copy_says_nothing_of_handing_the_work_over() {
+    let project = temp_store_project();
+    let root = project.path();
+    let started = RunStarted {
+        run: RUN.to_string(),
+        ..RunStarted::default()
+    };
+    seed_on_the_run(root, started.to_event().unwrap());
+    seed_on_the_run(root, landed("a"));
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    assert!(
+        !json_at(&served, "/api/state")["release_lines"].is_null(),
+        "premise: the served dash hands the run over"
+    );
+    let made = http_probe(&served, &format!("/api/console/run/file?id={RUN}")).unwrap();
+    let drive = over_a_brief(
+        r#"await settle();
+        same(drawn().map(function(b){ return b[0]; }).filter(function(b){ return /^(headline|next|release|footer)$/.test(b); }),
+          ["headline", "next", "footer"], "no hand-over");
+        same([drawn()[0][1][0], fetched], ["headline", []], "and nothing asked");"#,
+    );
+    let claim = "a saved copy says nothing of handing the work over";
+    drive_this_page(file_in(made.as_bytes()), "", "UTC", false, &drive, claim);
 }
