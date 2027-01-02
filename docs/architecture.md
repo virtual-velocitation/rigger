@@ -552,6 +552,8 @@ does not. Else it cannot be told where one of them answered while it could not b
 answered and has no place on the main line that can be told. The commits of no run that may be such a piece's
 are one change with its run: none that the run was made on or merged in, and none where the piece left the
 file as it was.
+Where the account's own place cannot be told, or this clone's main line lacks that commit, the count says so
+and the account is given all the same.
 
 **The owner corrects any of these.** `rigger correct <part> "<words>"` records, in his words, what a file, a
 group, a concept or the system is for, and `rigger correct <part> --accept` that he accepts the account beside
@@ -569,14 +571,16 @@ that part on the log, unless a later decision of the owner's ended it by name. S
 and no commit, no landing and no end or reset of a run ends one. A file's is followed forward along the main line
 from the commit it was recorded at (`names_since`), and a group's or a concept's is of the part it shares four
 fifths of its members with, by the rule above; where git cannot tell, it is of the path, or the members, as
-recorded. A read gives it as what the part is for, the owner's and "not reviewed" since he wrote it, and beside it
-the account that would stand without it, which is the one he corrected or was written without sight of his words.
-Those that ended are listed with the accounts replaced, each with how it ended, and one that fits no part with the
-earlier accounts. A correction answers for no piece and no run, so what reads a hand-back or a closing account
-never meets it, and a writer is given, and its answers are recorded over, the account beneath it. With none on
-record a read asks git nothing more.
-Where the account's own place cannot be told, or this clone's main line lacks that commit, the count says so
-and the account is given all the same.
+recorded. A path the main line renamed its file away from stands for that file by the name it has now
+(`called_now`): a read by it gives the file's corrections, and a correction by it is recorded under that name,
+unless the checkout holds files at both, the one at the old path being another's that has not landed. The first
+rename that line gets to a path he corrected brings the very file he meant, which his checkout had there before.
+A read gives a correction as what the part is for, the owner's and "not reviewed" since he wrote it, and beside
+it the account that would stand without it, which is the one he corrected or was written without sight of his
+words. Those that ended are listed with the accounts replaced, each with how it ended, and one that fits no part
+with the earlier accounts. A correction answers for no piece and no run, so what reads a hand-back or a closing
+account never meets it, and a writer is given, and its answers are recorded over, the account beneath it. With
+none on record a read asks git nothing more.
 
 **A writer owes an answer for each file its work changed.** The writer of a piece, of each lane and of the
 check-in owes one, with its account, for every file its branch leaves changed from where it began, whichever
