@@ -542,7 +542,8 @@ fn the_rail_lists_what_is_next_at_the_moment_the_slider_shows() {
 /// what is next, and the one that closes it takes it out, each asking the brief of the clone's current run
 /// again, once however often it is sent, and that of no other run, and moving the slider nowhere; the
 /// newest record stepped to holds the agent as the live page does, the fault stepped back to holds nobody,
-/// and a page opened while the agent works holds the same at each. Once records of the run came while it
+/// and a page opened while the agent works holds the same at each. A record that comes while the newest is
+/// stepped to makes that one an earlier moment, and the rail says at once who was at work by then. Once records of the run came while it
 /// worked and after, the earlier of them stepped back to holds the agent, though its launch has closed. An
 /// open launch of the run before, of an agent of the same id, puts nobody there. Nothing the page was sent
 /// names the folder the agent was launched in or the project's.
@@ -655,6 +656,17 @@ fn the_rail_holds_an_agent_launched_again_while_that_launch_is_open() {
             asked = [briefs("r0"), briefs("r1")];
             launched(Object.assign({{}}, OPENING, {{ launch: 2, position: CLOSING.position + 1 }}));
             same([drawn(), briefs("r0"), briefs("r1")], [WORKS].concat(asked), "another run's brief is open");
+
+            const recorded = function(position, later){{ source.on.event({{ data: JSON.stringify({{ type: "DecisionMade", run: "r1",
+              position: position, recorded_at: OPENING.recorded_at + later, data: {{ id: "d-" + position, summary: "said" }} }}) }}); }};
+            const stepTo = async function(position){{ location.hash = "#/brief?at=" + position; await settle(); }};
+            await stepTo(HEAD); same(drawn(), WORKS, "stepped to the newest again");
+            recorded(HEAD + 1, 0); same(drawn(), NOBODY, "a record comes, and the one shown was made before the launch");
+            await stepTo(HEAD + 1); same(drawn(), WORKS, "stepped to that record");
+            launched(Object.assign({{}}, CLOSING, {{ launch: 2, position: CLOSING.position + 2, recorded_at: OPENING.recorded_at + 60 }}));
+            same(drawn(), NOBODY, "the launch closes while it is the newest");
+            recorded(HEAD + 2, 120); same(drawn(), WORKS, "a record comes, and the one shown was made while the agent worked");
+            cursor("event " + (HEAD + 1) + "/" + (HEAD + 2) + " . replay", "the slider stays there");
             "##
         ),
     );
