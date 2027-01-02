@@ -68,3 +68,17 @@ fn each_hour_is_labelled_where_its_label_fits() {
     "#;
     drive_in_two_zones(acts, "each hour is labelled where its label fits");
 }
+
+
+/// THE PLAY BUTTON shows what pressing it does: pause while it plays, and play again once stopped or at the
+/// head.
+#[test]
+fn the_play_button_shows_pause_while_it_plays() {
+    let drive = r#"
+        await settle(); slide(1);
+        const play = document.getElementById("play"), sign = function(){ return play.textContent; };
+        play.click(); same(sign(), "\u23f8", "it plays"); play.click(); same(sign(), "\u25b6", "stopped");
+        play.click(); same(sign(), "\u23f8", "it plays again"); __tick(); same([sign(), __tick], ["\u25b6", null], "at the head");
+    "#;
+    drive_page("", "UTC", true, drive, "the play button shows what it does");
+}

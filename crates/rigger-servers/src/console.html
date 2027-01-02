@@ -1995,8 +1995,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       clearInterval(STATE.playTimer);
       STATE.playTimer = null;
     }
+    sayPlay("Play", "\u25b6");
+  }
+
+  // What pressing the play button does, by its name and its sign.
+  function sayPlay(name, sign) {
     var play = document.getElementById("play");
-    if (play) play.setAttribute("aria-label", "Play");
+    play.setAttribute("aria-label", name);
+    play.textContent = sign;
   }
 
   function stepEvent(dir) {
@@ -2020,8 +2026,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     STATE.playing = true;
     STATE.live = false;
     tell("moved");
-    var play = document.getElementById("play");
-    if (play) play.setAttribute("aria-label", "Pause");
+    sayPlay("Pause", "\u23f8");
     STATE.playTimer = setInterval(function () {
       var to = nextPosition(STATE.cursor, 1);
       if (to >= STATE.head) {

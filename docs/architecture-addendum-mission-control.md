@@ -1056,7 +1056,7 @@ The scrubber's range is the run's console events; its marks are verdicts (red re
 approve), integrations (accent, taller) and the plan approval, each with a tooltip; its ticks
 are wall-clock hours, each labelled with its time in the reader's zone where the label does not overlap the one
 before it. Dragging scrubs; the play button replays from the cursor at five events
-per second; space toggles play, but on a focused button, which it presses; the arrow keys step one
+per second, its sign a pause while it does; space toggles play, but on a focused button, which it presses; the arrow keys step one
 event; `LIVE` shows at the head with the head time and position, and a replay position shows its own time and how far before
 live it is, each time in the reader's zone, which it names; where no time is recorded, `LIVE` or `replay` stands with the position alone. The URL
 carries the view, the selection and the position (`#/agents/u90c2/implementer#0?at=3146150`), so a moment
