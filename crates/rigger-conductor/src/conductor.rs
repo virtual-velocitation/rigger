@@ -230,13 +230,7 @@ pub const META_COMMAND_DIGEST: &str = "command_digest";
 /// The replay-key infix of a settle record ([`settle_record`]): `{scope}/gates-settled:{hash}`.
 const GATES_SETTLED_INFIX: &str = "/gates-settled:";
 
-/// The metadata key carrying the CONTRADICTION a compensation fed back (spec 12, unit 4):
-/// the reason a later unit's review proved the integrated unit wrong (the adjudicator's
-/// verdict output), stamped on the same `UnitFailed` event so the re-entered unit's next
-/// attempt is prompted with the specific contradiction rather than blindly restarting, and
-/// so a resumed run recovers the feedback from the log. Rides existing vocabulary as
-/// metadata - no new event type.
-pub const META_CONTRADICTION: &str = "contradiction";
+pub use crate::ledger::META_CONTRADICTION;
 
 /// The metadata key naming a DURABLE compensation-QUEUED mark's target (spec 12, unit 4):
 /// the already-integrated unit a review named for rollback, stamped the MOMENT the trigger

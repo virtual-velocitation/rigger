@@ -12,8 +12,9 @@
 //! run's plan with them ([`plan`]), its closing account with who checked it ([`closing`]), and whether
 //! the run is from before this work ([`is_from_before`]), which reads "not recorded" for good. Beside
 //! whether a run has ended, which its closing account waits for, stands whether every piece of it is
-//! settled ([`is_settled`]), which its end-of-run gates wait for (spec 312). It is pure and compiles in
-//! the `core` lane, so the terminal and the console tell the same facts.
+//! settled ([`is_settled`]), which its end-of-run gates wait for (spec 312), and whether one is done
+//! with its work unmerged ([`is_done_unmerged`]). It is pure and compiles in the `core` lane, so the
+//! terminal and the console tell the same facts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -77,26 +78,30 @@ const MEMBERS_UNREAD: &str = "could not be read";
 /// A piece's account: the piece, what its change does and why, what was asked and not done, empty
 /// where all of it was, its answers about the files it left changed, and what it says parts of the
 /// project are for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PieceAccount {
     pub unit: String,
     pub summary: String,
     pub not_done: String,
+    #[serde(skip)]
     pub files: Vec<Answer>,
+    #[serde(skip)]
     pub parts: Vec<PartAnswer>,
 }
 
 /// A run's closing account: the run, what it did as a whole and why, and what it set out to do, what
 /// of it is done and what was changed or dropped, each in words, its check-in's answers about the
 /// files that left changed itself, and what it says parts of the project are for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunAccount {
     pub run: String,
     pub summary: String,
     pub planned: String,
     pub delivered: String,
     pub changed: String,
+    #[serde(skip)]
     pub files: Vec<Answer>,
+    #[serde(skip)]
     pub parts: Vec<PartAnswer>,
 }
 
@@ -580,7 +585,7 @@ impl Closers {
 
 /// The stages of the workflow in force of the run `events` hold, by name; `None` where it is not on
 /// record.
-fn stages_of(events: &[Event]) -> Option<BTreeMap<String, Stage>> {
+pub fn stages_of(events: &[Event]) -> Option<BTreeMap<String, Stage>> {
     let stages = workflows_of(events).pop().flatten()?;
     let named = stages.into_iter().map(|of| (of.name, of.stage));
     Some(named.collect())
@@ -816,7 +821,8 @@ pub enum Closing {
 
 /// Who checked an account, by agent id: whose verdict ended the review of the hand-back it was made
 /// for, or, of a meeting that settled with no verdict (spec 234), its reviewers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Checked {
     By(String),
     RefusedBy(String),
@@ -886,15 +892,15 @@ fn checked(
     Checked::Nobody
 }
 
-/// Whether `since` holds the answer of an adjudicator of the hand-back of the session `by`, which
-/// `rigger reset --runs` leaves on the log, as it does not the request.
+/// Whether `since` holds the request of an adjudicator of the hand-back of the session `by`, or its
+/// answer, which `rigger reset --runs` leaves on the log, as it does not the request.
 fn was_judged(since: &[Event], by: &str) -> bool {
     let of_it = |id: &String| {
         spawn_role(id) == ROLE_ADJUDICATOR
             && unit_of(id) == unit_of(by)
             && attempt_of(id) == attempt_of(by)
     };
-    latest_results_lenient(since).keys().any(of_it)
+    recorded_lenient(since).keys().any(of_it) || latest_results_lenient(since).keys().any(of_it)
 }
 
 /// The agent that judges `unit`, on the panel its last review was routed to ([`reviewers`]); its role
@@ -1010,7 +1016,7 @@ pub(super) fn handed_back(run: &[Event], is_over: bool) -> Vec<HandedBack> {
 /// it last recorded, which for a stage that only reviews is neither `verified` nor `reviewed`. A mark
 /// left on an attempt that failed, which its replay key names, is not that: the unit's next attempt
 /// waits for the next start.
-fn is_done_unmerged(run: &[Event], unit: &Unit) -> bool {
+pub fn is_done_unmerged(run: &[Event], unit: &Unit) -> bool {
     let marks_its_attempt = |left: &Event| {
         let attempt = (left.meta.get(META_REPLAY_KEY)).map_or(0, |key| attempt_of(key));
         left.type_ == TYPE_UNIT_STATUS && attempt >= unit.at_attempt
@@ -2172,6 +2178,10 @@ mod tests {
     fn a_closing_account_names_who_checked_or_refused_it_or_that_nobody_did() {
         let mine = |n: u32| closes(&format!("checkin/implementer#{n}"), "All");
         let judge = |n: u32| answered(&format!("checkin/adjudicator#{n}"));
+        let ruling = |n: u32| {
+            let ruled = SpawnResult::ok(format!("checkin/adjudicator#{n}"), "no");
+            ruled.to_event().unwrap()
+        };
         let rejected = || failed("checkin", CAUSE_REJECT);
         let approved = || status("checkin", "reviewed");
         let by = |agent: &str| Checked::By(agent.to_string());
@@ -2203,6 +2213,16 @@ mod tests {
                 "sent back",
                 vec![mine(0), judge(0), rejected()],
                 refused("inspector"),
+            ),
+            (
+                "sent back, its adjudicator's request gone to the archive and its ruling kept",
+                vec![mine(0), ruling(0), rejected()],
+                refused("inspector"),
+            ),
+            (
+                "sent back in another lane, by the ruling kept",
+                vec![mine(1), ruling(0), rejected()],
+                Checked::Nobody,
             ),
             (
                 "sent back and handed back to the operator",

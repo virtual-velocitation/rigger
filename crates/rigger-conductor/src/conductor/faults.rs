@@ -617,7 +617,7 @@ pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
 pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
 pub(super) const CAUSE_INFRA_REVIEW: &str = "infra:review";
 pub(super) const CAUSE_INFRA_HANDOVER: &str = "infra:handover";
-pub(super) const CAUSE_GIT_REFUSED: &str = "git-refused";
+pub(super) const CAUSE_GIT_REFUSED: &str = ledger::CAUSE_GIT_REFUSED;
 pub(super) const CAUSE_UNANSWERED: &str = "unanswered";
 
 /// The most characters of a missed hand-over's last line its evidence records.
@@ -657,5 +657,5 @@ pub(super) fn gate_failure_cause(evidence: &[String]) -> String {
         .and_then(|e| e.split_once(": "))
         .map(|(name, _)| name)
         .unwrap_or("unknown");
-    format!("gate:{name}")
+    format!("{}{name}", ledger::CAUSE_GATE_PREFIX)
 }

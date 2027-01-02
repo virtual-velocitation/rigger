@@ -1891,7 +1891,7 @@ pub(crate) fn recorded_by<'a>(event: &'a Event, by: Option<&'a str>) -> Option<&
 /// on, else who recorded it ([`recorded_by`]), else the orchestrator whose terminal it was made at, `None` where
 /// nothing says.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub(crate) fn recorder_of(event: &Event) -> Option<String> {
+pub fn recorder_of(event: &Event) -> Option<String> {
     let body = payload(event);
     let answer = body.as_ref().and_then(|body| read_answer(event, body));
     if let Some((_, answer)) = answer.filter(|(_, answer)| answer.his.is_some()) {

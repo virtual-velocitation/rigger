@@ -1440,10 +1440,11 @@ private view, not the machine singleton.
 
 The page the dashboard serves, at `/`, `/index.html` and `/console` alike, is the console (the
 Mission Control addendum). It took the place of an older page, and shows none of these that the
-older page showed: the release-ready line with the commands that land the run, the pending and ready
-frontier, a halt, uncovered criteria, review outcomes, the gate heatmap, the tree of units and
-the drawn map of the graph. `rigger status` prints the release-ready line with those commands (a
-push and a pull request, or a switch and a merge where the repository has no remote), the current
+older page showed: the pending and ready frontier, a halt, uncovered criteria, review outcomes, the
+gate heatmap, the tree of units and the drawn map of the graph. Its Briefing hands the clone's
+current run over: the commands and the caution of the "ready to merge" matter, else the release-ready
+lines as `rigger status` prints them, with the commands that land the run (a push and a pull request,
+or a switch and a merge where the repository has no remote). `rigger status` also prints the current
 blockers and what needs a person. The routes the older page read (`/api/state`, `/api/events`,
 `/api/graph` and `/api/instances`) still answer.
 

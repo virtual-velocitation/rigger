@@ -92,7 +92,8 @@ pub struct Unit {
     /// answer set it going since. A later start may have.
     pub ended_unmerged: bool,
     /// Whether this unit, a check-in, is in the checks it starts with, before its writer
-    /// ([`STATUS_FIRST_CHECKS_START`]). A [`Status`] recorded since ends them as their own end does.
+    /// ([`STATUS_FIRST_CHECKS_START`]). A [`Status`] recorded since ends them as their own end does,
+    /// and so does its failure, its hand-back or the answer it goes on with.
     pub first_checks: bool,
     pub commit: String,
     /// The most recent `UnitFailed`'s `cause` (spec 69, criterion 3: the cause wire) -
@@ -808,6 +809,18 @@ pub const STATUS_REVIEW_TIER: &str = "review-tier";
 /// The `cause` of a `UnitFailed` whose attempt a review rejected, or the emit guard refused a record
 /// of ([`Unit::cause`]).
 pub const CAUSE_REJECT: &str = "reject";
+/// The `cause` of a `UnitFailed` whose attempt git refused a step of ([`Unit::refusal`]).
+pub const CAUSE_GIT_REFUSED: &str = "git-refused";
+/// What the `cause` of a `UnitFailed` whose attempt failed a gate puts before that gate's id.
+pub const CAUSE_GATE_PREFIX: &str = "gate:";
+
+/// The metadata key carrying the CONTRADICTION a compensation fed back (spec 12, unit 4):
+/// the reason a later unit's review proved the integrated unit wrong (the adjudicator's
+/// verdict output), stamped on the same `UnitFailed` event so the re-entered unit's next
+/// attempt is prompted with the specific contradiction rather than blindly restarting, and
+/// so a resumed run recovers the feedback from the log. Rides existing vocabulary as
+/// metadata - no new event type.
+pub const META_CONTRADICTION: &str = "contradiction";
 
 // Run-event types the conductor emits (folded here into run state).
 pub const TYPE_UNIT_STARTED: &str = "UnitStarted";
@@ -1022,12 +1035,30 @@ struct UnitResumed {
     #[serde(default)]
     by: String,
 }
+/// The body of a [`TYPE_UNIT_INTEGRATED`] event.
 #[derive(Deserialize)]
-struct UnitIntegrated {
-    id: String,
+pub struct UnitIntegrated {
+    pub id: String,
     #[serde(default)]
     commit: String,
+    /// What a unit that landed with no spawn rests on, the earlier landing's `commit` among it; of any
+    /// shape, so that none fails the fold.
+    #[serde(default)]
+    landed_from: serde_json::Value,
 }
+
+impl UnitIntegrated {
+    /// The commit this integrate put on its run branch: its own, or, behind the no-artifact
+    /// marker, the earlier commit its `landed_from` carries - empty when it carries none, so a
+    /// unit with no real commit is never on any branch.
+    pub fn branch_commit(&self) -> &str {
+        match self.commit == REVIEW_ONLY_NO_ARTIFACT {
+            true => self.landed_from["commit"].as_str().unwrap_or_default(),
+            false => &self.commit,
+        }
+    }
+}
+
 /// The body of a [`TYPE_DAG_RECORDED`] event: every unit id the conductor's DAG holds, sorted
 /// ascending, those of them that plan ([`crate::wave::planning_stages`]), absent when none
 /// does, what each needs landed first ([`crate::wave::units_needed`]), absent when none needs
@@ -1215,6 +1246,7 @@ impl RunState {
                     u.first_checks = false;
                 } else if p.status == STATUS_ANSWERED {
                     u.status = Status::Grounding;
+                    u.first_checks = false;
                     u.at_attempt = p.attempt;
                     u.free_attempt = Some(p.attempt);
                     u.ended_unmerged = false;
@@ -1227,6 +1259,7 @@ impl RunState {
                 let p: UnitFailed = serde_json::from_slice(&e.data)?;
                 let u = self.unit(&p.id);
                 u.status = Status::Failed;
+                u.first_checks = false;
                 u.attempts = p.attempts;
                 u.at_attempt = p.next_attempt();
                 u.cause = p.cause;
@@ -1243,6 +1276,7 @@ impl RunState {
                 let p: UnitEscalated = serde_json::from_slice(&e.data)?;
                 let u = self.unit(&p.id);
                 u.status = Status::Escalated;
+                u.first_checks = false;
                 u.escalation_reason = p.reason;
                 u.keep(p.kept);
                 // Spec 88, criterion 3: a fresh escalation retires any earlier grant's
