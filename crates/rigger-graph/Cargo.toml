@@ -29,7 +29,7 @@ serde_path_to_error = "0.1"
 # Target-gated exactly as in the root manifest: the `wasm32` core lane never builds it.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # `backup`: a graph rebuild copies its finished shadow file into the live one in one transaction.
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 
 [dev-dependencies]
 tempfile = "3"
@@ -52,7 +52,7 @@ rigger-root = { package = "rigger", path = "../..", default-features = false }
 # counts the definition lookups a fold executes through a statement-trace callback; the
 # production entry never enables it.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rusqlite = { version = "0.32", features = ["trace"] }
+rusqlite = { version = "0.41", features = ["trace"] }
 
 [lints]
 workspace = true
