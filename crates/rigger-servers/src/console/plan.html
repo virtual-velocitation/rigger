@@ -128,7 +128,7 @@ view("plan", function (page) {
   }
 
   // The arrows stand first, so under the boxes. Those from each piece of `chain` to its next are marked, and
-  // stand over the plain ones, which run along them where a need skips a column of the same row. Each event
+  // stand over the plain ones, which may run along them between two rows. Each event
   // draws every box anew, so the one the keyboard is at is found again by its piece.
   function drawPieces(pieces, chain) {
     graph.hidden = pieces.length === 0;
@@ -205,7 +205,8 @@ view("plan", function (page) {
 
   // The curve from the box of a piece that is needed to that of the piece that needs it. Where pieces need
   // one another one leads back, or to its own box: that one bends under the boxes, where it can be seen. One that
-  // `isMarked` has the accent colour.
+  // skips a column runs between two rows, so that it passes behind no box. One that `isMarked` has the accent
+  // colour.
   function arrow(from, to, isMarked) {
     var startX = from.x + WIDE;
     var startY = from.y + HIGH / 2;
@@ -219,6 +220,22 @@ view("plan", function (page) {
       to.x - bend + "," + (endY + under),
       to.x + "," + endY,
     ];
+    if (Math.abs(to.x - from.x) > COLUMN) {
+      // It turns in the free space beside each of the two boxes; one that leads back, within EDGE of it.
+      var turn = isBack ? 0 : COLUMN - WIDE;
+      bend = isBack ? EDGE : turn / 2;
+      var between = to.y < from.y ? from.y - EDGE / 2 : from.y + HIGH + EDGE / 2;
+      way = [
+        "M" + startX + "," + startY,
+        "C" + (startX + bend) + "," + startY,
+        startX + bend + "," + between,
+        startX + turn + "," + between,
+        "H" + (to.x - turn),
+        "C" + (to.x - bend) + "," + between,
+        to.x - bend + "," + endY,
+        to.x + "," + endY,
+      ];
+    }
     return drawn("path", {
       d: way.join(" "),
       class: isMarked ? "chain" : "",

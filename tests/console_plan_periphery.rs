@@ -50,8 +50,9 @@ fn plan(
 /// id, and `drawn`, the graph: the size it takes, each box as its id, its column and its row, and each
 /// arrow as the boxes it leads from and to, or null while it is hidden; `chained`, the line on the longest
 /// chain, or null while it is hidden, and the arrows marked as its own. An arrow leads from the middle of a
-/// box's right side to the middle of another's left one, and is drawn before every box, so under it, and a
-/// plain one before every marked one; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments of a
+/// box's right side to the middle of another's left one, in the one curve of `curve` between neighbouring
+/// columns and past every box, inside the drawing, where it skips a column. It is drawn before every box, so
+/// under it, and a plain one before every marked one; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments of a
 /// run; and `planIs`, by which the core answers the Plan with what it is given answers, and the rest of the
 /// page with no run.
 fn over_the_plan(drive: &str) -> String {
@@ -78,6 +79,26 @@ fn over_the_plan(drive: &str) -> String {
           const side = function(x, y, along){{ const found = boxes.filter(function(box){{
               return number(box, "x") + along === x && number(box, "y") + HIGH / 2 === y; }});
             same(found.length, 1, "one box at " + x + "," + y); return idOf(found[0]); }};
+          // Points along an arrow, close enough together that none of its curves leaps a box.
+          const along = function(d){{
+            let at = []; const points = [];
+            d.match(/[A-Z][^A-Z]*/g).forEach(function(part){{
+              const n = part.match(/-?[\d.]+/g).map(Number);
+              if (part[0] === "M") {{ at = n; return; }}
+              const by = part[0] === "H" ? [at[0], at[1], n[0], at[1], n[0], at[1]] : n;
+              same([part[0] === "H" || part[0] === "C", by.length], [true, 6], "a part of an arrow: " + part);
+              for (let step = 0; step <= 100; step++) {{ const t = step / 100, u = 1 - t;
+                points.push([0, 1].map(function(i){{
+                  return u * u * u * at[i] + 3 * u * u * t * by[i] + 3 * u * t * t * by[2 + i] + t * t * t * by[4 + i]; }})); }}
+              at = by.slice(4); }});
+            return points; }};
+          const curve = function(way){{ const [x, y] = way, [toX, toY] = way.slice(-2), middle = (x + toX) / 2;
+            return "M" + x + "," + y + " C" + middle + "," + y + " " + middle + "," + toY + " " + toX + "," + toY; }};
+          const clear = function(d){{ along(d).forEach(function([x, y]){{
+            same([x >= 0 && x <= number(svg, "width") && y >= 0 && y <= number(svg, "height"), boxes.filter(function(box){{
+              const left = number(box, "x"), top = number(box, "y");
+              return x > left && x < left + WIDE && y > top && y < top + HIGH; }}).map(idOf)], [true, []],
+              "in the drawing and behind no box at " + x + "," + y + " of " + d); }}); }};
           return {{
             size: [number(svg, "width"), number(svg, "height")],
             boxes: boxes.map(function(box){{
@@ -86,8 +107,11 @@ fn over_the_plan(drive: &str) -> String {
             arrows: arrows.map(function(arrow){{
               const head = {{ plain: "url(#planArrow)", chain: "url(#planArrowChain)" }};
               same(arrow.getAttribute("marker-end"), head[arrow.getAttribute("class") || "plain"], "its head");
-              const way = arrow.getAttribute("d").match(/-?[\d.]+/g).map(Number);
-              return [side(way[0], way[1], WIDE), side(way[6], way[7], 0)]; }}),
+              const d = arrow.getAttribute("d"), way = d.match(/-?[\d.]+/g).map(Number), end = way.slice(-2);
+              const columns = (end[0] - way[0] + WIDE) / COLUMN;
+              if (columns === 1) same(d, curve(way), "an arrow to the next column");
+              if (Math.abs(columns) > 1) clear(d);
+              return [side(way[0], way[1], WIDE), side(end[0], end[1], 0)]; }}),
           }}; }};
         const chained = function(){{
           const arrows = at("planPieces").kids.filter(function(kid){{ return kid.tagName === "path"; }});
@@ -104,8 +128,8 @@ fn over_the_plan(drive: &str) -> String {
 }
 
 /// WHAT A PERSON SEES IN THE TAB, for each answer to the workflow's request and of the core: each piece
-/// one box in its column and row with an arrow to each that needs it, a circle and a piece that needs itself
-/// among them, text of the record that holds markup shown as text; or, in words, that there is no run,
+/// one box in its column and row with an arrow to each that needs it, one that skips a column,
+/// a circle and a piece that needs itself among them, text of the record that holds markup shown as text; or, in words, that there is no run,
 /// that it had not started, why it cannot be read, that no plan is recorded yet or that it holds no piece,
 /// each with no graph; and, over what is drawn, that the plan is still being made, that it was not
 /// recorded, or why the workflow cannot be read. Nothing of one answer stands under the next.
@@ -121,6 +145,14 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
     let circle = (
         "DagRecorded",
         r#"{"units":["x","y","z"],"needs":{"x":["y"],"y":["x"],"z":["z"]}}"#,
+    );
+    let skipping = (
+        "DagRecorded",
+        r#"{"units":["a","b","c","d","e"],"needs":{"c":["a"],"d":["b","c"],"e":["a","c"]}}"#,
+    );
+    let wide_circle = (
+        "DagRecorded",
+        r#"{"units":["x","y","z"],"needs":{"x":["z"],"y":["x"],"z":["y"]}}"#,
     );
     let no_piece = ("DagRecorded", r#"{"units":["plan"],"planning":["plan"]}"#);
     let drive = over_the_plan(&format!(
@@ -138,6 +170,11 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
           ["its plan still being made", GOOD, STAGES, {making}, [MAKING], PIECES],
           ["pieces that need one another", GOOD, STAGES, {circle}, [], {{ size: size(2, 2),
             boxes: [["x", 0, 0], ["y", 1, 0], ["z", 0, 1]], arrows: [["y", "x"], ["x", "y"], ["z", "z"]] }}],
+          ["needs that skip a column, to a higher and to a lower row", GOOD, STAGES, {skipping}, [], {{ size: size(3, 2),
+            boxes: [["a", 0, 0], ["b", 0, 1], ["c", 1, 0], ["d", 2, 0], ["e", 2, 1]],
+            arrows: [["b", "d"], ["a", "e"], ["c", "e"], ["a", "c"], ["c", "d"]] }}],
+          ["a need that leads back over a column", GOOD, STAGES, {wide_circle}, [], {{ size: size(3, 1),
+            boxes: [["x", 0, 0], ["y", 1, 0], ["z", 2, 0]], arrows: [["z", "x"], ["x", "y"], ["y", "z"]] }}],
           ["pieces with no plan", GOOD, STAGES, {unplanned}, [UNPLANNED],
             {{ size: size(1, 2), boxes: [["u", 0, 0], ["v", 0, 1]], arrows: [] }}],
           ["no plan yet", GOOD, STAGES, {empty}, [NO_PLAN], null],
@@ -169,6 +206,8 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
         whole = started(plan, &[planned, landed], three_stages("plan")),
         making = started(plan, &[planned], three_stages("plan")),
         circle = started(plan, &[circle], three_stages("plan")),
+        skipping = started(plan, &[skipping], three_stages("plan")),
+        wide_circle = started(plan, &[wide_circle], three_stages("plan")),
         unplanned = started(
             plan,
             &[
