@@ -12,8 +12,8 @@ use crate::common;
 use common::cli::{
     clone_at, current_run_id_of, fake_claude_env, install_fake_claude, lines_of, path_without,
     pin_identity, read_run_events, rigger_command, rigger_file, run_rigger, run_rigger_envs,
-    run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch, stamps, this_host,
-    with_run_store, write_spec_project, write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch, stamps, status_offers,
+    this_host, with_run_store, write_spec_project, write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
@@ -595,15 +595,6 @@ const PUSHED: [&str; 4] = [
 ];
 const PUSHED_COMMAND: &str =
     "git push origin rigger/item/r:pr/r-r\ngh pr create --base main --head pr/r-r";
-
-/// The ready-to-release handoff `rigger status` prints of `root`'s run, which closes what it says.
-fn status_offers(root: &Path) -> Vec<String> {
-    let status = run_rigger_ok(root, &["status"]);
-    let offer = status
-        .lines()
-        .skip_while(|line| !line.starts_with("release-ready:"));
-    offer.map(str::to_string).collect()
-}
 
 /// The command the console offers to release `root`'s run with: as the dash of that project serves
 /// it, and as a dash of another project serves it for that one, attached. Its record is in the clone

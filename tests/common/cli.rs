@@ -291,6 +291,15 @@ pub fn run_rigger_ok(cwd: &Path, args: &[&str]) -> String {
     run_rigger_envs_ok(cwd, args, &[])
 }
 
+/// The ready-to-release handoff `rigger status` prints of `root`'s run, which closes what it says.
+pub fn status_offers(root: &Path) -> Vec<String> {
+    let status = run_rigger_ok(root, &["status"]);
+    let offer = status
+        .lines()
+        .skip_while(|line| !line.starts_with("release-ready:"));
+    offer.map(str::to_string).collect()
+}
+
 /// The agents `rigger status --json` prints for `root`, without what it says of the dash and of the
 /// run's matters, which have no id.
 pub fn status_agents(root: &Path) -> Vec<serde_json::Value> {

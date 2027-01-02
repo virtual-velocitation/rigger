@@ -20,7 +20,7 @@ use crate::console_page::{
     dash_over, drive_page, drive_this_page, file_in, json_at, over_the_served_core,
 };
 
-use crate::common::cli::{ready_to_merge, seed_on_the_run, temp_store_project};
+use crate::common::cli::{ready_to_merge, seed_on_the_run, status_offers, temp_store_project};
 use crate::common::fixtures::{ev, ev_value, requested_spawn};
 use crate::common::served::http_probe;
 use rigger::contextgraph::TYPE_DECISION_MADE;
@@ -745,4 +745,36 @@ fn a_saved_copy_says_nothing_of_handing_the_work_over() {
     );
     let claim = "a saved copy says nothing of handing the work over";
     drive_this_page(file_in(made.as_bytes()), "", "UTC", false, &drive, claim);
+}
+
+/// THE BRIEFING HANDS OVER AS `rigger status` DOES: given a project whose clone's run is done and not
+/// merged, WHEN its Briefing draws what the built dash answers of the brief and of the run's state, THEN
+/// its Release block holds, line for line, the hand-over the built `rigger status` prints of that run.
+#[test]
+fn the_briefing_hands_over_in_the_lines_the_built_status_prints() {
+    let project = temp_store_project();
+    let root = project.path();
+    let started = RunStarted {
+        run: RUN.to_string(),
+        ..RunStarted::default()
+    };
+    seed_on_the_run(root, started.to_event().unwrap());
+    seed_on_the_run(root, landed("a"));
+    let printed = status_offers(root);
+    assert!(!printed.is_empty(), "premise: status hands the run over");
+    let printed: Vec<Value> = (printed.iter())
+        .map(|line| json!(["release", line]))
+        .collect();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let drive = over_a_brief(&format!(
+        r#"SNAPSHOT.run_id = "{RUN}"; await settle(); await answer(true, {brief});
+        askedState.pop()(true, {answered}); await settle();
+        same(drawn().find(function(b){{ return b[0] === "release"; }}), ["release"].concat({printed}), "as status prints it");"#,
+        brief = json_at(&served, &format!("{BRIEF}?id={RUN}")),
+        answered = json_at(&served, "/api/state"),
+        printed = json!(printed),
+    ));
+    let claim = "the Briefing hands over as rigger status does";
+    drive_page("#/brief", "UTC", true, &drive, claim);
 }
