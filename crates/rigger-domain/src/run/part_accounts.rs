@@ -921,15 +921,26 @@ impl Run {
         Some(Place::ByThen(landing.commit.clone()))
     }
 
-    /// What the last hand-back of each piece of this run answers about the file that had `names`: by the
-    /// latest of them it answers about that the file had while the piece was made and landed.
-    fn said<'a>(&'a self, line: &dyn MainLine, names: &[Named]) -> Vec<Said<'a>> {
+    /// What the last hand-back of each piece of this run answers about the file that had `names`, and that the
+    /// owner's corrections of the ids `corrected` are of: by the latest of them it answers about that the file had
+    /// while the piece was made and landed; or, by any other, as one the file had in this run alone, what was
+    /// recorded over one of these, directly or through others.
+    fn said<'a>(
+        &'a self,
+        line: &dyn MainLine,
+        names: &[Named],
+        corrected: &[&str],
+    ) -> Vec<Said<'a>> {
         let of_piece = |handed_back: &'a HandedBack| {
             let answer = |name: &Named| {
                 let mut answers = handed_back.answers.iter();
                 answers.find(|answer| answer.path == name.path)
             };
-            if !names.iter().any(|name| answer(name).is_some()) {
+            let over_his = handed_back.answers.iter().find(|answer| {
+                let over = answer.over.correction();
+                over.is_some_and(|id| corrected.contains(&id))
+            });
+            if over_his.is_none() && !names.iter().any(|name| answer(name).is_some()) {
                 return None;
             }
             let on_line = self.on_line(line, &handed_back.unit);
@@ -944,7 +955,7 @@ impl Run {
                 let after_it = lost.is_some_and(|lost| self.began_after(line, lost));
                 !before_it && !after_it
             });
-            let answer = { had }.find_map(|(name, _)| answer(name))?;
+            let answer = { had }.find_map(|(name, _)| answer(name)).or(over_his)?;
             Some(Said {
                 run: self,
                 handed_back,
@@ -1048,7 +1059,7 @@ impl<'l> Accounts<'l> {
     /// answered about some file, and the owner corrected none. The decisions of the whole log are read, where
     /// one of them answers about a file every run's start, and only where one does about these the rest of the
     /// records from the first run that did. Of a file he corrected what is said by the name it has now is read too,
-    /// as an account of that name may have ended the correction.
+    /// and by any what was recorded over the correction, as an account among these may have ended that.
     pub fn read(
         store: &dyn EventStore,
         stream: &str,
@@ -1056,10 +1067,14 @@ impl<'l> Accounts<'l> {
         paths: &[&str],
     ) -> Result<Option<Self>, Error> {
         let decisions = read_decisions(store, stream)?;
-        // Each path some run answers about.
-        let answered: BTreeSet<(&str, String)> = (decisions.iter())
+        // Each path some run answers about, and the correction that is over, if any.
+        let answered: BTreeSet<(&str, String, Option<String>)> = (decisions.iter())
             .filter_map(|event| Some((said_run(event).flatten()?, answers_of(event))))
-            .flat_map(|(run, answers)| answers.into_iter().map(move |answer| (run, answer.path)))
+            .flat_map(|(run, answers)| {
+                answers.into_iter().map(move |Answer { path, over, .. }| {
+                    (run, path, over.correction().map(str::to_string))
+                })
+            })
             .collect();
         let corrections = Self::corrections_of(line, &decisions, paths);
         if answered.is_empty() {
@@ -1070,9 +1085,7 @@ impl<'l> Accounts<'l> {
         let paths: BTreeSet<&str> = paths.iter().copied().chain(corrected).collect();
         let mut names: Vec<(String, String, Vec<Named>)> = Vec::new();
         let answers = |start: &Event, id: &str| {
-            let its: Vec<&String> = (answered.iter().filter(|(run, _)| *run == id))
-                .map(|(_, path)| path)
-                .collect();
+            let its: Vec<_> = answered.iter().filter(|(run, ..)| *run == id).collect();
             if its.is_empty() {
                 return false;
             }
@@ -1083,8 +1096,12 @@ impl<'l> Accounts<'l> {
                     (base.clone(), path.to_string(), named)
                 }));
             }
-            let mut asked = names.iter().filter(|(of, ..)| *of == base);
-            asked.any(|(.., named)| named.iter().any(|name| its.contains(&&name.path)))
+            let asked = names.iter().filter(|(of, ..)| *of == base);
+            let asked: Vec<&Named> = asked.flat_map(|(.., named)| named).collect();
+            its.into_iter().any(|(_, path, over)| {
+                let is_over = |one: &OnRecord| over.as_deref() == Some(&one.correction.id);
+                asked.iter().any(|name| name.path == *path) || corrections.iter().any(is_over)
+            })
         };
         let accounts = Self::of_runs(store, stream, line, &decisions, answers)?;
         let accounts = accounts.map(|accounts| Accounts { names, ..accounts });
@@ -1348,7 +1365,7 @@ impl<'l> Accounts<'l> {
         said.retain(|one| !is_own(one.run));
         for name in names.iter().copied().collect::<BTreeSet<_>>() {
             let own = self.runs.iter().filter(|run| is_own(run));
-            let own = own.flat_map(|run| run.said(self.line, &only(name)));
+            let own = own.flat_map(|run| run.said(self.line, &only(name), &[]));
             let called = |one: &Said| writer.called(names, &one.handed_back.unit) == Some(name);
             said.extend(own.filter(called));
         }
@@ -1358,8 +1375,15 @@ impl<'l> Accounts<'l> {
     /// What the last hand-back of each piece of every run answers about the file `path`.
     fn said(&self, path: &str) -> Vec<Said<'_>> {
         let runs = self.runs.iter();
-        runs.flat_map(|run| run.said(self.line, self.names_on(&run.base, path)))
-            .collect()
+        runs.flat_map(|run| self.said_by(run, path)).collect()
+    }
+
+    /// The same of `run` alone.
+    fn said_by<'a>(&self, run: &'a Run, path: &str) -> Vec<Said<'a>> {
+        let of_it = |one: &&OnRecord| one.names.iter().any(|name| name == path);
+        let corrected = self.corrections.iter().filter(of_it);
+        let corrected: Vec<&str> = corrected.map(|one| &*one.correction.id).collect();
+        run.said(self.line, self.names_on(&run.base, path), &corrected)
     }
 
     /// The names on `base` of the file asked about by `path`.
@@ -4055,7 +4079,7 @@ mod tests {
 
     /// WHICH CORRECTION A WRITER'S FILE HAS: one of a name it had on the main line, or has in the writer's tree and
     /// another file did not have there before; and the account written over it ends it by whatever name the main
-    /// line has given the file since.
+    /// line has given the file since, and is then what exists for a writer whose tree has the file by the old one.
     #[test]
     fn a_writer_is_given_the_correction_of_a_file_by_any_name_that_is_its_own() {
         let c = |path: &str| corrects("1", path, "m0");
@@ -4146,7 +4170,14 @@ mod tests {
             assert_eq!(told.correction, None, "{path}");
             assert_eq!(told.ended.len(), 1, "{path}");
         }
-        assert_eq!(exists(events, &line, FILE).existed(), Existed::None);
+        let existed = Existed::Account {
+            whose: Whose {
+                run: "s".to_string(),
+                unit: "w".to_string(),
+            },
+            correction: Some("1".to_string()),
+        };
+        assert_eq!(exists(events, &line, FILE).existed(), existed);
     }
 
     /// WHAT A WRITER SAYS IS REFUSED WHERE IT DOES NOT NAME WHAT EXISTS FOR IT: where that is the owner's
