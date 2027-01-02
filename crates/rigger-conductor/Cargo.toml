@@ -39,8 +39,7 @@ core = [
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }
 # The adapters the conductor still calls directly (workspace split, ring 3). Each edge points
-# outward and is recorded in tests/boundary_audit.rs EDGE_ALLOWLIST with the lesson naming the
-# interface that removes it.
+# outward and is marked in deny.toml as owed for removal: it goes as the conductor takes interfaces.
 rigger-persistence = { path = "../rigger-persistence", default-features = false }
 rigger-os = { path = "../rigger-os", default-features = false }
 rigger-worktree = { path = "../rigger-worktree", default-features = false }
