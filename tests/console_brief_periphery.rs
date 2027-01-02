@@ -2,7 +2,8 @@
 //! by its id on a log of hand-built records, as the dash finds one on the project's, for where that run
 //! stands: its name, its figures and its state, each piece's state, the requests at work, what is next,
 //! that it is no clone's current run, and what stands of the archive; and for what came of it: its closing
-//! account and each piece's, what landed, each attempt a review rejected and why, and the decisions taken.
+//! account and each piece's, what landed, each attempt a review rejected and why, and the decisions its
+//! planner and its operator took.
 //!
 //! NOT OWNED HERE: the table of what is next for every place a unit can stand (`rigger-console`'s
 //! `next.rs` tests), which record is an account and who checked one (`rigger-domain`'s `run::accounts`
@@ -34,7 +35,7 @@ use rigger::run::accounts::META_ACCOUNTS;
 use rigger::run::landing::{entry, Landed};
 use rigger::run::list::Archive;
 use rigger::run::opened::{find_run, OpenedRun};
-use rigger::run::stamp::{Stamp, META_ORCHESTRATOR};
+use rigger::run::stamp::{made_by_rigger, Stamp, META_ORCHESTRATOR};
 use rigger::run::workflow::RecordedStage;
 use rigger::run::{
     carrying_workflow, RunHeld, RunReleased, RunStarted, META_DEFINITION, TYPE_RUN_RELEASED,
@@ -62,7 +63,7 @@ pub const FROM: u64 = 1_767_310_200;
 const MAX_RETRIES: u32 = 3;
 
 /// The text a run records of a workflow of `stages`, each its name and the stages it needs, the one
-/// named `implement` fanning out.
+/// named `plan` making the plan and the one named `implement` fanning out.
 fn recorded(stages: &[(&str, &[&str])]) -> String {
     let stage = |(name, needs): &(&str, &[&str])| RecordedStage {
         name: name.to_string(),
@@ -71,6 +72,10 @@ fn recorded(stages: &[(&str, &[&str])]) -> String {
             needs: needs.iter().map(|need| need.to_string()).collect(),
             strategy: match *name {
                 "implement" => "fan-out".to_string(),
+                _ => String::new(),
+            },
+            produces: match *name {
+                "plan" => "dag".to_string(),
                 _ => String::new(),
             },
             ..Stage::default()
@@ -912,8 +917,8 @@ fn rejected(unit: &str, attempt: u32, why: &str, more: usize) -> Value {
     json!({"unit": unit, "attempt": attempt, "why": why, "more": more})
 }
 
-/// The decision `id`, whose words are `id` too.
-fn decided(id: &str, by: Option<&str>, replaced_by: Option<&str>) -> Value {
+/// The decision `id` as the brief tells it, whose words are `id` too, made by the planner or the operator.
+fn decided(id: &str, by: &str, replaced_by: Option<&str>) -> Value {
     json!({"id": id, "by": by, "words": id, "replaced_by": replaced_by})
 }
 
@@ -926,8 +931,8 @@ pub fn deciding(id: &str, old: &str) -> Event {
 pub const LIST_WORDS: &str = "The list is drawn first.\n\nA reader looks there first.";
 
 /// The records of [`RUN`] whose plan was rejected once, with a piece that landed at once, one rejected twice
-/// and one rejected and then failed on a check, both landed since, two decisions, the second in place of the
-/// first, an account of each piece and a closing one.
+/// and one rejected and then failed on a check, both landed since, two decisions, the planner's and the
+/// operator's in place of it, an account of each piece and a closing one.
 pub fn worked() -> Records {
     vec![
         (0, our_start()),
@@ -948,7 +953,7 @@ pub fn worked() -> Records {
             41,
             by(
                 decision(json!({"id": "d-list", "summary": LIST_WORDS})),
-                "a/implementer#0",
+                "plan/implementer#0",
             ),
         ),
         (42, account("a", "")),
@@ -1025,9 +1030,9 @@ pub fn worked() -> Records {
 /// left undone; each piece that landed, in the order they did, with the first sentence of its account, its
 /// commit, when, how many rejects came before and whether something was not done; each attempt a review
 /// rejected in its order, the plan's among them, with one sentence of why and how many findings more, the
-/// one the check failed not among them; and each decision with who recorded it, its words whole and what
-/// replaced it. A run that is no clone's current
-/// one, or whose archive cannot be read, had the same come of it.
+/// one the check failed not among them; and each decision of its planner and its operator, with which of
+/// the two made it, its words whole and what replaced it. A run that is no clone's current one, or whose
+/// archive cannot be read, had the same come of it.
 #[test]
 fn the_brief_says_what_came_of_a_run() {
     let landing = |unit: &str, at: u64, rejects: u32, left_undone: bool| {
@@ -1049,7 +1054,7 @@ fn the_brief_says_what_came_of_a_run() {
             rejected("b", 2, "the count is still off", 0),
         ])),
         "decisions": all(json!([
-            {"id": "d-list", "by": "implementer", "words": LIST_WORDS, "replaced_by": "d-table"},
+            {"id": "d-list", "by": "planner", "words": LIST_WORDS, "replaced_by": "d-table"},
             {"id": "d-table", "by": "operator", "words": "A table, not a list.", "replaced_by": null},
         ])),
     });
@@ -1065,9 +1070,9 @@ fn the_brief_says_what_came_of_a_run() {
 /// nothing came yet, when its brief is asked for, then each part is there with no entry; where a record of
 /// a part does not decode that part counts it, and holds the rest; and a run from before accounts says its
 /// accounts were not recorded. An account says whether it was checked and by whom. A landing taken back is
-/// none, and one of an earlier run's work names that work's commit. A decision names who recorded it where
-/// anything says, and the first later one that replaced it; what is no decision of the run's, a question
-/// or a message say, is none.
+/// none, and one of an earlier run's work names that work's commit. A decision says whether the planner or
+/// the operator made it, and names the first later one that replaced it; what is no decision of the run's,
+/// a question or a message say, is none.
 #[test]
 fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
     let of_planned = |but: Value| {
@@ -1147,7 +1152,7 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
                 "accounts": one_unread(json!([told_account("a", "")])),
                 "landed": one_unread(json!([accounted_landing("a", 46, 1, false)])),
                 "rejected": one_unread(json!([rejected("a", 1, "", 0)])),
-                "decisions": one_unread(json!([decided("d", None, None)])),
+                "decisions": one_unread(json!([decided("d", "operator", None)])),
             }),
         ),
         (
@@ -1277,13 +1282,13 @@ fn the_brief_tells_a_part_with_nothing_in_it_from_one_that_cannot_be_read() {
             ]),
             json!({
                 "decisions": all(json!([
-                    decided("early", Some("implementer"), None),
-                    decided("first", Some("docs"), Some("second")),
-                    decided("second", None, Some("third")),
-                    decided("third", None, Some("third")),
+                    decided("early", "planner", None),
+                    decided("first", "operator", Some("second")),
+                    decided("second", "operator", Some("third")),
+                    decided("third", "operator", Some("third")),
                     // What replaced it is owed work, which is no decision of this list.
-                    decided("fourth", None, Some("owed")),
-                    decided("third", None, None),
+                    decided("fourth", "operator", Some("owed")),
+                    decided("third", "operator", None),
                 ])),
             }),
         ),
@@ -1752,6 +1757,104 @@ fn the_brief_lists_each_reject_with_one_sentence_of_why() {
                 "{case}, {archive:?}"
             );
         }
+    }
+}
+
+/// THE DECISIONS OF THE PLANNER AND THE OPERATOR: given a run in which each of its agents, rigger and the
+/// operator took a decision, when its brief is asked for, then the dash answers those of the planner, at
+/// any attempt and in any re-plan, and of the operator alone, in record order, each with which of the two
+/// made it, its words whole and what replaced it, which may be one not listed. Whose one is, is read from
+/// the record and never from the name its words give. It is the same once the run's mechanics are moved to
+/// the archive, and for a run with no workflow on record, whose plan says which unit plans; with neither
+/// on record nothing says who planned.
+#[test]
+fn the_brief_lists_the_decisions_of_the_planner_and_the_operator_alone() {
+    let naming = |id: &str, who: &str| decision(json!({"id": id, "summary": id, "by": who}));
+    let paragraphs = "Cards it is.\n\nA card holds more.\n\nSo says the mock.";
+    let agents = [
+        "plan/implementer#0",
+        "plan/implementer#1",
+        "critique/adversary#0",
+        "critique/adjudicator#0",
+        "plan/replan#1",
+        "plan/replan#1~retry1",
+        "a/implementer#0",
+        "a/sdet-author#0",
+        "a/lens:sdet#0",
+    ];
+    let of_agents = agents.map(|spawn| by(deciding(spawn, ""), spawn));
+    let others = [
+        by(
+            naming("a builder's, naming the operator", "operator"),
+            "a/implementer#1",
+        ),
+        made_by_rigger(naming("rigger's, naming the operator", "operator")),
+        naming("the operator's, naming him", "byran"),
+        deciding("the operator's, naming nobody", ""),
+        decision(json!({"id": "of paragraphs", "summary": paragraphs})),
+        deciding("replaced", ""),
+        by(
+            deciding("a builder's in its place", "replaced"),
+            "a/implementer#0",
+        ),
+    ];
+    let taken_in = |workflow: &str| {
+        let decisions = (40..).zip(of_agents.iter().chain(&others).cloned());
+        let start = (0, start(RUN, OURS, "specs/9-views.md", workflow));
+        let rest = planned(decisions.collect())[1..].to_vec();
+        [vec![start], rest].concat()
+    };
+    let the_planners = [
+        "plan/implementer#0",
+        "plan/implementer#1",
+        "plan/replan#1",
+        "plan/replan#1~retry1",
+    ]
+    .map(|id| decided(id, "planner", None));
+    let the_operators = [
+        decided("the operator's, naming him", "operator", None),
+        decided("the operator's, naming nobody", "operator", None),
+        json!({"id": "of paragraphs", "by": "operator", "words": paragraphs, "replaced_by": null}),
+        decided("replaced", "operator", Some("a builder's in its place")),
+    ];
+    let both = json!([&the_planners[..], &the_operators[..]].concat());
+    let no_planner = json!(the_operators);
+    let gone = || Archive::Unreadable {
+        reason: "no such file".to_string(),
+    };
+    let of_no_plan = recorded(&[("implement", &[])]);
+
+    // (the case, the run's records, what stands of the archive, the decisions listed)
+    let rows = [
+        (
+            "its workflow on record",
+            taken_in(&workflow()),
+            Archive::Read,
+            &both,
+        ),
+        (
+            "its mechanics in the archive",
+            swept(taken_in(&workflow())),
+            gone(),
+            &both,
+        ),
+        ("no workflow on record", taken_in(""), Archive::Read, &both),
+        (
+            "neither its workflow nor its plan on record",
+            swept(taken_in("")),
+            gone(),
+            &no_planner,
+        ),
+        (
+            "its workflow on record, in which nothing plans",
+            taken_in(&of_no_plan),
+            Archive::Read,
+            &no_planner,
+        ),
+    ];
+    for (case, records, archive, decisions) in rows {
+        let came = came_of(records, "", archive);
+        assert_eq!(came["decisions"], all(decisions.clone()), "{case}");
     }
 }
 

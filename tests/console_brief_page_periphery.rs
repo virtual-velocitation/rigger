@@ -83,8 +83,8 @@ fn of_worked() -> Value {
 /// under what the run is headed by and above its account, in this order: its spec's name and the moment of
 /// its newest record; its id, how long it took, the agents it asked for and its pieces landed of planned;
 /// where each piece stands and how many agents are at work, over its closing account and who checked it;
-/// what landed, each in one line; each reject with why and how many findings more; the decisions, each with who recorded it,
-/// its words whole and what replaced it; what happens next; each piece's account with what it left undone;
+/// what landed, each in one line; each reject with why and how many findings more; the decisions, each with
+/// whether the planner or the operator made it, its words whole and what replaced it; what happens next; each piece's account with what it left undone;
 /// and what the page is made from. Words of the record that hold markup show as text.
 #[test]
 fn an_opened_run_shows_its_brief_above_its_account() {
@@ -106,7 +106,7 @@ fn an_opened_run_shows_its_brief_above_its_account() {
                 ["landed", "c", "c is drawn.", at(60), "c-c", "1", "left-undone"], ["landed", "b", "b is drawn.", at(61), "c-b", "2"]],
               ["rejected", ["reject", "critique", "1", "no piece draws the list"], ["reject", "b", "1", "the list is empty", "1"],
                 ["reject", "c", "1", "the view is blank"], ["reject", "b", "2", "the count is still off"]],
-              ["decisions", ["decision", "d-list", "implementer", {words}, "d-table"],
+              ["decisions", ["decision", "d-list", "planner", {words}, "d-table"],
                 ["decision", "d-table", "operator", "<b>A table</b>, not a list."]],
               ["next", ["done"]],
               ["accounts", ["account", "a", "a is drawn."], ["account", "c", "c is drawn.", "the legend"],
@@ -458,7 +458,7 @@ fn a_part_that_cannot_be_read_says_so_in_its_place() {
         [
             "decisions",
             ["unread", "1"],
-            ["decision", "d", "not recorded who", "d"]
+            ["decision", "d", "operator", "d"]
         ],
         [
             "next",
