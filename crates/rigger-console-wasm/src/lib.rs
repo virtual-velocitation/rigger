@@ -1471,21 +1471,24 @@ mod dispatch_tests {
 
     /// THE PIECES ARE THOSE OF THE POSITION THEY ARE ASKED AT (spec 326), in the stages they are asked with:
     /// before the run set out it says so, then that no plan is recorded, then the pieces of the plan that
-    /// stands by then, still being made until its planning landed; and a scrub made or a record pushed
-    /// since changes nothing of an earlier moment.
+    /// stands by then, still being made until its planning landed, with their longest chain still to land; and
+    /// a scrub made or a record pushed since changes nothing of an earlier moment.
     #[test]
     fn the_plan_is_answered_at_the_position_it_is_asked_at() {
         use serde_json::json;
         let mut s = ConsoleSession::new();
         call(&mut s, "fold_reset", A_RUN);
-        let started = |is_recorded: bool, is_being_made: bool, pieces: serde_json::Value| {
+        type Json = serde_json::Value;
+        let started = |is_recorded: bool, is_being_made: bool, pieces: Json, chain: Json| {
             json!({"run": "started", "is_recorded": is_recorded, "is_being_made": is_being_made,
-                "pieces": pieces})
+                "pieces": pieces, "chain": chain})
         };
         let u = json!({"id": "u", "needs": [], "column": 0, "row": 0});
         let not_started = json!({"run": "not-started"});
-        let unplanned = started(false, false, json!([]));
-        let first = started(true, true, json!([u]));
+        let unplanned = started(false, false, json!([]), Json::Null);
+        let of = |id| json!({"is": "of", "pieces": [id]});
+        let first = started(true, true, json!([u]), of("u"));
+        let u_landed = started(true, true, json!([u]), json!({"is": "all-landed"}));
         let replanned = r#"{"type":"DagRecorded","position":100,
             "data":{"units":["plan","u","v"],"planning":["plan"],"needs":{"v":["u"],"u":["plan"]}}}"#;
         for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", replanned)] {
@@ -1494,7 +1497,7 @@ mod dispatch_tests {
                 (4, &not_started),
                 (5, &unplanned),
                 (6, &first),
-                (99, &first),
+                (99, &u_landed),
             ] {
                 let answer = view_at(&mut s, "plan", position);
                 assert_eq!(&answer, want, "{position}, after {op}");
@@ -1504,7 +1507,7 @@ mod dispatch_tests {
         let landed = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":101}"#;
         call(&mut s, "fold_push", landed);
         for (position, is_being_made) in [(100, true), (101, false)] {
-            let want = started(true, is_being_made, json!([u, v]));
+            let want = started(true, is_being_made, json!([u, v]), of("v"));
             assert_eq!(view_at(&mut s, "plan", position), want, "{position}");
         }
     }

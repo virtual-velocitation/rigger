@@ -205,15 +205,106 @@ mod tests {
             ),
         ];
         for (case, stages, want) in cases {
-            let needs = |of: &[&str]| of.iter().map(|need| need.to_string()).collect();
-            let stages: BTreeMap<String, Vec<String>> = (stages.iter())
-                .map(|(name, of)| (name.to_string(), needs(of)))
-                .collect();
+            let stages = graph(stages);
             let columns = columns_by_needs(&stages, |needs| needs);
             let columns: Vec<(&str, usize)> = (columns.iter())
                 .map(|(name, column)| (name.as_str(), *column))
                 .collect();
             assert_eq!(columns, want, "{case}");
+        }
+    }
+
+    /// Each of `stages` with its needs, by name.
+    fn graph(stages: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        let needs = |of: &[&str]| of.iter().map(|need| need.to_string()).collect();
+        (stages.iter())
+            .map(|(name, of)| (name.to_string(), needs(of)))
+            .collect()
+    }
+
+    /// THE LONGEST CHAIN OF NEEDS, from the first on it to the last: of two as long the one that comes first
+    /// where they part, whichever of them ends first by name, and a longer one before any that comes first.
+    /// A need that names no stage is no part of one. Where stages need one another there is none, and one of
+    /// them is named.
+    #[test]
+    fn the_longest_chain_is_the_first_of_those_as_long_or_a_stage_of_the_circle() {
+        type Row = (
+            &'static str,
+            &'static [(&'static str, &'static [&'static str])],
+            Result<&'static [&'static str], &'static str>,
+        );
+        // (the case, each stage with its needs, the chain or the stage a circle is met at)
+        let cases: [Row; 12] = [
+            ("none", &[], Ok(&[])),
+            ("one", &[("a", &[])], Ok(&["a"])),
+            (
+                "two that need nothing",
+                &[("b", &[]), ("a", &[])],
+                Ok(&["a"]),
+            ),
+            (
+                "a line against the names' order",
+                &[("a", &["b"]), ("b", &["c"]), ("c", &[])],
+                Ok(&["c", "b", "a"]),
+            ),
+            (
+                "a longer one that comes later by name",
+                &[
+                    ("a", &[]),
+                    ("b", &["a"]),
+                    ("x", &[]),
+                    ("y", &["x"]),
+                    ("z", &["y"]),
+                ],
+                Ok(&["x", "y", "z"]),
+            ),
+            (
+                "two as long that part at the last, their names compared as text",
+                &[("a", &[]), ("b", &["a"]), ("c2", &["b"]), ("c10", &["b"])],
+                Ok(&["a", "b", "c10"]),
+            ),
+            (
+                "two as long that part at the first, the first of which ends last by name",
+                &[("a", &[]), ("b", &[]), ("y", &["b"]), ("z", &["a"])],
+                Ok(&["a", "z"]),
+            ),
+            (
+                "two as long that part at the first and meet again, the later need named first",
+                &[("a", &[]), ("b", &[]), ("z", &["b", "a"])],
+                Ok(&["a", "z"]),
+            ),
+            (
+                "a need that names none of them",
+                &[("a", &["gone"]), ("b", &["a", "gone"])],
+                Ok(&["a", "b"]),
+            ),
+            (
+                "a circle, one behind it and a longer line beside it",
+                &[
+                    ("a", &[]),
+                    ("b", &["a"]),
+                    ("c", &["b"]),
+                    ("d", &["c"]),
+                    ("e", &["y"]),
+                    ("x", &["y"]),
+                    ("y", &["x"]),
+                ],
+                Err("y"),
+            ),
+            ("one that needs itself", &[("a", &["a"])], Err("a")),
+            (
+                "one need named twice",
+                &[("a", &[]), ("b", &["a", "a"])],
+                Ok(&["a", "b"]),
+            ),
+        ];
+        for (case, stages, want) in cases {
+            let stages = graph(stages);
+            let chain = longest_chain(&stages, |needs| needs);
+            let chain = (chain.as_ref())
+                .map(|chain| chain.iter().map(|name| name.as_str()).collect::<Vec<_>>())
+                .map_err(|name| name.as_str());
+            assert_eq!(chain, want.map(<[&str]>::to_vec), "{case}");
         }
     }
 }

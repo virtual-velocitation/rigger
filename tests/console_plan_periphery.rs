@@ -22,7 +22,8 @@ use serde_json::json;
 
 /// `drive` with `said`, the words over the graph, and `drawn`, the graph: the size it takes, each box as
 /// its text, its column and its row, and each arrow as the boxes it leads from and to, or null while it is
-/// hidden. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
+/// hidden; `chained`, the line on the longest chain, or null while it is hidden, and the arrows marked as
+/// its own. An arrow leads from the middle of a box's right side to the middle of another's left one, and is
 /// drawn before every box, so under it; `NOT_STARTED`, `NO_PLAN` and `MAKING`, the words of three moments
 /// of a run; and `planIs`, by which the core answers the Plan with what it is
 /// given answers, and the rest of the page with no run.
@@ -52,10 +53,15 @@ fn over_the_plan(drive: &str) -> String {
               same(box.kids.map(function(kid){{ return kid.title; }}), [box.textContent], "its id whole under the pointer");
               return [box.textContent, (number(box, "x") - EDGE) / COLUMN, (number(box, "y") - EDGE) / ROW]; }}),
             arrows: arrows.map(function(arrow){{
-              same(arrow.getAttribute("marker-end"), "url(#planArrow)", "its head");
+              const head = {{ plain: "url(#planArrow)", chain: "url(#planArrowChain)" }};
+              same(arrow.getAttribute("marker-end"), head[arrow.getAttribute("class") || "plain"], "its head");
               const way = arrow.getAttribute("d").match(/-?[\d.]+/g).map(Number);
               return [side(way[0], way[1], WIDE), side(way[6], way[7], 0)]; }}),
           }}; }};
+        const chained = function(){{
+          const arrows = at("planPieces").kids.filter(function(kid){{ return kid.tagName === "path"; }});
+          return [at("planChain").hidden ? null : at("planChain").textContent, drawn().arrows.filter(function(_, n){{
+            return arrows[n].getAttribute("class") === "chain"; }})]; }};
         const size = function(columns, rows){{
           return [2 * EDGE + (columns - 1) * COLUMN + WIDE, 2 * EDGE + (rows - 1) * ROW + HIGH]; }};
         const NOT_STARTED = "The run had not started at the moment the slider shows.";
@@ -150,6 +156,65 @@ fn the_plan_draws_the_pieces_and_their_needs_or_says_why_there_are_none() {
         ),
     ));
     let claim = "the Plan draws the pieces of the run and their needs";
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
+
+/// THE LONGEST CHAIN STILL TO LAND is named over the graph, its pieces in order with their number, and the
+/// arrows from each of them to the next are marked, no other; or the line says that the pieces to land need
+/// one another, that every piece landed or that none is left to land, and no arrow is marked. With no piece
+/// there is no line.
+#[test]
+fn the_plan_marks_the_longest_chain_still_to_land_and_says_it_in_words() {
+    let three = (
+        "DagRecorded",
+        r#"{"units":["<b>a</b>","b","c","d"],
+            "needs":{"b":["<b>a</b>"],"c":["<b>a</b>","b"],"d":["<b>a</b>"]}}"#,
+    );
+    let circle = (
+        "DagRecorded",
+        r#"{"units":["x","y","z"],"needs":{"x":["y"],"y":["x"],"z":["x"]}}"#,
+    );
+    let landed = |id: &str| ("UnitIntegrated", json!({ "id": id }).to_string());
+    let after = |ids: &[&str], rest: &[(&str, &str)]| {
+        let landed: Vec<_> = ids.iter().map(|id| landed(id)).collect();
+        let landed = landed.iter().map(|(type_, body)| (*type_, body.as_str()));
+        let records: Vec<_> = [three]
+            .into_iter()
+            .chain(landed)
+            .chain(rest.iter().copied())
+            .collect();
+        started(plan, &records, three_stages("plan"))
+    };
+    let unmerged = ("UnitStatus", r#"{"id":"d","status":"ended-unmerged"}"#);
+    let drive = over_the_plan(&format!(
+        r#"
+        // (what the run is at, what the core answers, the line, the arrows marked)
+        const cases = [
+          ["a chain of three", {whole}, "The longest chain still to land is 3 pieces: <b>a</b>, b, c.", [["<b>a</b>", "b"], ["b", "c"]]],
+          ["one piece left", {one}, "The longest chain still to land is 1 piece: d.", []],
+          ["a circle", {circle}, "There is no longest chain still to land: pieces still to land need one another in a circle, x among them.", []],
+          ["every piece landed", {all}, "Every piece has landed.", []],
+          ["one ended unmerged", {none}, "No piece is still to land: each has landed or ended with its work unmerged.", []],
+        ];
+        let answer = {none_planned};
+        planIs(function(){{ return answer; }});
+        await settle();
+        askedWorkflow.forEach(function(given){{ given(true, {{ stages: [] }}); }}); await settle();
+        for (const [what, answered, line, marked] of cases) {{
+          answer = answered; tab("theater"); tab("plan"); await settle();
+          same(chained(), [line, marked], what);
+        }}
+        answer = {none_planned}; tab("theater"); tab("plan"); await settle();
+        same([at("planChain").hidden, drawn()], [true, null], "no piece");
+        "#,
+        whole = after(&[], &[]),
+        one = after(&["<b>a</b>", "b", "c"], &[]),
+        circle = started(plan, &[circle], three_stages("plan")),
+        all = after(&["<b>a</b>", "b", "c", "d"], &[]),
+        none = after(&["<b>a</b>", "b", "c"], &[unmerged]),
+        none_planned = started(plan, &[], three_stages("plan")),
+    ));
+    let claim = "the Plan marks the longest chain still to land";
     drive_page("#/plan", "UTC", true, &drive, claim);
 }
 

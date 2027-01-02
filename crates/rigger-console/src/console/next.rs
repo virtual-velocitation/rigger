@@ -448,7 +448,7 @@ pub(super) mod tests {
         of_unit(TYPE_UNIT_INTEGRATED, unit)
     }
 
-    fn escalated(unit: &str) -> Event {
+    pub(in crate::console) fn escalated(unit: &str) -> Event {
         of_unit(TYPE_UNIT_ESCALATED, unit)
     }
 
@@ -457,7 +457,7 @@ pub(super) mod tests {
     }
 
     /// The failure that ends the attempt of `unit` numbered `attempt` from 0, the second its last.
-    fn failed(unit: &str, attempt: u32) -> Event {
+    pub(in crate::console) fn failed(unit: &str, attempt: u32) -> Event {
         let failed = json!({
             "id": unit, "attempts": attempt + 1, "attempt": attempt, "cause": "reject",
             "max_retries": 2,

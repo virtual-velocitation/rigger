@@ -76,10 +76,12 @@ pub fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::super::next::tests::{landed, plan as planned, plan_without_a, started, workflow};
+    use super::super::next::tests::{
+        escalated, failed, landed, plan as planned, plan_without_a, started, workflow,
+    };
     use super::*;
     use crate::ledger::TYPE_DAG_RECORDED;
-    use crate::test_support::{ev, ev_value, run_started};
+    use crate::test_support::{ended_unmerged, ev, ev_value, run_started};
     use serde_json::json;
 
     /// The piece `id`, which needs `needs`, at `column` and `row`.
@@ -119,6 +121,7 @@ mod tests {
             is_recorded,
             is_being_made,
             pieces,
+            chain: None,
         };
         // (the moment, the records by then, the stages, what is answered)
         type Row = (&'static str, Vec<Event>, Vec<DeclaredStage>, Plan);
@@ -217,7 +220,77 @@ mod tests {
             ),
         ];
         for (moment, read, declared, want) in rows {
-            assert_eq!(plan(&read, 0, declared).unwrap(), want, "{moment}");
+            // The chain is the next test's.
+            let answer = Plan {
+                chain: None,
+                ..plan(&read, 0, declared).unwrap()
+            };
+            assert_eq!(answer, want, "{moment}");
+        }
+    }
+
+    /// THE LONGEST CHAIN STILL TO LAND at each moment of a run: a piece counts until it lands, one handed
+    /// back too, and again once its landing is taken back, but not one that is done with its work unmerged,
+    /// unless it was handed back after. With none to land it says whether all landed, where pieces still to
+    /// land need one another which one that was met at, and of a run with no piece nothing.
+    #[test]
+    fn the_longest_chain_is_of_the_pieces_still_to_land() {
+        let then = |rest: Vec<Event>| [vec![run_started("r", &[]), planned()], rest].concat();
+        let circle = |rest: Vec<Event>| {
+            let needs = json!({"u": ["y"], "x": ["y"], "y": ["x"]});
+            let circle = json!({"units": ["u", "x", "y"], "needs": needs});
+            let start = vec![run_started("r", &[]), ev_value(TYPE_DAG_RECORDED, circle)];
+            [start, rest].concat()
+        };
+        let of = |pieces: &[&str]| {
+            let pieces = pieces.iter().map(|id| id.to_string()).collect();
+            Some(Chain::Of { pieces })
+        };
+        let at = |id: &str| Some(Chain::Circle { at: id.to_string() });
+        let all = || vec![landed("a"), landed("b"), landed("c")];
+        let unmerged = |id| vec![started(id), ended_unmerged(id, 0)];
+        // (the moment, the records by then, the chain)
+        let rows: Vec<(&str, Vec<Event>, Option<Chain>)> = vec![
+            ("no piece", vec![run_started("r", &[])], None),
+            ("none landed", then(vec![]), of(&["a", "c"])),
+            ("its first landed", then(vec![landed("a")]), of(&["b", "c"])),
+            ("one left", then(vec![landed("a"), landed("b")]), of(&["c"])),
+            (
+                "its first handed back",
+                then(vec![started("a"), escalated("a")]),
+                of(&["a", "c"]),
+            ),
+            (
+                "its first ended unmerged",
+                then(unmerged("a")),
+                of(&["b", "c"]),
+            ),
+            (
+                "its first handed back after it ended unmerged",
+                then([unmerged("a"), vec![escalated("a")]].concat()),
+                of(&["a", "c"]),
+            ),
+            ("every piece landed", then(all()), Some(Chain::AllLanded)),
+            (
+                "the last one ended unmerged, the others landed",
+                then([vec![landed("a"), landed("b")], unmerged("c")].concat()),
+                Some(Chain::NoneToLand),
+            ),
+            (
+                "a landing taken back",
+                then([all(), vec![failed("a", 0)]].concat()),
+                of(&["a"]),
+            ),
+            ("a circle, one behind it", circle(vec![]), at("y")),
+            (
+                "a circle one of which landed",
+                circle(vec![landed("y")]),
+                of(&["u"]),
+            ),
+        ];
+        for (moment, read, want) in rows {
+            let answer = plan(&read, 0, workflow()).unwrap();
+            assert_eq!(answer.chain, want, "{moment}");
         }
     }
 
